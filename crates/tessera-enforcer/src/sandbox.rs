@@ -2,6 +2,7 @@
 
 use std::{env, ffi::OsStr, fs::File, process::Command};
 
+use nix::unistd::Uid;
 use tessera_cap::ToolCallId;
 
 use crate::{EnforcerError, sys};
@@ -34,6 +35,12 @@ impl User {
 
     fn parse(uid: Option<&str>, gid: Option<&str>) -> Option<Self> {
         Some(Self::new(uid?.parse().ok()?, gid?.parse().ok()?))
+    }
+
+    /// Whether the harness itself runs as root. Only then can a tool process be made to run as
+    /// someone else.
+    pub fn harness_is_root() -> bool {
+        Uid::effective().is_root()
     }
 
     /// The numeric user id.

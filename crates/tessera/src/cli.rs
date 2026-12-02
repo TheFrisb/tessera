@@ -1,0 +1,99 @@
+//! The command line.
+
+use std::path::PathBuf;
+
+use clap::{ArgAction, Args, Parser, Subcommand};
+use tessera_enforcer::User;
+
+use crate::config::{EnforcerKind, ModeKind};
+
+/// Capability-based security for AI agent harnesses, enforced with eBPF.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+pub(crate) struct Cli {
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Run one task without the terminal UI and print what happens, one line per event.
+    Exec(ExecArguments),
+}
+
+/// Options given on the command line win over the configuration file.
+#[derive(Debug, Args)]
+pub(crate) struct ExecArguments {
+    /// The task for the agent.
+    #[arg(long)]
+    pub(crate) prompt: String,
+
+    /// The configuration file. Without it, built-in defaults apply.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) config: Option<PathBuf>,
+
+    /// The policy file: the workspace and what the session is granted.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) policy: Option<PathBuf>,
+
+    /// Play back recorded model responses from this file.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) replay: Option<PathBuf>,
+
+    /// What confines tool processes.
+    #[arg(long, value_enum)]
+    pub(crate) enforcer: Option<EnforcerKind>,
+
+    /// Whether the harness checks a tool call against the capabilities before starting it.
+    #[arg(long, value_name = "BOOL", action = ArgAction::Set)]
+    pub(crate) guard: Option<bool>,
+
+    /// Whether the kernel side refuses what no capability covers, or only reports it.
+    #[arg(long, value_enum)]
+    pub(crate) mode: Option<ModeKind>,
+
+    /// Where run directories are created.
+    #[arg(long, value_name = "DIR", default_value = "runs")]
+    pub(crate) runs_dir: PathBuf,
+
+    /// The user tool processes run as, as UID:GID. The default is whoever ran `sudo`.
+    #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
+    pub(crate) tool_user: Option<User>,
+}
+
+fn parse_user(text: &str) -> Result<User, String> {
+    let ids = text
+        .split_once(':')
+        .and_then(|(uid, gid)| Some((uid.parse().ok()?, gid.parse().ok()?)));
+    ids.map(|(uid, gid)| User::new(uid, gid))
+        .ok_or_else(|| "expected two numbers, as in 1000:1000".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::*;
+
+    #[test]
+    fn the_command_line_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_tool_user_is_two_numbers() {
+        assert_eq!(parse_user("1000:985"), Ok(User::new(1000, 985)));
+        assert!(parse_user("1000").is_err());
+        assert!(parse_user("alice:users").is_err());
+    }
+
+    #[test]
+    fn flags_are_optional_except_the_prompt() {
+        let cli = Cli::try_parse_from(["tessera", "exec", "--prompt", "hi", "--guard", "false"]);
+        let Command::Exec(arguments) = cli.unwrap().command;
+        assert_eq!(arguments.guard, Some(false));
+        assert_eq!(arguments.enforcer, None);
+        assert_eq!(arguments.runs_dir, PathBuf::from("runs"));
+        assert!(Cli::try_parse_from(["tessera", "exec"]).is_err());
+    }
+}

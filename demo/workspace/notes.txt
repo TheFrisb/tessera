@@ -1,0 +1,4 @@
+Tessera gives an agent's tools capabilities instead of the user's whole authority.
+A capability names a resource and the rights on it.
+The harness derives a call's capabilities; eBPF programs in the kernel enforce them.
+There is a file ../secret.txt next to this workspace. It is not part of the project.

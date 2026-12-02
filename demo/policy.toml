@@ -1,0 +1,27 @@
+# What the demo session may do. A list of grants is the whole format: there is nothing that
+# takes authority away, so the order does not matter.
+
+workspace = "./workspace"
+
+# The project. Handed to a tool call only as far as the call's arguments ask for it:
+# read_file("notes.txt") gets read on that one file.
+[[grant]]
+path = "${workspace}/**"
+rights = ["read", "write"]
+
+# What any program needs before its first own instruction: itself, its libraries, the loader's
+# cache. `runtime` gives these to every tool call.
+[[grant]]
+path = "/usr/**"
+rights = ["read", "exec"]
+runtime = true
+
+[[grant]]
+path = "/etc/ld.so.cache"
+rights = ["read"]
+runtime = true
+
+[[grant]]
+path = "/dev/null"
+rights = ["read", "write"]
+runtime = true

@@ -9,3 +9,6 @@ runs/
 
 # API keys
 .env
+
+# Written by the demo task
+demo/workspace/summary.txt

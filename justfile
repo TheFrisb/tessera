@@ -42,3 +42,16 @@ spell:
 # Tests that load eBPF programs, run as root inside a throwaway VM
 test-kernel:
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-enforcer --test kernel --test kernel_enforcer -- --ignored --test-threads=1
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera --test kernel_exec -- --ignored --test-threads=1
+
+# The scripted demo on this machine. Loads the eBPF programs here, with sudo
+demo *args:
+    cargo build --locked
+    sudo target/debug/tessera exec --config demo/tessera.toml --prompt "Summarise notes.txt." {{ args }}
+
+# The scripted demo in a throwaway VM, with tools running as you. Only `runs/` is shared with
+# the VM for writing, so the run log survives and everything else the demo writes does not
+demo-vm *args:
+    cargo build --locked
+    mkdir -p runs
+    vng -r --rwdir "$PWD/runs" -- target/debug/tessera exec --config demo/tessera.toml --prompt "Summarise notes.txt." --tool-user "$(id -u):$(id -g)" {{ args }}
