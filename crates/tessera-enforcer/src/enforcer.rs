@@ -1,0 +1,70 @@
+//! The seam between the harness and whatever confines tool processes.
+
+use tessera_cap::{Capability, ToolCallId};
+
+use crate::{EnforcerError, KernelEvent, Sandbox};
+
+/// Confines the processes of tool calls to what their capabilities allow.
+///
+/// There are two implementations, and choosing between them is how the evaluation compares
+/// kernel enforcement with none: [`EbpfEnforcer`](crate::EbpfEnforcer) and
+/// [`NoEnforcer`](crate::NoEnforcer).
+///
+/// Every method takes the complete set of capabilities of a call, never a single change. The
+/// enforcer works out what differs from what it has applied. That keeps the capability store the
+/// one source of truth: nothing can be granted in the kernel that the store does not hold.
+///
+/// The methods block for as long as the kernel needs, which for [`end_call`](Self::end_call)
+/// includes waiting for processes to die. Call them from a thread that may block.
+pub trait Enforcer: Send + Sync {
+    /// Prepares confinement for a tool call that is about to start, with the capabilities it
+    /// holds at that moment.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the call already has a sandbox or the confinement cannot be set up. Nothing is
+    /// left behind in that case.
+    fn begin_call(
+        &self,
+        call: ToolCallId,
+        capabilities: &[Capability],
+    ) -> Result<Sandbox, EnforcerError>;
+
+    /// Replaces what a running call may do with `capabilities`.
+    ///
+    /// Takes effect for the next operation of every process of the call. What a process already
+    /// has, an open file or an established connection, it keeps.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the call has no sandbox or the kernel side cannot be updated.
+    fn update_call(
+        &self,
+        call: ToolCallId,
+        capabilities: &[Capability],
+    ) -> Result<(), EnforcerError>;
+
+    /// Ends a tool call: kills whatever is still running in its sandbox and removes the sandbox.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the call has no sandbox or it cannot be removed.
+    fn end_call(&self, sandbox: Sandbox) -> Result<(), EnforcerError>;
+
+    /// Takes the decisions reported since the last time, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a report cannot be read.
+    fn take_events(&self) -> Result<Vec<CallEvent>, EnforcerError>;
+}
+
+/// A decision the kernel side reported, together with the tool call it concerns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallEvent {
+    /// The call whose sandbox the process was in. `None` if that sandbox was gone by the time
+    /// the report was read.
+    pub call: Option<ToolCallId>,
+    /// What happened.
+    pub event: KernelEvent,
+}

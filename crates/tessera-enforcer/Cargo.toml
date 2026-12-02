@@ -7,10 +7,12 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+tessera-cap = { workspace = true }
 tessera-common = { workspace = true }
 
 aya = { workspace = true }
 btf-rs = { workspace = true }
+nix = { workspace = true }
 thiserror = { workspace = true }
 
 [build-dependencies]

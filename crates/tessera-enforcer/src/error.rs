@@ -2,6 +2,8 @@
 
 use std::{io, path::PathBuf};
 
+use tessera_cap::ToolCallId;
+
 /// Everything that can go wrong between the harness and the kernel.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -73,6 +75,30 @@ pub enum EnforcerError {
         /// Longest pattern the map takes.
         max: usize,
     },
+
+    /// The kernel does not call BPF programs on its security hooks. Programs would load and
+    /// attach without any error and then never run, so this is checked before loading.
+    #[error(
+        "the BPF security module is not active: `bpf` is missing from {}; add `lsm=...,bpf` to \
+         the kernel command line",
+        path.display()
+    )]
+    LsmNotActive {
+        /// The file that lists the active security modules.
+        path: PathBuf,
+    },
+
+    /// A call was begun twice.
+    #[error("tool call {0} already has a sandbox")]
+    CallExists(ToolCallId),
+
+    /// A call was updated or ended that has no sandbox, or no longer has one.
+    #[error("tool call {0} has no sandbox")]
+    UnknownCall(ToolCallId),
+
+    /// A command could not be prepared for running in a sandbox.
+    #[error("failed to prepare a sandboxed command")]
+    Command(#[source] io::Error),
 
     /// A network grant named port zero, which stands for "any port" on the kernel side.
     #[error("port 0 cannot be granted")]

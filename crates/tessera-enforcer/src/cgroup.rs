@@ -5,7 +5,7 @@
 //! know which processes a shell command will spawn, but they all land in the same cgroup.
 
 use std::{
-    fs,
+    fs, io,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
 };
@@ -65,6 +65,41 @@ impl Cgroup {
     /// The cgroup's directory.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The file a process writes its id to in order to join the cgroup.
+    pub fn procs_path(&self) -> PathBuf {
+        self.path.join("cgroup.procs")
+    }
+
+    /// Kills every process in the cgroup, including ones being started at this moment.
+    ///
+    /// The kernel does this in one step (`cgroup.kill`), so a process cannot escape by forking
+    /// faster than it is killed. The processes are gone a moment later, not on return.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the control file cannot be written.
+    pub fn kill(&self) -> Result<(), EnforcerError> {
+        fs::write(self.path.join("cgroup.kill"), "1").map_err(|source| self.error(source))
+    }
+
+    /// Whether any live process is in the cgroup.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the cgroup's state file cannot be read.
+    pub fn is_populated(&self) -> Result<bool, EnforcerError> {
+        let events = fs::read_to_string(self.path.join("cgroup.events"))
+            .map_err(|source| self.error(source))?;
+        Ok(events.lines().any(|line| line == "populated 1"))
+    }
+
+    fn error(&self, source: io::Error) -> EnforcerError {
+        EnforcerError::Cgroup {
+            path: self.path.clone(),
+            source,
+        }
     }
 
     /// Removes the cgroup. The kernel refuses while any process is still in it.

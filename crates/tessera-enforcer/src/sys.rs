@@ -1,0 +1,75 @@
+//! What a tool process does to itself between `fork` and `exec`.
+//!
+//! This is the only module of the harness with `unsafe` code, and the only reason is that
+//! [`CommandExt::pre_exec`] is an unsafe function: the closure it takes runs in the child of a
+//! multi-threaded process, where only a narrow set of operations is allowed.
+
+#![expect(
+    unsafe_code,
+    reason = "`pre_exec` is unsafe; this module exists to contain it"
+)]
+
+use std::{
+    fs::File,
+    io::{self, Write as _},
+    os::unix::process::CommandExt as _,
+    process::Command,
+};
+
+use nix::{
+    errno::Errno,
+    sys::{prctl, signal::Signal},
+    unistd::{self, Gid, Pid, Uid},
+};
+
+use crate::User;
+
+/// Arranges for the process `command` starts to confine itself before it runs the program.
+///
+/// With `cgroup_procs`, the open `cgroup.procs` file of a cgroup, the process joins that cgroup.
+/// With `user`, it gives up root and becomes that user.
+pub(crate) fn confine(command: &mut Command, cgroup_procs: Option<File>, user: Option<User>) {
+    let harness = unistd::getpid();
+    // SAFETY: the closure runs in the forked child, which has a single thread and a copy of the
+    // parent's memory in whatever state the other threads left it. It must therefore not
+    // allocate or take locks. `enter` only makes system calls (`write`, `setgroups`, `setgid`,
+    // `setuid`, `prctl`, `getppid`) on values that were prepared here, in the parent, and builds
+    // errors from bare error numbers, which does not allocate.
+    unsafe {
+        command.pre_exec(move || enter(cgroup_procs.as_ref(), user, harness));
+    }
+}
+
+/// Runs in the child. The order of the steps matters; each says why.
+fn enter(cgroup_procs: Option<&File>, user: Option<User>, harness: Pid) -> io::Result<()> {
+    // 1. Join the cgroup while still root: an ordinary user may not write to this file. Writing "0"
+    //    moves the writing process. From here on the kernel side judges this process, so the `exec`
+    //    that follows already needs the execute right on the program.
+    if let Some(mut cgroup_procs) = cgroup_procs {
+        cgroup_procs.write_all(b"0")?;
+    }
+
+    // 2. Become the invoking user. Supplementary groups first, because dropping them needs root;
+    //    then the group; the user id last, because nothing can be changed after it. The only group
+    //    kept is the primary one: memberships such as `docker` or `wheel` are privileges a tool
+    //    should not inherit.
+    if let Some(user) = user {
+        let gid = Gid::from_raw(user.gid());
+        unistd::setgroups(&[gid])?;
+        unistd::setgid(gid)?;
+        unistd::setuid(Uid::from_raw(user.uid()))?;
+    }
+
+    // 3. No program started from here can gain privileges through set-user-id bits or file
+    //    capabilities, so `sudo` and its relatives stop working inside the sandbox.
+    prctl::set_no_new_privs()?;
+
+    // 4. Die with the harness. This must come after the change of user, which clears the setting.
+    //    If the harness is gone the programs are detached and nothing would confine this process.
+    prctl::set_pdeathsig(Signal::SIGKILL)?;
+    // The harness may have died before step 4 took effect; then the signal never comes.
+    if unistd::getppid() != harness {
+        return Err(Errno::ESRCH.into());
+    }
+    Ok(())
+}

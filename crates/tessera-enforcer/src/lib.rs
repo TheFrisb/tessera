@@ -1,21 +1,35 @@
 //! The link between the harness and the kernel.
 //!
-//! This crate loads the eBPF programs from `tessera-ebpf`, tells them which cgroups to watch, and
-//! reads the events they report. It knows nothing about models, tools or the agent loop, and it
-//! must stay that way: everything above it reaches the kernel only through this crate.
+//! The harness sees the [`Enforcer`] trait: begin a tool call with its capabilities, get a
+//! [`Sandbox`] to start processes in, update the capabilities while it runs, end it. Behind the
+//! trait, [`EbpfEnforcer`] loads the eBPF programs from `tessera-ebpf`, gives every call a cgroup,
+//! writes the call's capabilities into the kernel maps and reads the decisions the programs
+//! report; [`NoEnforcer`] does nothing, as the baseline.
+//!
+//! This crate knows nothing about models, tools or the agent loop, and it must stay that way:
+//! everything above it reaches the kernel only through this crate.
 
 mod cgroup;
+mod ebpf;
+mod enforcer;
 mod error;
 mod event;
 mod loader;
+mod none;
 mod offsets;
+mod sandbox;
+mod sys;
 
 pub use tessera_common::{Hook, Verdict, rights};
 
 pub use crate::{
     cgroup::{Cgroup, CgroupId},
+    ebpf::{EbpfConfig, EbpfEnforcer},
+    enforcer::{CallEvent, Enforcer},
     error::EnforcerError,
     event::{KernelEvent, Peer},
     loader::{LoadedPrograms, Mode},
+    none::NoEnforcer,
     offsets::KernelOffsets,
+    sandbox::{Sandbox, User},
 };
