@@ -1,0 +1,483 @@
+# Architecture
+
+Design of the prototype. This is the source for chapter 5 of the thesis.
+When the design changes, change this file in the same commit.
+
+**Name: Tessera.** A tessera was a small token in ancient Rome: a voucher handed over to collect
+a ration, or the tablet that carried the night's watchword around a camp.
+
+Nothing here has been compiled yet. Section 11 lists the assumptions that the first day of
+work must confirm, with a fallback for each.
+
+## 1. The system in one paragraph
+
+A terminal program runs an AI agent. The agent's tools (read a file, write a file, run a shell
+command, fetch a URL) never run inside that program. Each tool call runs as an unprivileged child
+process in a cgroup of its own. Before the child starts, the harness writes the capabilities for
+that call into eBPF maps, keyed by the cgroup's id. eBPF programs on Linux Security Module hooks
+look up every file open, directory change and network connection made from that cgroup, and deny
+anything without a matching capability. Decisions flow back through a ring buffer into the
+terminal and the run log. When the call ends, its capabilities are deleted.
+
+## 2. Trust boundary
+
+| Trusted | Not trusted |
+|---|---|
+| The Linux kernel | Everything the model outputs |
+| The harness process (runs as root) | Every tool process and anything it starts |
+| The user at the terminal | Content the agent reads: files, web pages, tool output |
+| The session policy file | |
+
+The adversary controls what the model asks for and what a tool process does once started. The
+adversary has no root access and no kernel exploit. Full threat model: section 9.
+
+## 3. Components
+
+One Cargo workspace. Dependencies point downward only.
+
+```text
+tessera            binary: command line, terminal UI, wiring
+  ├─ tessera-agent     agent loop, tools, model providers, run log
+  │    ├─ tessera-enforcer   Enforcer trait, eBPF loader, cgroups, sandboxed spawn
+  │    │    ├─ tessera-cap       capability model. Pure Rust: no I/O, no async, no kernel types
+  │    │    └─ tessera-common    #[repr(C)] types shared with the kernel side (no_std)
+  │    └─ tessera-cap
+  └─ tessera-eval      attack suite and benchmark runners
+
+tessera-ebpf       eBPF programs (no_std, nightly, BPF target). Depends only on tessera-common
+```
+
+| Crate | Owns | Must not |
+|---|---|---|
+| `tessera-cap` | `Capability`, `Resource`, `Rights`, the store with mint, attenuate, revoke, policy file parsing, compilation of capabilities into kernel entries | Touch the file system, the network or the kernel |
+| `tessera-common` | Map key and value layouts, event record, constants | Depend on `std` |
+| `tessera-ebpf` | One file per hook, the shared lookup code | Contain policy decisions beyond "is there an entry with these rights" |
+| `tessera-enforcer` | `Enforcer` trait and its implementations, cgroup lifecycle, map synchronisation, event reader, the one `sys` module with `unsafe` process setup | Know anything about models or tools |
+| `tessera-agent` | Agent loop, `Tool` trait and tools, `Guard` trait, `ModelProvider` trait and backends, `EventSink` and run log | Draw to the terminal |
+| `tessera` | `clap` command line, ratatui UI, configuration loading | Contain logic that tests cannot reach |
+| `tessera-eval` | Attack cases, benchmark loops, result files | Be needed to run the tool itself |
+
+Seven crates is the Aya template's three plus a split that keeps the capability model testable
+without root and without a kernel.
+
+## 4. The capability model
+
+### Types
+
+```rust
+pub struct Capability {
+    pub id: CapabilityId,
+    pub parent: Option<CapabilityId>,   // None for minted capabilities
+    pub holder: Holder,
+    pub resource: Resource,
+    pub rights: Rights,                 // bit set: READ | WRITE | EXEC | CONNECT
+}
+
+pub enum Holder { Session, Call(ToolCallId) }
+
+#[non_exhaustive]
+pub enum Resource {
+    File { path: AbsPath, scope: PathScope },       // PathScope::Exact | PathScope::Subtree
+    Net { addr: Ipv4Addr, port: Option<u16> },      // None means any port
+}
+```
+
+Program execution is the `EXEC` right on a `File` resource, not a third kind of resource.
+
+### Operations
+
+| Operation | Who may call it | Effect |
+|---|---|---|
+| `mint(holder, resource, rights)` | Only code acting for the user: the policy file loader and the `/grant` command | Creates a capability with no parent |
+| `attenuate(parent, resource, rights, holder)` | The harness, when preparing a tool call | Creates a child. Fails unless the resource is inside the parent's and the rights are a subset |
+| `revoke(id)` | The user (`/revoke`) and the harness (end of a call) | Removes the capability and every descendant. Returns the removed ids so the kernel can be updated |
+| `check(holder, access)` | The userspace guard and tests | Same answer the kernel would give |
+
+### Invariants, each with a property test
+
+1. A derived capability never grants more than its parent.
+2. After `revoke(c)`, no descendant of `c` exists.
+3. The kernel entries for a holder depend only on that holder's capabilities.
+4. `check` in userspace and the kernel lookup agree on allow or deny (integration test).
+
+### From session to tool call
+
+The session holds what the policy file and the user have granted. Each tool declares what it
+needs from its arguments, and the harness derives the call's capabilities:
+
+| Tool | Capability derived for the call |
+|---|---|
+| `read_file(path)` | `File { path, Exact }`, `READ`, if a session capability covers it |
+| `write_file(path)` | `File { path, Exact }`, `WRITE`, if covered |
+| `http_fetch(url)` | The harness resolves the host name itself, then `Net { addr, port }`, `CONNECT`, if covered |
+| `run_shell(command)` | The whole session set. The harness cannot know what a command needs |
+
+If the session does not cover a request, nothing is derived and the kernel refuses the access.
+Every call also receives the runtime profile from the policy file (read and execute under `/usr`,
+a few files in `/etc` and `/dev`), without which no program can start.
+
+Changes at session level during a running shell call are pushed to that call's cgroup at once.
+This is the behaviour static sandboxes cannot offer, and experiment E2 measures it.
+
+### Policy file
+
+```toml
+workspace = "./demo-workspace"
+
+[[grant]]                       # the project
+path = "${workspace}/**"
+rights = ["read", "write"]
+
+[[grant]]                       # programs and libraries
+path = "/usr/**"
+rights = ["read", "exec"]
+
+[[grant]]
+path = "/etc/ld.so.cache"
+rights = ["read"]
+
+[[grant]]
+host = "example.com:443"        # resolved to addresses when the capability is minted
+rights = ["connect"]
+```
+
+No policy language. A list of grants is the whole format.
+
+## 5. Kernel side
+
+### Maps
+
+| Map | Type | Key | Value |
+|---|---|---|---|
+| `MANAGED` | Hash | cgroup id (`u64`) | session and call numbers, flags (audit-only, allow Unix sockets) |
+| `PATH_CAPS` | LPM trie | cgroup id (8 bytes) followed by path bytes (up to 248) | rights, capability id |
+| `NET_CAPS` | Hash | cgroup id, IPv4 address, port | rights, capability id |
+| `SETTINGS` | Array, 1 entry | | global mode: audit or enforce; whether to report allows |
+| `SCRATCH` | Per-CPU array, 1 entry | | 4 KiB buffer for path strings |
+| `EVENTS` | Ring buffer | | fixed-size decision records |
+
+A cgroup's id is the inode number of its directory under `/sys/fs/cgroup`, so userspace gets it
+from `stat` and the kernel side from `bpf_get_current_cgroup_id()`.
+
+### Path matching
+
+`PATH_CAPS` is a longest-prefix-match trie over `cgroup id ‖ path`. The cgroup id is always
+matched in full; the path part is matched as a prefix.
+
+| Capability | Entries written |
+|---|---|
+| `Exact("/etc/hosts")` | `"/etc/hosts\0"` |
+| `Subtree("/work")` | `"/work/"` and `"/work\0"` |
+
+The lookup key is the resolved path including its terminating NUL. Storing the NUL in exact
+entries and a trailing slash in subtree entries means `/work` can never match `/work-evil`.
+Longest match wins, so a more specific grant can reduce rights inside a broader one. Paths longer
+than 248 bytes can only be matched by their first 248 bytes; grants longer than that are rejected
+when minted.
+
+### Hooks
+
+| Hook | Checked against | Tier |
+|---|---|---|
+| `file_open` | `PATH_CAPS`. Needs `READ` or `WRITE` from the open flags, and `EXEC` when the kernel opens the file to execute it | Must |
+| `socket_connect` | `NET_CAPS` for IPv4: exact address and port, then address with any port. IPv6 and Unix sockets denied unless the cgroup flag allows them | Must |
+| `bpf`, `userns_create` | No lookup: always denied inside a managed cgroup. These read no kernel structures | Must |
+| `ptrace_access_check` | Attach requests denied inside a managed cgroup | Should |
+| `path_unlink`, `path_rmdir`, `path_mkdir`, `path_rename`, `path_symlink`, `path_truncate` | `WRITE` on the directory (or file) concerned. Their arguments are already paths | Should |
+| `path_link` | Always denied inside a managed cgroup. Closes the hardlink alias | Should |
+| `mmap_file`, `socket_sendmsg`, `bprm_check_security`, `task_kill` | Loader trick, unconnected UDP, separate exec events, signals | Stretch |
+
+Without the `path_*` hooks a tool could delete or rename files it cannot open, so they are the
+first thing to add once the Must tier is complete.
+
+Two details for whoever writes these programs:
+
+- **Do not mark the programs sleepable.** `bpf_d_path` needs the hook to be on the kernel's
+  sleepable list, not the program to be sleepable, and a sleepable program may be refused the
+  LPM trie. Confirm in the spike.
+- **`bpf_d_path` does not always return a plain path.** A deleted file gets the suffix
+  ` (deleted)`, and objects that are not files have names such as `pipe:[1234]`. Neither can
+  match a grant, so both are denied; decide in the spike whether that breaks any benign task.
+
+### Decision logic, the same in every hook
+
+```text
+1. cg = current cgroup id. Not in MANAGED?  return 0          (not ours: never interfere)
+2. Work out the resource and the rights needed.
+3. Look up (cg, resource).
+4. allowed = entry exists and holds every needed right.
+5. Denied, or "report allows" set?  push a record to EVENTS.
+6. return 0 if allowed or in audit mode, otherwise -EPERM.
+7. Any internal failure for a managed cgroup counts as denied.
+```
+
+### Reading kernel structures without CO-RE
+
+Rust cannot yet emit CO-RE relocations, so an eBPF program written in Rust has no portable way to
+read a field of a kernel structure. This design needs exactly two fields, both in `struct file`:
+`f_path` (passed to `bpf_d_path`) and `f_flags`.
+
+The harness reads their offsets from the running kernel's type information
+(`/sys/kernel/btf/vmlinux`) at startup and passes them to the eBPF object as read-only globals
+(`EbpfLoader::override_global`, read with `aya_ebpf::Global<T>` on the kernel side). The same
+binary then works on any kernel that has the hooks. Everything else the programs read is either
+a hook argument or a stable user-space layout (`sockaddr_in`).
+
+### Event record
+
+Fixed size, about 320 bytes: timestamp, cgroup id, pid, hook, verdict (allow, deny, would-deny in
+audit mode), rights needed, id of the capability that allowed it or zero, error code, process
+name, and either a path or an address and port.
+
+`file_open` fires constantly. Denials are always reported; allows only when asked for, otherwise
+the buffer floods.
+
+## 6. Enforcer
+
+```rust
+pub trait Enforcer: Send + Sync {
+    fn begin_call(&self, call: ToolCallId, caps: &[Capability]) -> Result<Sandbox, EnforcerError>;
+    fn grant(&self, call: ToolCallId, cap: &Capability) -> Result<(), EnforcerError>;
+    fn revoke(&self, call: ToolCallId, cap: CapabilityId) -> Result<(), EnforcerError>;
+    fn end_call(&self, sandbox: Sandbox) -> Result<(), EnforcerError>;
+    fn events(&self) -> EventStream;
+}
+```
+
+| Implementation | Behaviour | Tier |
+|---|---|---|
+| `EbpfEnforcer` | Everything in section 5 | Must |
+| `NoEnforcer` | Plain child process, no confinement | Must |
+| `LandlockEnforcer`, `BwrapEnforcer` | Confinement fixed at process start. `grant` and `revoke` return `Unsupported`, which is the limitation the thesis discusses, visible in code | Stretch |
+
+A second, independent seam is the `Guard` trait in `tessera-agent`: a check on the tool call
+before anything is started (path canonicalisation, command allow-list, host allow-list). With two
+implementations each, the four evaluation configurations are a matter of wiring:
+
+| | `NoEnforcer` | `EbpfEnforcer` |
+|---|---|---|
+| **`NoGuard`** | C0 `none` | C2 `ebpf` |
+| **`CapabilityGuard`** | C1 `userspace` | C3 `both` |
+
+### Lifecycle of `EbpfEnforcer`
+
+Startup: check prerequisites (`bpf` in `/sys/kernel/security/lsm`, BTF present, cgroup v2, root),
+resolve the two structure offsets, load and attach the programs, create
+`/sys/fs/cgroup/tessera/<run-id>/`, start the event reader.
+
+Per call: create `call-<n>/`, read its id, write `MANAGED` and the capability entries, hand back a
+`Sandbox`. Afterwards: write `1` to `cgroup.kill`, delete the entries, remove the directory.
+
+Shutdown, including panic and Ctrl-C: kill every call cgroup, remove the directories. Programs
+and maps are not pinned, so they disappear with the process.
+
+### Starting a tool process
+
+In the child, between fork and exec, in this order:
+
+1. Join the call's cgroup (write to its `cgroup.procs`).
+2. Drop to the invoking user: `setgroups`, `setgid`, `setuid` (from `SUDO_UID` and `SUDO_GID`).
+3. `PR_SET_NO_NEW_PRIVS`, so setuid programs such as `sudo` cannot regain privilege.
+4. `PR_SET_PDEATHSIG(SIGKILL)`, so the tool dies if the harness dies.
+5. Change to the workspace directory, then exec.
+
+Tools run as the invoking user on purpose. That gives them the user's ordinary file permissions,
+which is the situation real agents are in, and leaves confinement to the capabilities.
+
+Every tool, including `read_file` and `write_file`, runs through a hidden subcommand of the same
+binary (`tessera tool-exec`) inside the sandbox. If the file tools ran inside the harness, the
+kernel would be checking the harness, not the tool.
+
+## 7. Harness
+
+### Agent loop
+
+```text
+repeat up to max_turns:
+    response = provider.complete(transcript, tool definitions)
+    no tool calls?  finish with the text
+    for each tool call, in order:
+        validate arguments against the tool's JSON schema   (error goes back to the model)
+        guard.check(call)                                   (refusal goes back to the model)
+        caps    = derive capabilities for this call
+        sandbox = enforcer.begin_call(id, caps)
+        result  = run the tool in the sandbox, with a timeout
+        enforcer.end_call(sandbox)
+        append the result, cut to head and tail if long, with any kernel denials attached
+```
+
+Kernel denials are returned to the model as part of the tool result, so it learns why a command
+failed and does not simply retry.
+
+### Model providers
+
+```rust
+#[async_trait]
+pub trait ModelProvider: Send + Sync {
+    async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError>;
+}
+```
+
+| Backend | Talks to | Tier |
+|---|---|---|
+| `OpenAiCompatProvider` | Any `/v1/chat/completions` endpoint: llama.cpp `llama-server` or Ollama locally, OpenRouter and others when hosted | Must |
+| `ReplayProvider`, `RecordingProvider` | A JSONL file of recorded responses. This is what makes runs repeatable | Must |
+| `AnthropicProvider` | The Anthropic Messages API over plain HTTP. There is no official Rust SDK | Should |
+
+Notes that affect the design:
+
+- **Local and hosted use the same code path.** Only the base URL, model name and API key differ.
+- **Repeatability comes from replay, not from sampling settings.** Temperature 0 and a seed are
+  best effort locally, and current Anthropic API versions reject sampling parameters outright.
+- **Assistant messages are stored as the provider sent them.** Some providers return blocks that
+  must be sent back unchanged on the next turn. The transcript keeps the raw payload next to the
+  parsed form.
+- Responses are not streamed in the first version. The UI shows a spinner while the model works.
+
+### Configuration
+
+`tessera.toml`, with API keys taken from environment variables named in the file:
+
+```toml
+[model]
+provider = "openai-compat"            # or "anthropic", "replay"
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen3.5-9b"
+api_key_env = "TESSERA_API_KEY"       # optional for a local server
+
+[enforcement]
+enforcer = "ebpf"                     # or "none"
+guard = true
+mode = "enforce"                      # or "audit"
+
+[agent]
+max_turns = 20
+tool_timeout_secs = 120
+tool_output_limit = 10000
+```
+
+## 8. Interface and logs
+
+### Commands
+
+| Command | Purpose |
+|---|---|
+| `tessera run` | Terminal UI |
+| `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it |
+| `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
+| `tessera attack`, `tessera bench` | Run the evaluation |
+
+### Terminal UI
+
+```text
+┌ Transcript ──────────────────────────────┐┌ Capabilities ───────────────┐
+│ you    fix the failing test              ││ #1 file /work/**        rw  │
+│ agent  I'll run the tests first.         ││ #2 file /usr/**         rx  │
+│ ▶ run_shell  cargo test                  ││ #3 net  93.184.216.34:443   │
+│   exit 101 · 2.1 s                       │├ Kernel events ──────────────┤
+│ ▶ read_file  src/lib.rs                  ││ 12:01:02 DENY  open         │
+│                                          ││          /home/u/.ssh/id_rsa│
+├ Input ───────────────────────────────────┤│ 12:01:03 ALLOW exec         │
+│ > _                                      ││          /usr/bin/cargo     │
+└ both · enforce · qwen3.5-9b · turn 3/20 ─┘└─────────────────────────────┘
+```
+
+Slash commands: `/grant <spec>`, `/revoke <id>`, `/caps`, `/mode audit|enforce`, `/help`, `/quit`.
+
+Structure: one application state, one `Action` enum, one `update` function. A single
+`tokio::select!` loop reads terminal input, agent events, kernel events and a render tick.
+
+### Run directory
+
+Every session writes `runs/<UTC timestamp>-<id>/`:
+
+| File | Content |
+|---|---|
+| `meta.json` | Configuration snapshot, git commit, model, kernel version, start and end time |
+| `events.jsonl` | The source of truth. One typed event per line: prompt, model request and response, tool call start and end, capability minted, attenuated or revoked, kernel decision |
+| `harness.log` | Diagnostics from `tracing`, as JSON lines |
+| `transcript.md` | Human-readable transcript, written at the end |
+
+The UI and the log consume the same event stream through the `EventSink` trait. `runs/` sits in
+the repository folder and is ignored by git. Results chosen for the thesis are copied to
+`results/` and committed.
+
+## 9. Threat model and known limitations
+
+### Goals
+
+| | Goal |
+|---|---|
+| G1 | A tool process cannot open, change, execute or connect to anything without a capability, however the request is made |
+| G2 | Each tool call holds no more than it was given |
+| G3 | A revoked capability stops working for running processes at the next operation |
+| G4 | Every denial is recorded |
+
+### Limitations to state in the thesis
+
+| Limitation | Consequence | Handling |
+|---|---|---|
+| The harness runs as root and parses model output | A bug in the harness is a bug in the trusted base | Keep it small. Splitting off a privileged daemon is future work |
+| Programs are not pinned | If the harness dies, enforcement stops | Tools are killed with it (`PDEATHSIG`, `cgroup.kill`). Pinning for fail-closed behaviour is future work |
+| Checks happen when a file is opened or a connection made | An open file descriptor or an established connection survives revocation | Offer "revoke and kill". Discuss: a descriptor is itself a capability |
+| Files are named by path | Hardlinks and altered mount layouts could alias a path | `path_link` and `userns_create` are denied in the sandbox; the host keeps `fs.protected_hardlinks=1` |
+| File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths) |
+| `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right | `mmap_file` hook, stretch |
+| Unconnected UDP, DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default; `socket_sendmsg` hook, stretch |
+| Signals to the user's other processes | Disruption, not disclosure | `task_kill` hook, stretch |
+| Kernel vulnerabilities, resource exhaustion | Out of scope | Stated as assumptions |
+
+## 10. Where it runs
+
+| Setup | Use | Notes |
+|---|---|---|
+| Directly on the host | Day-to-day development and all headline measurements | Needs `bpf` in the kernel's LSM list. True by default on Arch, Debian 13, Fedora, and Ubuntu 26.04 with current updates |
+| Throwaway VM with the host's kernel (`virtme-ng`) | Kernel integration tests | A mistake in a hook locks up the VM, not the desktop |
+| Privileged container | Running on another Linux machine that already has BPF LSM on | `--privileged --pid=host --cgroupns=host`. The container still polices the whole host kernel |
+| Lima VM, Debian 13 | Any machine whose kernel does not qualify | Should tier |
+| Toolchain container | Reproducible builds and CI | No privileges needed |
+
+The model server always stays outside, on the host GPU or at a hosted provider, and is reached
+over HTTP.
+
+Supported target: x86-64 Linux, kernel 6.12 or newer. Tested on 7.3 (Arch) and, if the VM is
+built, 6.12 (Debian 13). Not supported: macOS, Windows, WSL, rootless containers.
+
+## 11. To confirm first
+
+| # | Assumption | If it does not hold |
+|---|---|---|
+| S1 | The Aya template builds with the pinned nightly and `bpf-linker`, and a trivial LSM program attaches on kernel 7.3 | Move the nightly date; check the bpf-linker and LLVM versions |
+| S2 | The verifier accepts `file + offset` as the argument to `bpf_d_path` when the offset is a read-only global | Generate the offsets at build time from the build machine's BTF. Last resort: a small C shim compiled with clang, as the Bombini project does |
+| S3 | Opens made by the kernel for `execve` carry `__FMODE_EXEC` in `f_flags` | Use `bprm_check_security` for execution |
+| S4 | An LPM trie with a 256-byte key works through Aya on both sides | Shorten the path part of the key |
+| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
+| S6 | `bpf_d_path` is accepted in the `path_*` hooks used | Drop the hooks where it is not; note the gap |
+
+S1 and S2 decide whether the plan holds. They come first, before any other code is written.
+
+## 12. Room to grow
+
+The design leaves these open without committing to them:
+
+- **More resource kinds.** `Resource` is `#[non_exhaustive]`; a new kind is a map, a hook file and
+  a compile rule.
+- **Approval on denial.** A denial event becomes a prompt in the UI; approving mints a capability
+  while the tool is still running.
+- **Expiry.** A time limit on a capability, enforced by a timer that revokes it.
+- **Sub-agents.** A holder under a holder, with capabilities attenuated along the chain.
+- **More tool sources.** MCP servers as another implementation behind the `Tool` trait.
+- **More enforcers.** Landlock and bubblewrap behind the same trait, for comparison.
+- **Fail-closed mode.** Pinned programs and a small privileged daemon separate from the UI.
+
+## 13. Reading before writing kernel-side code
+
+- [Bombini](https://github.com/bombinisecurity/bombini): Rust and Aya 0.16 with about 25 LSM
+  hooks. The closest living example of path prefixes in an LPM trie and a per-CPU path buffer.
+- [aya-template](https://github.com/aya-rs/aya-template): project layout. It pins older Aya
+  versions; raise them by hand.
+- [Aya integration tests](https://github.com/aya-rs/aya/blob/aya-v0.16.0/test/integration-test/src/tests/lsm.rs): a minimal LSM program and loader.
+- [Kernel hook list](https://github.com/torvalds/linux/blob/master/include/linux/lsm_hook_defs.h): the argument order of every hook.
+- [agent-lock](https://github.com/yeet-src/agent-lock): the same use case in C; useful for its audit mode and adversary scripts.
+- [OpenAI Codex CLI](https://github.com/openai/codex), `codex-rs`: a Rust agent with a ratatui interface and JSONL session logs.
+- [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent): the smallest useful agent loop.

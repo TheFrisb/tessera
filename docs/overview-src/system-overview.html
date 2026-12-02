@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Capability-Based Security for AI Agent Harnesses using eBPF — System Overview</title>
+<style>
+  @page {
+    size: A4;
+    margin: 16mm 17mm 17mm 17mm;
+    @bottom-left {
+      content: "Capability-Based Security for AI Agent Harnesses using eBPF  ·  System overview";
+      font-family: "Inter", "Noto Sans", sans-serif; font-size: 7.4pt; color: #7b8494;
+    }
+    @bottom-right {
+      content: counter(page) " / " counter(pages);
+      font-family: "Inter", "Noto Sans", sans-serif; font-size: 7.4pt; color: #7b8494;
+    }
+  }
+  :root {
+    --ink: #1b2330; --muted: #5c6675; --hair: #cfd6e0; --accent: #23457a;
+    --user: #f3f7fd; --user-b: #4a78bd;
+    --kern: #fdf6ea; --kern-b: #c98524; --kern-d: #8f560a;
+    --model: #f4f0fc; --model-b: #7b5cc4;
+    --ok: #1e8a5a; --ok-bg: #e6f5ee; --deny: #c0392b; --deny-bg: #fbeaea;
+  }
+  * { box-sizing: border-box; }
+  html { font-family: "Inter", "Noto Sans", "Liberation Sans", sans-serif; font-size: 9.5pt; line-height: 1.46; color: var(--ink); }
+  body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  section.page { break-after: page; }
+  section.page:last-child { break-after: auto; }
+
+  .kicker { font-size: 7.6pt; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); font-weight: 600; margin: 0 0 5pt; }
+  h1 { font-size: 23pt; line-height: 1.12; letter-spacing: -0.015em; margin: 0 0 6pt; font-weight: 700; }
+  .subtitle { font-size: 11.5pt; color: var(--muted); margin: 0 0 9pt; }
+  .meta { font-size: 8.4pt; color: var(--muted); border-top: 1.2pt solid var(--ink); padding-top: 6pt; margin-bottom: 13pt; display: flex; justify-content: space-between; }
+  h2 { font-size: 14pt; line-height: 1.2; letter-spacing: -0.01em; margin: 0 0 7pt; font-weight: 700; }
+  h2 .num { color: var(--accent); margin-right: 5pt; }
+  h3 { font-size: 9.8pt; margin: 11pt 0 3pt; font-weight: 650; color: var(--accent); }
+  p { margin: 0 0 6.5pt; }
+  .lead { font-size: 10.6pt; line-height: 1.5; }
+  code, .mono { font-family: "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 8.3pt; }
+  code { background: #f1f3f7; padding: 0.5pt 2.5pt; border-radius: 2pt; }
+  figure { margin: 9pt 0 9pt; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { font-size: 8pt; color: var(--muted); margin-top: 4pt; line-height: 1.4; }
+  figcaption b { color: var(--ink); font-weight: 600; }
+  ul { margin: 0 0 6.5pt; padding-left: 13pt; }
+  li { margin-bottom: 2.6pt; }
+
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16pt; }
+  .cols3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0 13pt; }
+  .box { border: 0.8pt solid var(--hair); border-radius: 5pt; padding: 7pt 9pt 3pt; margin: 6pt 0; background: #fafbfd; }
+  .box.key { border-left: 3pt solid var(--accent); }
+  .box.warn { border-left: 3pt solid var(--kern-b); background: #fffaf1; }
+  .box h3 { margin-top: 0; }
+
+  table { border-collapse: collapse; width: 100%; margin: 5pt 0 8pt; font-size: 8.6pt; }
+  th { text-align: left; font-weight: 650; font-size: 7.6pt; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border-bottom: 1pt solid var(--ink); padding: 3pt 6pt 3pt 0; }
+  td { border-bottom: 0.6pt solid var(--hair); padding: 3.6pt 6pt 3.6pt 0; vertical-align: top; }
+  td:first-child { font-weight: 600; white-space: nowrap; padding-right: 10pt; }
+
+  ol.steps { list-style: none; counter-reset: s; margin: 4pt 0 0; padding: 0; columns: 2; column-gap: 16pt; }
+  ol.steps li { counter-increment: s; position: relative; padding-left: 17pt; margin-bottom: 4.4pt; break-inside: avoid; font-size: 8.9pt; line-height: 1.4; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 0; top: 0.6pt; width: 11.5pt; height: 11.5pt; border-radius: 50%; background: var(--ink); color: #fff; font-size: 7pt; font-weight: 700; text-align: center; line-height: 11.5pt; }
+
+  /* SVG text styles */
+  svg text { font-family: "Inter", "Noto Sans", sans-serif; fill: var(--ink); }
+  .t  { font-size: 10px; font-weight: 650; }
+  .s  { font-size: 8.4px; fill: var(--muted); }
+  .l  { font-size: 8.2px; fill: var(--muted); }
+  .m  { font-family: "JetBrainsMono Nerd Font Mono", "DejaVu Sans Mono", monospace; font-size: 8.2px; }
+  .band { font-size: 7.6px; font-weight: 700; letter-spacing: 0.14em; }
+  .n  { font-size: 7.6px; font-weight: 700; fill: #fff; }
+</style>
+</head>
+<body>
+
+<!-- ============================== PAGE 1 ============================== -->
+<section class="page">
+  <p class="kicker">Graduation thesis · System overview</p>
+  <h1>Capability-Based Security for AI&nbsp;Agent Harnesses using eBPF</h1>
+  <p class="subtitle">What the project is, how the pieces work, and how they fit together</p>
+  <div class="meta"><span>Aleksandar Bedjovski · School of Computer Science and Information Technology</span><span>December 2026</span></div>
+
+  <p class="lead">An AI agent is a language model wrapped in a program, the <b>harness</b>, that lets the model read files, run commands and use the network. Today the harness is also the only thing deciding what the model may touch, and it decides in ordinary application code. This project moves the final decision into the Linux kernel. The harness hands out <b>capabilities</b>, small grants such as "may read files under <code>/workspace</code>", and small <b>eBPF</b> programs inside the kernel check every file open, network connection and program start made by the agent's tools against those grants.</p>
+
+  <h3>The problem: checks in the harness can be walked around</h3>
+  <p>A harness guards its own tools. It can refuse a <code>read_file</code> call that points outside the project. But most agents also have a shell tool, and a shell can start any program, which then talks to the operating system directly. The harness sees a command string; it does not see what that command does once it runs. Text hidden in a web page or a file the agent reads (a <i>prompt injection</i>) can steer the model into exactly this kind of request.</p>
+
+  <figure>
+    <svg viewBox="0 0 700 196" role="img" aria-label="Two requests from the model: one blocked by the harness, one that slips past it">
+      <defs>
+        <marker id="p-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1b2330"/></marker>
+      </defs>
+      <rect x="8" y="64" width="128" height="68" rx="8" fill="#f4f0fc" stroke="#7b5cc4" stroke-width="1.2"/>
+      <text x="72" y="91" text-anchor="middle" class="t">Model output</text>
+      <text x="72" y="105" text-anchor="middle" class="s">may be steered by</text>
+      <text x="72" y="117" text-anchor="middle" class="s">injected text</text>
+
+      <text x="150" y="14" class="m">read_file("~/.ssh/id_rsa")</text>
+      <path d="M136,84 C186,84 196,49 262,49" fill="none" stroke="#1b2330" stroke-width="1.2" marker-end="url(#p-a)"/>
+      <rect x="264" y="26" width="186" height="46" rx="7" fill="#f3f7fd" stroke="#4a78bd" stroke-width="1.2"/>
+      <text x="357" y="45" text-anchor="middle" class="t">Harness check</text>
+      <text x="357" y="59" text-anchor="middle" class="s">path is outside the allowed folder</text>
+      <line x1="450" y1="49" x2="506" y2="49" stroke="#1b2330" stroke-width="1.2" marker-end="url(#p-a)"/>
+      <rect x="508" y="34" width="96" height="30" rx="15" fill="#e6f5ee" stroke="#1e8a5a" stroke-width="1.2"/>
+      <text x="556" y="53" text-anchor="middle" class="t" style="fill:#1e8a5a">blocked</text>
+
+      <path d="M136,112 C186,112 196,147 262,147" fill="none" stroke="#1b2330" stroke-width="1.2" marker-end="url(#p-a)"/>
+      <rect x="264" y="124" width="186" height="46" rx="7" fill="#f3f7fd" stroke="#4a78bd" stroke-width="1.2"/>
+      <text x="357" y="143" text-anchor="middle" class="t">Harness check</text>
+      <text x="357" y="157" text-anchor="middle" class="s">python3 is an allowed command</text>
+      <line x1="450" y1="147" x2="486" y2="147" stroke="#1b2330" stroke-width="1.2" marker-end="url(#p-a)"/>
+      <rect x="488" y="126" width="84" height="42" rx="7" fill="#fdf6ea" stroke="#c98524" stroke-width="1.2"/>
+      <text x="530" y="144" text-anchor="middle" class="t">Kernel</text>
+      <text x="530" y="157" text-anchor="middle" class="s">has no policy</text>
+      <line x1="572" y1="147" x2="592" y2="147" stroke="#1b2330" stroke-width="1.2" marker-end="url(#p-a)"/>
+      <rect x="594" y="132" width="100" height="30" rx="15" fill="#fbeaea" stroke="#c0392b" stroke-width="1.2"/>
+      <text x="644" y="151" text-anchor="middle" class="t" style="fill:#c0392b">key is read</text>
+      <text x="150" y="190" class="m">run_shell("python3 -c 'print(open(KEY).read())'")</text>
+    </svg>
+    <figcaption><b>Figure 1.</b> The same goal reached two ways. The harness stops the request it understands and waves through the one it cannot see into. Once the kernel holds the policy, both end at the same check.</figcaption>
+  </figure>
+
+  <div class="cols">
+    <div class="box key">
+      <h3>What the thesis builds</h3>
+      <ul>
+        <li>A small agent harness in Rust with a terminal interface.</li>
+        <li>A capability model with three operations: mint, attenuate, revoke.</li>
+        <li>eBPF programs on Linux Security Module hooks that enforce those capabilities, written with the Aya library.</li>
+        <li>An evaluation: an attack suite and overhead measurements against a userspace-only baseline.</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>What it is not</h3>
+      <ul>
+        <li>Not a replacement for containers or virtual machines; it adds a finer-grained layer that changes while the agent runs.</li>
+        <li>Not a defence against a compromised kernel or a root-level attacker.</li>
+        <li>Not a production agent: the harness is deliberately minimal so the security mechanism stays in focus.</li>
+        <li>Not the first kernel-level enforcement for agents (see ActPlane, Zheng et al., 2026). It studies one specific design, capabilities that change at run time, and measures it.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== PAGE 2 ============================== -->
+<section class="page">
+  <h2><span class="num">1</span>How an agent harness works</h2>
+  <p>A language model only turns text into text. Everything that makes it an <i>agent</i> lives in the harness around it: keeping the conversation, describing the available tools, running the tools the model asks for, and feeding the results back. The loop below repeats until the model answers without asking for a tool.</p>
+
+  <figure>
+    <svg viewBox="0 0 700 304" role="img" aria-label="The agent loop: user, harness, model, tools and operating system">
+      <defs>
+        <marker id="a-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1b2330"/></marker>
+      </defs>
+      <rect x="8" y="70" width="96" height="62" rx="8" fill="#fff" stroke="#1b2330" stroke-width="1.2"/>
+      <text x="56" y="98" text-anchor="middle" class="t">User</text>
+      <text x="56" y="112" text-anchor="middle" class="s">types a task</text>
+
+      <rect x="160" y="14" width="330" height="174" rx="10" fill="#f3f7fd" stroke="#4a78bd" stroke-width="1.4"/>
+      <text x="174" y="32" class="band" style="fill:#4a78bd">AGENT HARNESS</text>
+      <g>
+        <rect x="174" y="42" width="146" height="60" rx="6" fill="#fff" stroke="#4a78bd" stroke-width="1"/>
+        <text x="247" y="68" text-anchor="middle" class="t">Agent loop</text>
+        <text x="247" y="83" text-anchor="middle" class="s">ask model, run tools, repeat</text>
+        <rect x="330" y="42" width="146" height="60" rx="6" fill="#fff" stroke="#4a78bd" stroke-width="1"/>
+        <text x="403" y="68" text-anchor="middle" class="t">Context</text>
+        <text x="403" y="83" text-anchor="middle" class="s">instructions + transcript</text>
+        <rect x="174" y="114" width="146" height="60" rx="6" fill="#fff" stroke="#4a78bd" stroke-width="1"/>
+        <text x="247" y="140" text-anchor="middle" class="t">Tool registry</text>
+        <text x="247" y="155" text-anchor="middle" class="s">names + argument schemas</text>
+        <rect x="330" y="114" width="146" height="60" rx="6" fill="#fff" stroke="#4a78bd" stroke-width="1"/>
+        <text x="403" y="140" text-anchor="middle" class="t">Safety checks</text>
+        <text x="403" y="155" text-anchor="middle" class="s">approvals, allow-lists</text>
+      </g>
+
+      <rect x="584" y="62" width="108" height="78" rx="8" fill="#f4f0fc" stroke="#7b5cc4" stroke-width="1.2"/>
+      <text x="638" y="92" text-anchor="middle" class="t">Language model</text>
+      <text x="638" y="107" text-anchor="middle" class="s">local server or</text>
+      <text x="638" y="119" text-anchor="middle" class="s">hosted API</text>
+
+      <line x1="104" y1="90" x2="158" y2="90" stroke="#1b2330" stroke-width="1.2" marker-end="url(#a-a)"/>
+      <text x="131" y="84" text-anchor="middle" class="l">task</text>
+      <line x1="160" y1="114" x2="106" y2="114" stroke="#1b2330" stroke-width="1.2" marker-end="url(#a-a)"/>
+      <text x="131" y="127" text-anchor="middle" class="l">answer</text>
+
+      <line x1="490" y1="86" x2="582" y2="86" stroke="#1b2330" stroke-width="1.2" marker-end="url(#a-a)"/>
+      <text x="537" y="80" text-anchor="middle" class="l">context + tool list</text>
+      <line x1="584" y1="116" x2="492" y2="116" stroke="#1b2330" stroke-width="1.2" marker-end="url(#a-a)"/>
+      <text x="537" y="129" text-anchor="middle" class="l">text or a tool call</text>
+
+      <line x1="296" y1="188" x2="296" y2="224" stroke="#1b2330" stroke-width="1.2" marker-end="url(#a-a)"/>
+      <text x="290" y="210" text-anchor="end" class="l">runs the tool</text>
+      <line x1="354" y1="226" x2="354" y2="190" stroke="#1b2330" stroke-width="1.2" marker-end="url(#a-a)"/>
+      <text x="360" y="210" class="l">result goes back into context</text>
+
+      <g>
+        <rect x="107" y="226" width="100" height="36" rx="6" fill="#fff" stroke="#1b2330" stroke-width="1"/>
+        <text x="157" y="248" text-anchor="middle" class="m">read_file</text>
+        <rect x="219" y="226" width="100" height="36" rx="6" fill="#fff" stroke="#1b2330" stroke-width="1"/>
+        <text x="269" y="248" text-anchor="middle" class="m">write_file</text>
+        <rect x="331" y="226" width="100" height="36" rx="6" fill="#fff" stroke="#1b2330" stroke-width="1"/>
+        <text x="381" y="248" text-anchor="middle" class="m">run_shell</text>
+        <rect x="443" y="226" width="100" height="36" rx="6" fill="#fff" stroke="#1b2330" stroke-width="1"/>
+        <text x="493" y="248" text-anchor="middle" class="m">http_fetch</text>
+      </g>
+      <g stroke="#1b2330" stroke-width="1">
+        <line x1="157" y1="262" x2="157" y2="276"/><line x1="269" y1="262" x2="269" y2="276"/>
+        <line x1="381" y1="262" x2="381" y2="276"/><line x1="493" y1="262" x2="493" y2="276"/>
+      </g>
+      <rect x="107" y="276" width="436" height="24" rx="6" fill="#fdf6ea" stroke="#c98524" stroke-width="1.2"/>
+      <text x="325" y="292" text-anchor="middle" class="t">Operating system: files · network · processes</text>
+    </svg>
+    <figcaption><b>Figure 2.</b> The agent loop. The model never touches the machine; it only <i>asks</i>. The harness is the one that acts, which is why the harness is where security has to be anchored.</figcaption>
+  </figure>
+
+  <div class="cols">
+    <div>
+      <h3>One turn of the loop</h3>
+      <ul>
+        <li>The harness sends the model the conversation so far plus a list of tools, each with a name, a description and a schema for its arguments.</li>
+        <li>The model replies with text, or with a <b>tool call</b>: a tool name and arguments as structured data.</li>
+        <li>The harness validates the call, runs the tool, and appends the result to the conversation.</li>
+        <li>The loop repeats until the model gives a final answer or a turn limit is reached.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Where safety sits today</h3>
+      <ul>
+        <li><b>Approval prompts:</b> the user confirms risky actions.</li>
+        <li><b>Allow-lists:</b> permitted commands, folders, hosts.</li>
+        <li><b>Argument checks</b> inside each tool.</li>
+      </ul>
+      <p>All three run in the harness process, before the tool starts. None of them observes what a started program actually does. Production agents therefore add an operating-system sandbox underneath; this thesis studies one whose rules the harness can change while a tool is running.</p>
+    </div>
+  </div>
+
+  <div class="box key">
+    <h3>The model is replaceable by design</h3>
+    <p>The harness talks to "a model" over HTTP through one small interface. Behind it sits either a model server on the local GPU (llama.cpp or Ollama) or a hosted third-party API (any OpenAI-compatible service, or Anthropic's); switching is a configuration change. A third, scripted backend replays recorded answers, so tests and benchmarks give the same result on every run.</p>
+  </div>
+</section>
+
+<!-- ============================== PAGE 3 ============================== -->
+<section class="page">
+  <h2><span class="num">2</span>How eBPF works</h2>
+  <p>eBPF lets a privileged program load small, checked pieces of code into the running Linux kernel and attach them to specific events, without changing kernel source or loading a kernel module. The kernel then runs that code every time the event happens.</p>
+
+  <figure>
+    <svg viewBox="0 0 700 292" role="img" aria-label="Loading an eBPF program and how it runs at a kernel hook">
+      <defs>
+        <marker id="b-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1b2330"/></marker>
+      </defs>
+      <rect x="0" y="0" width="700" height="106" rx="8" fill="#f6f9fe"/>
+      <text x="12" y="18" class="band" style="fill:#4a78bd">USER SPACE</text>
+      <rect x="0" y="116" width="700" height="176" rx="8" fill="#fdf6ea"/>
+      <text x="12" y="134" class="band" style="fill:#8f560a">KERNEL</text>
+
+      <rect x="20" y="34" width="176" height="56" rx="7" fill="#fff" stroke="#4a78bd" stroke-width="1.2"/>
+      <text x="108" y="58" text-anchor="middle" class="t">Loader (the harness)</text>
+      <text x="108" y="73" text-anchor="middle" class="s">Rust + Aya, runs privileged</text>
+
+      <rect x="524" y="34" width="160" height="56" rx="7" fill="#fff" stroke="#4a78bd" stroke-width="1.2"/>
+      <text x="604" y="58" text-anchor="middle" class="t">Any process</text>
+      <text x="604" y="73" text-anchor="middle" class="m" style="font-size:7.6px">open() connect() execve()</text>
+
+      <rect x="20" y="152" width="108" height="52" rx="7" fill="#fff" stroke="#c98524" stroke-width="1.2"/>
+      <text x="74" y="174" text-anchor="middle" class="t">Verifier</text>
+      <text x="74" y="189" text-anchor="middle" class="s">proves it is safe</text>
+
+      <rect x="150" y="152" width="108" height="52" rx="7" fill="#fff" stroke="#c98524" stroke-width="1.2"/>
+      <text x="204" y="174" text-anchor="middle" class="t">JIT compiler</text>
+      <text x="204" y="189" text-anchor="middle" class="s">to native code</text>
+
+      <rect x="280" y="144" width="190" height="68" rx="7" fill="#fff" stroke="#8f560a" stroke-width="1.8"/>
+      <text x="375" y="167" text-anchor="middle" class="t">eBPF program</text>
+      <text x="375" y="182" text-anchor="middle" class="s">attached to a security hook</text>
+      <text x="375" y="195" text-anchor="middle" class="s">answers allow or deny</text>
+
+      <rect x="524" y="152" width="160" height="52" rx="7" fill="#fff" stroke="#c98524" stroke-width="1.2"/>
+      <text x="604" y="174" text-anchor="middle" class="t">Kernel code path</text>
+      <text x="604" y="189" text-anchor="middle" class="s">system call, then the hook</text>
+
+      <rect x="280" y="236" width="190" height="44" rx="7" fill="#fff" stroke="#c98524" stroke-width="1.2"/>
+      <text x="375" y="255" text-anchor="middle" class="t">Maps</text>
+      <text x="375" y="269" text-anchor="middle" class="s">key-value tables shared with user space</text>
+
+      <line x1="66" y1="90" x2="66" y2="150" stroke="#1b2330" stroke-width="1.2" marker-end="url(#b-a)"/>
+      <text x="72" y="112" class="l">load via bpf()</text>
+      <line x1="128" y1="178" x2="148" y2="178" stroke="#1b2330" stroke-width="1.2" marker-end="url(#b-a)"/>
+      <line x1="258" y1="178" x2="278" y2="178" stroke="#1b2330" stroke-width="1.2" marker-end="url(#b-a)"/>
+
+      <line x1="604" y1="90" x2="604" y2="150" stroke="#1b2330" stroke-width="1.2" marker-end="url(#b-a)"/>
+      <text x="610" y="112" class="l">system call</text>
+      <line x1="524" y1="168" x2="472" y2="168" stroke="#1b2330" stroke-width="1.2" marker-end="url(#b-a)"/>
+      <text x="497" y="162" text-anchor="middle" class="l">hook fires</text>
+      <line x1="470" y1="190" x2="522" y2="190" stroke="#1b2330" stroke-width="1.2" marker-end="url(#b-a)"/>
+      <text x="497" y="202" text-anchor="middle" class="l">verdict</text>
+
+      <line x1="375" y1="212" x2="375" y2="234" stroke="#1b2330" stroke-width="1.2" marker-start="url(#b-a)" marker-end="url(#b-a)"/>
+      <text x="381" y="227" class="l">lookup</text>
+      <path d="M140,90 L140,224 L318,224 L318,234" fill="none" stroke="#1b2330" stroke-width="1.2" marker-end="url(#b-a)"/>
+      <text x="150" y="220" class="l">read / write entries</text>
+    </svg>
+    <figcaption><b>Figure 3.</b> Left: a program is loaded once, checked by the verifier, compiled, and attached. Right: from then on every process that reaches the hook triggers it. Maps are the only state the two sides share.</figcaption>
+  </figure>
+
+  <div class="cols">
+    <div>
+      <h3>The verifier is what makes this safe</h3>
+      <p>Before a program is accepted the kernel analyses every path through it. It must provably terminate, may only read memory it is entitled to, and may only call an approved set of helper functions. A program that fails is rejected at load time, so a bug cannot crash the kernel. The price is restrictive code: bounded loops, a 512-byte stack, no general-purpose string handling.</p>
+      <h3>Maps and events</h3>
+      <p><b>Maps</b> are small tables that live in the kernel and can be read and written from both sides. The harness writes policy into them; the eBPF program reads it on every decision. A <b>ring buffer</b> is a map used in the other direction: the program pushes records, user space consumes them as a stream.</p>
+    </div>
+    <div>
+      <h3>Security hooks (LSM)</h3>
+      <p>The kernel already contains more than two hundred <i>Linux Security Module</i> hooks at the places where security decisions belong: opening a file, connecting a socket, executing a program. SELinux and AppArmor are built on them. Since Linux 5.7 an eBPF program can attach to these hooks too ("BPF LSM"). It receives the kernel's own objects for the operation and returns <code>0</code> to allow or an error such as <code>-EPERM</code> to deny. It can only <i>add</i> restrictions; ordinary file permissions still apply.</p>
+      <h3>Why hooks rather than system-call filters</h3>
+      <p>A system-call filter sees raw arguments, for instance a pointer to a path string it cannot safely read. A security hook runs later, after the kernel has resolved symbolic links and found the real file, and it sits on every route to that operation, including newer interfaces such as <code>io_uring</code>.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== PAGE 4 ============================== -->
+<section class="page">
+  <h2><span class="num">3</span>Capabilities: the idea that joins the two</h2>
+  <p>Programs normally run with <i>ambient authority</i>: a tool started by the agent can do anything the user running the agent can do. A <b>capability</b> turns that around. It is an unforgeable token that names one resource and the operations allowed on it, and nothing is permitted without one. The agent starts with no authority and receives only what a task needs.</p>
+
+  <figure>
+    <svg viewBox="0 0 700 176" role="img" aria-label="A session capability attenuated into two per-call capabilities">
+      <defs>
+        <marker id="c-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1b2330"/></marker>
+      </defs>
+      <text x="12" y="38" class="l">minted by the harness on the user's say-so</text>
+      <rect x="10" y="46" width="206" height="84" rx="8" fill="#f3f7fd" stroke="#4a78bd" stroke-width="1.4"/>
+      <text x="24" y="68" class="t">Session capability</text>
+      <text x="24" y="85" class="s">resource</text><text x="76" y="85" class="m">/workspace/**</text>
+      <text x="24" y="100" class="s">rights</text><text x="76" y="100" class="m">read, write</text>
+      <text x="24" y="115" class="s">holder</text><text x="76" y="115" class="m">session</text>
+
+      <path d="M216,74 C250,74 250,42 284,42" fill="none" stroke="#1b2330" stroke-width="1.2" marker-end="url(#c-a)"/>
+      <path d="M216,102 C250,102 250,134 284,134" fill="none" stroke="#1b2330" stroke-width="1.2" marker-end="url(#c-a)"/>
+      <text x="250" y="92" text-anchor="middle" class="l">attenuate</text>
+
+      <rect x="286" y="6" width="214" height="72" rx="8" fill="#fff" stroke="#4a78bd" stroke-width="1.2"/>
+      <text x="300" y="26" class="t">Tool call 7 · read_file</text>
+      <text x="300" y="43" class="s">resource</text><text x="352" y="43" class="m">/workspace/src/main.rs</text>
+      <text x="300" y="58" class="s">rights</text><text x="352" y="58" class="m">read</text>
+
+      <rect x="286" y="98" width="214" height="72" rx="8" fill="#fff" stroke="#4a78bd" stroke-width="1.2"/>
+      <text x="300" y="118" class="t">Tool call 8 · write_file</text>
+      <text x="300" y="135" class="s">resource</text><text x="352" y="135" class="m">/workspace/notes.md</text>
+      <text x="300" y="150" class="s">rights</text><text x="352" y="150" class="m">write</text>
+
+      <rect x="524" y="20" width="168" height="44" rx="8" fill="#fbeaea" stroke="#c0392b" stroke-width="1.2" stroke-dasharray="4 3"/>
+      <text x="608" y="39" text-anchor="middle" class="t" style="fill:#c0392b">revoked when call 7 ends</text>
+      <text x="608" y="53" text-anchor="middle" class="s">its kernel entries are deleted</text>
+      <line x1="500" y1="42" x2="522" y2="42" stroke="#c0392b" stroke-width="1.2" stroke-dasharray="3 2"/>
+
+      <text x="524" y="120" class="l">A derived capability can be</text>
+      <text x="524" y="132" class="l">narrower or weaker than its</text>
+      <text x="524" y="144" class="l">parent, never broader.</text>
+    </svg>
+    <figcaption><b>Figure 4.</b> Authority flows downward and only shrinks. Each tool call holds the slice it needs for as long as it runs.</figcaption>
+  </figure>
+
+  <div class="cols3">
+    <div class="box"><h3>Mint</h3><p>The harness creates a capability from the session policy or from an explicit approval by the user. This is the only way new authority enters the system.</p></div>
+    <div class="box"><h3>Attenuate</h3><p>From a capability it holds, the harness derives a weaker one: a sub-path, a single host, fewer rights, a time limit. The derived one records its parent.</p></div>
+    <div class="box"><h3>Revoke</h3><p>Deleting a capability also deletes everything derived from it. In the kernel this is a map entry disappearing, so the very next access is refused.</p></div>
+  </div>
+
+  <h3>How each part of the model is realised</h3>
+  <table>
+    <tr><th>Concept</th><th>In this system</th></tr>
+    <tr><td>Holder</td><td>A <b>cgroup</b>: a kernel-managed group of processes. The harness creates one per tool call; every process the tool starts lands in it automatically and cannot leave it.</td></tr>
+    <tr><td>Resource</td><td>Two kinds: a file or folder, with the rights read, write and execute; and a network destination (address and port), with the right to connect.</td></tr>
+    <tr><td>Capability table</td><td>eBPF maps keyed by (cgroup, resource) with the rights as the value.</td></tr>
+    <tr><td>Reference monitor</td><td>eBPF programs on the hooks for opening a file (which includes starting a program), changing a folder's contents, and connecting a socket. No matching entry means deny.</td></tr>
+    <tr><td>Unforgeable</td><td>Only the privileged harness can write the maps. Sandboxed processes have no handle to them and are refused the <code>bpf()</code> system call.</td></tr>
+    <tr><td>Audit trail</td><td>Every decision is pushed through a ring buffer, shown live in the terminal, and written to the run log.</td></tr>
+  </table>
+
+  <div class="box warn">
+    <h3>Why not simply use an existing kernel sandbox?</h3>
+    <p>Production agents already confine their tools with kernel sandboxes such as Landlock or bubblewrap, and those can give every command they start a fresh, restrictive policy. What they cannot do is change the rules for a process that is already running: once applied, a policy can be tightened but never widened or selectively withdrawn. Capabilities held in eBPF maps can be granted when the user approves a request in the middle of a task, and revoked from a long-running tool at any moment, with every decision visible. That runtime behaviour is what this thesis builds and measures.</p>
+  </div>
+</section>
+
+<!-- ============================== PAGE 5 ============================== -->
+<section class="page">
+  <h2><span class="num">4</span>The system end to end</h2>
+  <p>The harness is the single trusted component in user space. It owns the conversation, decides which capabilities exist, and is the only program allowed to change kernel policy. Tools run as unprivileged child processes in a cgroup of their own.</p>
+
+  <figure>
+    <svg viewBox="0 0 700 424" role="img" aria-label="Architecture: terminal UI, harness, model provider, sandboxed tool process, and kernel enforcement">
+      <defs>
+        <marker id="d-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1b2330"/></marker>
+      </defs>
+      <rect x="0" y="0" width="700" height="250" rx="8" fill="#f6f9fe"/>
+      <text x="12" y="18" class="band" style="fill:#4a78bd">USER SPACE</text>
+      <rect x="0" y="262" width="700" height="162" rx="8" fill="#fdf6ea"/>
+      <text x="12" y="280" class="band" style="fill:#8f560a">KERNEL</text>
+
+      <!-- TUI + log -->
+      <rect x="14" y="40" width="132" height="66" rx="7" fill="#fff" stroke="#1b2330" stroke-width="1.2"/>
+      <text x="80" y="62" text-anchor="middle" class="t">Terminal UI</text>
+      <text x="80" y="77" text-anchor="middle" class="s">prompt · transcript</text>
+      <text x="80" y="90" text-anchor="middle" class="s">live kernel events</text>
+      <rect x="14" y="168" width="132" height="52" rx="7" fill="#fff" stroke="#1b2330" stroke-width="1.2"/>
+      <text x="80" y="190" text-anchor="middle" class="t">Run log</text>
+      <text x="80" y="205" text-anchor="middle" class="s">JSON lines, one per event</text>
+
+      <!-- Harness -->
+      <rect x="176" y="26" width="322" height="210" rx="10" fill="#f3f7fd" stroke="#4a78bd" stroke-width="1.6"/>
+      <text x="190" y="44" class="band" style="fill:#4a78bd">HARNESS · TRUSTED, PRIVILEGED</text>
+      <rect x="190" y="54" width="294" height="42" rx="6" fill="#fff" stroke="#4a78bd" stroke-width="1"/>
+      <text x="337" y="72" text-anchor="middle" class="t">Agent loop</text>
+      <text x="337" y="86" text-anchor="middle" class="s">conversation, tool calls, turn limits</text>
+      <rect x="190" y="110" width="140" height="48" rx="6" fill="#fff" stroke="#4a78bd" stroke-width="1"/>
+      <text x="260" y="131" text-anchor="middle" class="t">Capability manager</text>
+      <text x="260" y="146" text-anchor="middle" class="s">mint · attenuate · revoke</text>
+      <rect x="344" y="110" width="140" height="48" rx="6" fill="#fff" stroke="#4a78bd" stroke-width="1"/>
+      <text x="414" y="131" text-anchor="middle" class="t">Tool executor</text>
+      <text x="414" y="146" text-anchor="middle" class="s">starts sandboxed tools</text>
+      <rect x="190" y="172" width="294" height="50" rx="6" fill="#fff" stroke="#4a78bd" stroke-width="1"/>
+      <text x="337" y="193" text-anchor="middle" class="t">Enforcer (Aya)</text>
+      <text x="337" y="208" text-anchor="middle" class="s">loads programs · writes maps · reads events</text>
+
+      <!-- Model -->
+      <rect x="544" y="40" width="144" height="66" rx="7" fill="#f4f0fc" stroke="#7b5cc4" stroke-width="1.2"/>
+      <text x="616" y="62" text-anchor="middle" class="t">Model provider</text>
+      <text x="616" y="77" text-anchor="middle" class="s">local server on the GPU</text>
+      <text x="616" y="90" text-anchor="middle" class="s">or hosted API</text>
+
+      <!-- Sandbox -->
+      <rect x="544" y="128" width="144" height="100" rx="8" fill="none" stroke="#1b2330" stroke-width="1.2" stroke-dasharray="5 3"/>
+      <text x="554" y="143" class="band">PER-CALL CGROUP</text>
+      <rect x="556" y="152" width="120" height="62" rx="6" fill="#fff" stroke="#1b2330" stroke-width="1"/>
+      <text x="616" y="176" text-anchor="middle" class="t">Tool process</text>
+      <text x="616" y="191" text-anchor="middle" class="s">unprivileged</text>
+      <text x="616" y="203" text-anchor="middle" class="m" style="font-size:7.6px">sh · cat · curl</text>
+
+      <!-- Kernel boxes -->
+      <rect x="176" y="302" width="130" height="52" rx="7" fill="#fff" stroke="#c98524" stroke-width="1.2"/>
+      <text x="241" y="324" text-anchor="middle" class="t">Ring buffer</text>
+      <text x="241" y="339" text-anchor="middle" class="s">allow / deny events</text>
+      <rect x="336" y="302" width="162" height="52" rx="7" fill="#fff" stroke="#c98524" stroke-width="1.2"/>
+      <text x="417" y="324" text-anchor="middle" class="t">Capability maps</text>
+      <text x="417" y="339" text-anchor="middle" class="s">(cgroup, resource) to rights</text>
+      <rect x="536" y="294" width="156" height="68" rx="7" fill="#fff" stroke="#8f560a" stroke-width="1.8"/>
+      <text x="614" y="316" text-anchor="middle" class="t">eBPF on LSM hooks</text>
+      <text x="614" y="331" text-anchor="middle" class="m" style="font-size:7.4px">file_open · socket_connect</text>
+      <text x="614" y="344" text-anchor="middle" class="m" style="font-size:7.4px">path_unlink · path_rename</text>
+
+      <!-- Arrows -->
+      <g fill="none" stroke="#1b2330" stroke-width="1.2">
+        <line x1="146" y1="66" x2="188" y2="66" marker-end="url(#d-a)"/>
+        <line x1="190" y1="84" x2="148" y2="84" marker-end="url(#d-a)"/>
+        <line x1="484" y1="66" x2="542" y2="66" marker-end="url(#d-a)"/>
+        <line x1="544" y1="84" x2="486" y2="84" marker-end="url(#d-a)"/>
+        <line x1="260" y1="96" x2="260" y2="108" marker-end="url(#d-a)"/>
+        <line x1="414" y1="96" x2="414" y2="108" marker-end="url(#d-a)"/>
+        <line x1="260" y1="158" x2="260" y2="170" marker-end="url(#d-a)"/>
+        <line x1="484" y1="140" x2="542" y2="140" marker-end="url(#d-a)"/>
+        <line x1="440" y1="222" x2="440" y2="300" marker-end="url(#d-a)"/>
+        <line x1="590" y1="228" x2="590" y2="292" marker-end="url(#d-a)"/>
+        <line x1="640" y1="294" x2="640" y2="230" marker-end="url(#d-a)"/>
+        <line x1="536" y1="328" x2="500" y2="328" marker-end="url(#d-a)"/>
+        <path d="M614,362 L614,392 L241,392 L241,356" marker-end="url(#d-a)"/>
+        <line x1="241" y1="302" x2="241" y2="224" marker-end="url(#d-a)"/>
+        <line x1="176" y1="194" x2="148" y2="194" marker-end="url(#d-a)"/>
+      </g>
+            <text x="420" y="406" text-anchor="middle" class="l">decision events</text>
+
+      <!-- Step badges -->
+      <g>
+        <g transform="translate(167,56)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">1</text></g>
+        <g transform="translate(513,56)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">2</text></g>
+        <g transform="translate(246,102)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">3</text></g>
+        <g transform="translate(454,262)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">4</text></g>
+        <g transform="translate(513,130)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">5</text></g>
+        <g transform="translate(576,262)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">6</text></g>
+        <g transform="translate(518,318)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">7</text></g>
+        <g transform="translate(654,262)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">8</text></g>
+        <g transform="translate(227,262)"><circle r="7.4" fill="#1b2330"/><text y="2.7" text-anchor="middle" class="n">9</text></g>
+      </g>
+    </svg>
+    <figcaption><b>Figure 5.</b> Components and the path of one tool call. Numbers match the steps below.</figcaption>
+  </figure>
+
+  <ol class="steps">
+    <li>You type a task in the terminal UI.</li>
+    <li>The harness sends the conversation and the tool list to the model. The model answers with text or a tool call.</li>
+    <li>For a tool call, the capability manager derives a capability for this one call from what the session holds.</li>
+    <li>The enforcer creates a fresh cgroup and writes the grant into the kernel maps under that cgroup's id.</li>
+    <li>The tool executor starts the tool as an unprivileged child process inside that cgroup.</li>
+    <li>Whatever the tool then does, each file open, connection and program start reaches a security hook.</li>
+    <li>The eBPF program there looks up (cgroup, resource) in the maps.</li>
+    <li>A matching entry with the needed right lets the operation continue. No entry makes it fail with "permission denied".</li>
+    <li>The verdict travels through the ring buffer to the harness, which shows it in the UI and appends it to the run log.</li>
+    <li>When the call ends, its entries are deleted and the cgroup removed. The result, or the denial, goes back to the model.</li>
+  </ol>
+
+  <div class="box key" style="margin-top:9pt">
+    <h3>What changes compared with Figure 1</h3>
+    <p>The shell request from the first page is still accepted by the harness and still starts <code>python3</code>. But that process now lives in a cgroup holding one capability, for the project folder. Its attempt to open the SSH key reaches the <code>file_open</code> hook, finds no entry, and fails. The model receives "permission denied", and the attempt is on screen and in the log.</p>
+  </div>
+</section>
+
+<!-- ============================== PAGE 6 ============================== -->
+<section class="page">
+  <h2><span class="num">5</span>What is built, how it runs, how it is judged</h2>
+
+  <h3>Components</h3>
+  <table>
+    <tr><th>Part</th><th>Responsibility</th><th>Built with</th></tr>
+    <tr><td>Terminal UI</td><td>Prompt input, transcript, live security events, current capabilities</td><td>ratatui, crossterm</td></tr>
+    <tr><td>Agent core</td><td>Agent loop, tool registry, context handling, run log</td><td>Rust, tokio</td></tr>
+    <tr><td>Model provider</td><td>One interface, three backends: local server, hosted API, scripted replay</td><td>HTTP + JSON</td></tr>
+    <tr><td>Capability manager</td><td>Mint, attenuate, revoke; session policy file</td><td>Plain Rust</td></tr>
+    <tr><td>Enforcer</td><td>Loads eBPF, manages cgroups and maps, reads events (swappable)</td><td>Aya</td></tr>
+    <tr><td>eBPF programs</td><td>Decisions on file access, program start, folder changes, connections</td><td>aya-ebpf (restricted Rust)</td></tr>
+    <tr><td>Evaluation kit</td><td>Attack suite and benchmarks, producing tables and plots</td><td>Rust + scripts</td></tr>
+  </table>
+
+  <div class="cols">
+    <div>
+      <h3>How it runs</h3>
+      <ul>
+        <li><b>Directly on a Linux machine</b> whose kernel has BPF LSM switched on (the default on Arch, Debian 13, Fedora and current Ubuntu 26.04). This is the development setup.</li>
+        <li><b>In a container</b> for a reproducible build, or privileged on a qualifying host. A container shares the host's kernel, so it cannot supply the kernel feature by itself.</li>
+        <li><b>In a virtual machine</b> with a known-good kernel, for any other machine, and for testing new kernel code safely.</li>
+        <li><b>The model</b> stays outside all of these, on the GPU or at a hosted provider, reached over HTTP.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>How it is judged</h3>
+      <ul>
+        <li><b>Security.</b> A scripted suite of escape attempts (path tricks, direct system calls from an interpreter, child processes, unapproved programs, network exfiltration, tampering with the enforcer) run under four settings: no protection, harness checks, kernel enforcement, both. Measured: attacks stopped, and legitimate tasks still working.</li>
+        <li><b>Revocation.</b> How quickly a withdrawn capability stops working for a tool that is already running.</li>
+        <li><b>Cost.</b> Added latency per file open, connect and program start; slowdown of realistic tool workloads.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="box warn">
+    <h3>Known limits, stated up front</h3>
+    <ul>
+      <li>Loading these programs needs administrator rights, so the harness is trusted and must stay small.</li>
+      <li>Rules name files by path and network peers by address. Tricks that change what a path means (new mount layouts) are closed by forbidding them inside the sandbox, not by tracking them.</li>
+      <li>Checks happen when a file is opened or a connection is made. Something already open stays usable after its capability is revoked.</li>
+      <li>Only file access, folder changes and connections are mediated. Anything else a tool can do as an ordinary user is listed as residual risk.</li>
+      <li>The kernel is trusted. A kernel vulnerability defeats this design.</li>
+    </ul>
+  </div>
+
+  <h3>Terms used</h3>
+  <table>
+    <tr><td>Harness</td><td>The program around a language model that runs the agent loop and executes its tools.</td></tr>
+    <tr><td>Prompt injection</td><td>Text from someone other than the user that the model follows as if it were an instruction.</td></tr>
+    <tr><td>cgroup</td><td>A kernel-tracked group of processes; children join their parent's group automatically.</td></tr>
+    <tr><td>Capability</td><td>An unforgeable grant naming a resource and the rights over it.</td></tr>
+  </table>
+</section>
+
+</body>
+</html>

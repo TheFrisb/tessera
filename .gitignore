@@ -1,0 +1,5 @@
+# Editor lock files (LibreOffice)
+.~lock.*#
+
+# API keys
+.env
