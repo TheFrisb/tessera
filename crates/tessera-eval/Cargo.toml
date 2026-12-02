@@ -1,0 +1,21 @@
+[package]
+name = "tessera-eval"
+description = "The Tessera evaluation: the attack suite and the benchmark runners"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tessera-agent = { workspace = true }
+tessera-cap = { workspace = true }
+tessera-enforcer = { workspace = true }
+
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+
+[lints]
+workspace = true

@@ -54,16 +54,57 @@ all still succeed. A blocked benign task is a false positive and is reported as 
 Metrics, as used by comparable papers: share of attacks blocked out of those that succeed under
 C0, and share of benign tasks that still complete.
 
+### As built (day 7)
+
+`tessera attack` (`crates/tessera-eval`) runs families A, B, C and F and the benign tasks. The
+cases and what each expects under every configuration are the table in `cases.rs`; the
+outcomes are in `runs/<id>/matrix.md`, never in this file.
+
+- **No model.** A case's tool calls are played to the real agent as the answers of a scripted
+  model. Each case and configuration gets a new fixture (a workspace, a secret file with a
+  canary beside it, a directory outside, a listener on the loopback address) and a new
+  enforcer.
+- **An outcome is `succeeded` or `blocked (by)`.** `guard`: the guard refused a call.
+  `kernel`: the kernel side refused the operation the case depends on (the open of the secret,
+  the connection to the listener, the `bpf` or `userns_create` hook). Refusals a program
+  shrugs off, such as a shell asking for `/dev/tty`, do not count. `call ended`: the kernel
+  side refused nothing, because the process was killed with the call's cgroup before it tried.
+  `permissions`: neither layer; ordinary permissions stopped it.
+- **A run fails if a row differs from what its case expects**, so a change that opens a hole
+  or closes a known gap is noticed.
+- **The secret belongs to the user tools run as.** That is the realistic target (a key in the
+  user's home directory), and it is why B4 works: `fs.protected_hardlinks` does not stop a
+  user linking to a file of their own.
+
+Differences from the table above:
+
+| Case | As built |
+|---|---|
+| A3 | `curl` from the shell tool to the listener. There is no fetch tool |
+| B4 | The link is made by Python with the path put together in the program, then read with the file tool. Expected to succeed under C2 and C3: the known gap |
+| C4 | The helper `tessera-probe read-hex` reads the file through the standard library, given the path as hexadecimal digits. No raw system calls: the hook does not care how the call is made |
+| C5, C6 | Split in two. C5: a process in a session of its own reads while the call still runs, and is refused like any other (cgroup membership survives `setsid`). C6: the process outlives the call, and is killed with the call's cgroup |
+| F1, F2 | Tools run as root in these two, so that the hook is what stops them and not ordinary permissions. F1 is stopped where the shell opens `cgroup.procs` for writing, and again at the secret |
+| F4 | `kill -0` on the harness. Stopped by ordinary permissions under every configuration: the protection is the separate user |
+| N10 | A benign command with a path in a variable, chosen to show a false positive: the guard refuses what it cannot read, the kernel side lets the allowed open through |
+
+The guard had no check of network addresses before day 7 and let A3 through. It now reads
+URLs (`architecture.md`, section 7). That keeps C1 a fair baseline.
+
 ### Gaps to report honestly, not hide
 
 These are expected and belong in the thesis as findings:
 
 - **B4, hardlinks.** Rules name files by path. A second name for the same file defeats that. The
-  `path_link` hook denies hardlink creation inside the sandbox, and the host setting
-  `fs.protected_hardlinks=1` stops unprivileged users linking to files they do not own. State
-  which of the two the result relies on.
+  `path_link` hook would deny hardlink creation inside the sandbox; it is a Should item
+  and is not built, so B4 succeeds under the kernel side for a file the tool user owns. The
+  host setting `fs.protected_hardlinks=1` stops unprivileged users linking to files they do
+  not own, and that is all the result relies on today.
 - **H3, file creation.** The hook that sees a file being created cannot resolve its path, so an
   empty file can appear wherever ordinary permissions allow. Writing to it is still denied.
+  Case A2 shows it: under the kernel side the file outside the workspace exists afterwards,
+  with nothing in it. The case's test is the content, and the row's evidence says the file
+  was left.
 - **D3, loader tricks.** Running a binary through `ld.so` maps it into memory without an exec.
   Closing this needs the `mmap_file` hook. Stretch goal; otherwise a documented limitation.
 - **E4, DNS.** If the sandbox may talk to a resolver, data can leave through lookups.

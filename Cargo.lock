@@ -2725,6 +2725,7 @@ dependencies = [
  "crossterm",
  "futures",
  "insta",
+ "jiff",
  "ratatui",
  "ratatui-textarea",
  "serde",
@@ -2733,6 +2734,7 @@ dependencies = [
  "tessera-agent",
  "tessera-cap",
  "tessera-enforcer",
+ "tessera-eval",
  "tokio",
  "toml",
 ]
@@ -2791,6 +2793,20 @@ dependencies = [
  "tessera-cap",
  "tessera-common",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tessera-eval"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tessera-agent",
+ "tessera-cap",
+ "tessera-enforcer",
+ "tokio",
 ]
 
 [[package]]

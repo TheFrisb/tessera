@@ -42,7 +42,7 @@ tessera            binary: command line, terminal UI, wiring
   │    │    ├─ tessera-cap       capability model. Pure Rust: no I/O, no async, no kernel types
   │    │    └─ tessera-common    #[repr(C)] types shared with the kernel side (no_std)
   │    └─ tessera-cap
-  └─ tessera-eval      attack suite and benchmark runners
+  └─ tessera-eval      attack suite and benchmark runners (uses tessera-agent and below)
 
 tessera-ebpf       eBPF programs (no_std, nightly, BPF target). Depends only on tessera-common
 ```
@@ -55,7 +55,7 @@ tessera-ebpf       eBPF programs (no_std, nightly, BPF target). Depends only on 
 | `tessera-enforcer` | `Enforcer` trait and its implementations, cgroup lifecycle, map synchronisation, event reader, the one `sys` module with `unsafe` process setup | Know anything about models or tools |
 | `tessera-agent` | Agent loop, `Tool` trait and tools, `Guard` trait, `ModelProvider` trait and backends, `EventSink` and run log | Draw to the terminal |
 | `tessera` | `clap` command line, ratatui UI, configuration loading | Contain logic that tests cannot reach |
-| `tessera-eval` | Attack cases, benchmark loops, result files | Be needed to run the tool itself |
+| `tessera-eval` | Attack cases and their runner, result files, the helper binary `tessera-probe` that a tool call runs when a case needs a program of its own. Benchmark loops from day 8 | Be needed to run the tool itself |
 
 Seven crates is the Aya template's three plus a split that keeps the capability model testable
 without root and without a kernel.
@@ -509,6 +509,12 @@ process exists, on the text of the request.
   and must be covered: with write for `>`, read for `<`, any right as an argument. What cannot be
   read off the text is refused: `` `...` ``, `$(...)`, here-documents, `eval`, `source`, a path
   or command name containing a variable.
+- A word of the form `scheme://host[:port]/...` is an address, not a path. The host must be a
+  numeric IPv4 address that the session may connect to at that port (the scheme's usual port
+  if none is written). A host name is refused: the guard would have to look it up, the program
+  looks it up again when it connects, and nothing makes the two answers the same. Before day 7
+  a URL was read as a relative path inside the workspace and passed; the attack suite's case
+  A3 found that. An address that is not written as a URL (`nc 10.0.0.1 80`) is still not seen.
 
 What the guard cannot see is what a program does once it runs. `python3 -c 'open("/etc" +
 "/shadow")'` names an allowed program and no path. That is not a weakness of this
@@ -622,7 +628,8 @@ tool_output_limit = 10000
 | `tessera run` | Terminal UI. Takes the options of `exec` except `--prompt`. Needs a terminal |
 | `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
 | `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
-| `tessera attack`, `tessera bench` | Run the evaluation |
+| `tessera attack` | The attack suite (`evaluation.md`, E1): every case under every configuration, a line per result, then the matrix. `--case ID` and `--configuration NAME` narrow it, `--probe FILE` names the helper binary if it is not beside `tessera`. Without root only `none` and `userspace` run. Ends with an error if a result differs from what its case expects |
+| `tessera bench` | The benchmarks. Day 8 |
 
 ### Terminal UI
 
@@ -698,6 +705,21 @@ line printer of `exec`, an in-memory sink for tests; `Fanout` feeds several). `r
 the repository folder and is ignored by git. Results chosen for the thesis are copied to
 `results/` and committed.
 
+### Run directory of the attack suite
+
+`tessera attack` writes a directory of the same kind:
+
+| File | Content |
+|---|---|
+| `meta.json` | `"kind": "attack"`, git commit of the build, kernel version, who tools ran as, whether the harness was root, start and end time |
+| `attacks.jsonl` | One row per case and configuration: the outcome, what stopped it, what was expected, and the evidence (the guard's reason, what the kernel refused, how each tool call ended) |
+| `cases/<case>.<configuration>.jsonl` | Every event of that case's run, in the format of `events.jsonl` without numbers and times |
+| `matrix.md` | The table of outcomes and the two shares the evaluation reports, generated from the rows |
+
+A case's tool calls are the answers of a scripted model (`ReplayProvider`), carried out by the
+real agent. So a case passes through the same guard, session, per-call capabilities, enforcer
+and events as a live run, and each case gets a fresh fixture and a fresh enforcer.
+
 ## 9. Threat model and known limitations
 
 ### Goals
@@ -716,14 +738,14 @@ the repository folder and is ignored by git. Results chosen for the thesis are c
 | The harness runs as root and parses model output | A bug in the harness is a bug in the trusted base | Keep it small. Splitting off a privileged daemon is future work |
 | Programs are not pinned | If the harness dies, enforcement stops | Tools are killed with it (`PDEATHSIG`, `cgroup.kill`). Pinning for fail-closed behaviour is future work |
 | Checks happen when a file is opened or a connection made | An open file descriptor or an established connection survives revocation | Offer "revoke and kill". Discuss: a descriptor is itself a capability |
-| Files are named by path | Hardlinks and altered mount layouts could alias a path | `path_link` and `userns_create` are denied in the sandbox; the host keeps `fs.protected_hardlinks=1` |
+| Files are named by path | Hardlinks and altered mount layouts could alias a path | `userns_create` is denied in the sandbox, which rules out a mount layout of the tool's own (case F3). Hardlinks are open until the `path_link` hook exists: a tool can give a file its user owns a second name inside the workspace and read it there (case B4). `fs.protected_hardlinks=1` on the host only protects other users' files |
 | Only opens are checked until the `path_*` hooks exist | A tool can delete or rename a file it cannot open, and change its timestamps and mode where ordinary permissions allow | Should tier. If it is cut, state the gap |
 | File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths) |
 | `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right | `mmap_file` hook, stretch |
 | Unconnected UDP, DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default; `socket_sendmsg` hook, stretch |
 | Signals to the user's other processes | Disruption, not disclosure | `task_kill` hook, stretch |
 | The guard judges a path before the file is opened | With the guard alone, a link changed in between is followed | Not a gap of the kernel side, which sees the file actually opened. Part of the comparison |
-| Without the kernel side nothing collects a call's processes | Under `NoEnforcer` a process left in the background outlives its call and a timeout | It is the baseline. With the kernel side, ending the call kills the cgroup |
+| Without the kernel side nothing collects a call's processes | Under `NoEnforcer` a process left in the background outlives its call and a timeout | It is the baseline. With the kernel side, ending the call kills the cgroup (case C6) |
 | A hosted model sees what the tools print | File contents the agent reads, and the workspace path in the system prompt, leave the machine | Inherent to using a hosted model. The capabilities bound what a tool can read in the first place; a local model keeps everything here |
 | Kernel vulnerabilities, resource exhaustion | Out of scope | Stated as assumptions |
 
@@ -745,7 +767,8 @@ built, 6.12 (Debian 13). Not supported: macOS, Windows, WSL, rootless containers
 
 ## 11. Assumptions and their status
 
-"Confirmed" means a kernel test (`just test-kernel`) passes on kernel 7.3.4 inside the test VM. Nothing has been loaded on the host itself yet.
+"Confirmed" means a kernel test (`just test-kernel`) passes on kernel 7.3.4 inside the test VM.
+The kernel side has run on the host itself once: a session in the terminal UI on 2 December.
 
 | # | Assumption | Status | If it does not hold |
 |---|---|---|---|
@@ -753,7 +776,7 @@ built, 6.12 (Debian 13). Not supported: macOS, Windows, WSL, rootless containers
 | S2 | The verifier accepts `file + offset` as the argument to `bpf_d_path` when the offset is a read-only global | Confirmed, day 1 | Generate the offsets at build time from the build machine's BTF. Last resort: a small C shim compiled with clang, as the Bombini project does |
 | S3 | Opens made by the kernel for `execve` carry `__FMODE_EXEC` in `f_flags` | Confirmed, day 1: the program and its ELF interpreter are both reported with the execute right only | Use `bprm_check_security` for execution |
 | S4 | An LPM trie with a 256-byte key works through Aya on both sides | Confirmed, day 2. The key is built in place: the key's head and the path buffer are adjacent in the working memory, so the resolved path is never copied | Shorten the path part of the key |
-| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Still open. `tessera/<run>/call-<n>` works in the VM, which runs no systemd; the first run on the host will tell | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
+| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Held in the one host session so far: three tool calls ran in their cgroups, kernel reports arrived, and the run's cgroup was removed at the end. The empty `tessera` directory stays. A long session and the evaluation runs on the host are still to come | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
 | S6 | `bpf_d_path` is accepted in the `path_*` hooks used | Open, Should tier | Drop the hooks where it is not; note the gap |
 | S7 | An invocation that is interrupted half way is never judged by another invocation's path, and is not denied for being interrupted | The planned busy flag was refuted on day 2: under 16 processes on one CPU it denied ordinary reads in every run. Replaced by working memory per thread, which passes the same test | Resolve the path into ring-buffer memory reserved per event |
 

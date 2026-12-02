@@ -6,6 +6,7 @@ members = [
   "crates/tessera-ebpf",
   "crates/tessera-enforcer",
   "crates/tessera-agent",
+  "crates/tessera-eval",
   "crates/tessera",
 ]
 # The eBPF crate builds only for the BPF target with the pinned nightly. Keeping it out of the
@@ -16,6 +17,7 @@ default-members = [
   "crates/tessera-common",
   "crates/tessera-enforcer",
   "crates/tessera-agent",
+  "crates/tessera-eval",
   "crates/tessera",
 ]
 
@@ -30,6 +32,7 @@ tessera-agent = { path = "crates/tessera-agent" }
 tessera-cap = { path = "crates/tessera-cap" }
 tessera-common = { path = "crates/tessera-common" }
 tessera-enforcer = { path = "crates/tessera-enforcer" }
+tessera-eval = { path = "crates/tessera-eval" }
 
 anyhow = "1.0.105"
 async-trait = "0.1.92"

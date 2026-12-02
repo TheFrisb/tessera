@@ -229,7 +229,7 @@ impl Setup {
 /// told otherwise. It does not guess, because a wrong guess would be root. Without root there
 /// is nobody to change to and tools run as the harness does, which only makes sense without the
 /// kernel side.
-fn tool_user(explicit: Option<User>) -> anyhow::Result<Option<User>> {
+pub(crate) fn tool_user(explicit: Option<User>) -> anyhow::Result<Option<User>> {
     if !User::harness_is_root() {
         if explicit.is_some() {
             bail!("--tool-user needs root: only root can start a process as someone else");

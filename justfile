@@ -44,6 +44,7 @@ test-kernel:
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-enforcer --test kernel --test kernel_enforcer -- --ignored --test-threads=1
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-agent --test kernel_agent -- --ignored --test-threads=1
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera --test kernel_exec -- --ignored --test-threads=1
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-eval --test kernel_attacks -- --ignored --test-threads=1
 
 # The scripted demo on this machine. Loads the eBPF programs here, with sudo
 demo *args:
@@ -87,3 +88,17 @@ run-vm *args:
 run config="demo/local.toml" *args:
     cargo build --locked
     sudo --preserve-env=OPENROUTER_API_KEY target/debug/tessera run --config {{ config }} {{ args }}
+
+# The attack suite of the evaluation in a throwaway VM: every case under the four
+# configurations, tools running as you. The results are kept in `runs/`. Options go after it:
+# just attack-vm --case B4
+attack-vm *args:
+    cargo build --locked
+    mkdir -p runs
+    vng -r --rwdir "$PWD/runs" -- target/debug/tessera attack --tool-user "$(id -u):$(id -g)" {{ args }}
+
+# The attack suite on this machine, with sudo. Loads the eBPF programs here
+attack *args:
+    cargo build --locked
+    mkdir -p runs
+    sudo target/debug/tessera attack {{ args }}

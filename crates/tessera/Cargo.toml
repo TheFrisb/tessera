@@ -10,11 +10,13 @@ publish.workspace = true
 tessera-agent = { workspace = true }
 tessera-cap = { workspace = true }
 tessera-enforcer = { workspace = true }
+tessera-eval = { workspace = true }
 
 anyhow = { workspace = true }
 clap = { workspace = true }
 crossterm = { workspace = true }
 futures = { workspace = true }
+jiff = { workspace = true }
 ratatui = { workspace = true }
 ratatui-textarea = { workspace = true }
 serde = { workspace = true }

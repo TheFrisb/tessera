@@ -6,6 +6,7 @@
 //! This is the one place that owns the terminal: `main` hands the standard output to whatever
 //! is to write on it, and reports the final error by returning it.
 
+mod attack;
 mod cli;
 mod config;
 mod exec;
@@ -29,5 +30,6 @@ fn main() -> anyhow::Result<()> {
             writeln!(std::io::stdout(), "log       {}", log.display())?;
             Ok(())
         }
+        Command::Attack(arguments) => attack::attack(&arguments, std::io::stdout()),
     }
 }

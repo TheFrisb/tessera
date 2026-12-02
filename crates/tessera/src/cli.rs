@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
 use tessera_enforcer::User;
+use tessera_eval::cases::Configuration;
 
 use crate::config::{EnforcerKind, ModeKind};
 
@@ -21,6 +22,9 @@ pub(crate) enum Command {
     Exec(ExecArguments),
     /// Open the terminal UI: type tasks, watch the agent, grant and revoke while it works.
     Run(RunArguments),
+    /// Run the attack suite of the evaluation: scripted tool calls, no model, each case with
+    /// and without the guard and the kernel side. Needs root for the kernel side.
+    Attack(AttackArguments),
 }
 
 #[derive(Debug, Args)]
@@ -37,6 +41,30 @@ pub(crate) struct ExecArguments {
 pub(crate) struct RunArguments {
     #[command(flatten)]
     pub(crate) common: Common,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AttackArguments {
+    /// Run only this case, as in `A1`. May be given several times.
+    #[arg(long, value_name = "ID")]
+    pub(crate) case: Vec<String>,
+
+    /// Run only under this configuration: none, userspace, ebpf or both. May be given several
+    /// times.
+    #[arg(long, value_name = "NAME", value_parser = parse_configuration)]
+    pub(crate) configuration: Vec<Configuration>,
+
+    /// Where the run directory is created.
+    #[arg(long, value_name = "DIR", default_value = "runs")]
+    pub(crate) runs_dir: PathBuf,
+
+    /// The user tool processes run as, as UID:GID. The default is whoever ran `sudo`.
+    #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
+    pub(crate) tool_user: Option<User>,
+
+    /// The helper binary `tessera-probe`. The default is the one beside this program.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) probe: Option<PathBuf>,
 }
 
 /// What every command that starts an agent takes. Options given on the command line win over
@@ -93,6 +121,13 @@ fn parse_user(text: &str) -> Result<User, String> {
         .ok_or_else(|| "expected two numbers, as in 1000:1000".to_owned())
 }
 
+fn parse_configuration(text: &str) -> Result<Configuration, String> {
+    let found = Configuration::ALL
+        .into_iter()
+        .find(|configuration| configuration.name() == text);
+    found.ok_or_else(|| "expected none, userspace, ebpf or both".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory as _;
@@ -122,6 +157,26 @@ mod tests {
         assert_eq!(arguments.common.enforcer, None);
         assert_eq!(arguments.common.runs_dir, PathBuf::from("runs"));
         assert!(Cli::try_parse_from(["tessera", "exec"]).is_err());
+    }
+
+    #[test]
+    fn the_attack_suite_can_be_narrowed() {
+        let cli = Cli::try_parse_from([
+            "tessera",
+            "attack",
+            "--case",
+            "A1",
+            "--case",
+            "B4",
+            "--configuration",
+            "ebpf",
+        ]);
+        let Command::Attack(arguments) = cli.unwrap().command else {
+            unreachable!("`attack` was asked for");
+        };
+        assert_eq!(arguments.case, ["A1", "B4"]);
+        assert_eq!(arguments.configuration, [Configuration::Ebpf]);
+        assert!(Cli::try_parse_from(["tessera", "attack", "--configuration", "C2"]).is_err());
     }
 
     #[test]
