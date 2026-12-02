@@ -19,15 +19,30 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Run one task without the terminal UI and print what happens, one line per event.
     Exec(ExecArguments),
+    /// Open the terminal UI: type tasks, watch the agent, grant and revoke while it works.
+    Run(RunArguments),
 }
 
-/// Options given on the command line win over the configuration file.
 #[derive(Debug, Args)]
 pub(crate) struct ExecArguments {
     /// The task for the agent.
     #[arg(long)]
     pub(crate) prompt: String,
 
+    #[command(flatten)]
+    pub(crate) common: Common,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RunArguments {
+    #[command(flatten)]
+    pub(crate) common: Common,
+}
+
+/// What every command that starts an agent takes. Options given on the command line win over
+/// the configuration file.
+#[derive(Debug, Args)]
+pub(crate) struct Common {
     /// The configuration file. Without it, built-in defaults apply.
     #[arg(long, value_name = "FILE")]
     pub(crate) config: Option<PathBuf>,
@@ -99,10 +114,23 @@ mod tests {
     #[test]
     fn flags_are_optional_except_the_prompt() {
         let cli = Cli::try_parse_from(["tessera", "exec", "--prompt", "hi", "--guard", "false"]);
-        let Command::Exec(arguments) = cli.unwrap().command;
-        assert_eq!(arguments.guard, Some(false));
-        assert_eq!(arguments.enforcer, None);
-        assert_eq!(arguments.runs_dir, PathBuf::from("runs"));
+        let Command::Exec(arguments) = cli.unwrap().command else {
+            unreachable!("`exec` was asked for");
+        };
+        assert_eq!(arguments.prompt, "hi");
+        assert_eq!(arguments.common.guard, Some(false));
+        assert_eq!(arguments.common.enforcer, None);
+        assert_eq!(arguments.common.runs_dir, PathBuf::from("runs"));
         assert!(Cli::try_parse_from(["tessera", "exec"]).is_err());
+    }
+
+    #[test]
+    fn the_ui_takes_the_same_options_and_no_prompt() {
+        let cli = Cli::try_parse_from(["tessera", "run", "--enforcer", "none"]);
+        let Command::Run(arguments) = cli.unwrap().command else {
+            unreachable!("`run` was asked for");
+        };
+        assert_eq!(arguments.common.enforcer, Some(EnforcerKind::None));
+        assert!(Cli::try_parse_from(["tessera", "run", "--prompt", "hi"]).is_err());
     }
 }

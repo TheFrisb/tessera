@@ -190,7 +190,7 @@ pub(crate) fn load_policy(path: &Path) -> anyhow::Result<(AbsPath, Vec<Grant>)> 
 }
 
 /// The IPv4 addresses of a host name. None if the name cannot be looked up.
-fn addresses_of(host: &str) -> Vec<Ipv4Addr> {
+pub(crate) fn addresses_of(host: &str) -> Vec<Ipv4Addr> {
     let Ok(addresses) = (host, 0).to_socket_addrs() else {
         return Vec::new();
     };

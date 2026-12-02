@@ -70,3 +70,20 @@ ask-vm prompt *args:
 ask config prompt *args:
     cargo build --locked
     sudo --preserve-env=OPENROUTER_API_KEY target/debug/tessera exec --config {{ config }} --prompt "{{ prompt }}" {{ args }}
+
+# The terminal UI in a throwaway VM, with the local model (demo/local.toml) and the demo
+# workspace. What the agent writes is thrown away with the VM; the run log is kept. Other
+# options go after it: just run-vm --guard false. A command given to the VM gets no terminal, so
+# the UI is started as the VM's shell, from a script written here
+run-vm *args:
+    cargo build --locked
+    mkdir -p runs
+    printf '#!/bin/sh\ncd "%s" && exec target/debug/tessera run --config demo/local.toml --base-url http://10.0.2.2:8080/v1 --tool-user %s %s\n' "$PWD" "$(id -u):$(id -g)" '{{ args }}' > target/run-vm.sh
+    chmod +x target/run-vm.sh
+    vng -r --user root --network user --rwdir "$PWD/runs" --shell "$PWD/target/run-vm.sh"
+
+# The terminal UI on this machine, with sudo. Loads the eBPF programs here unless --enforcer none
+# is given. Another model: just run demo/hosted.toml
+run config="demo/local.toml" *args:
+    cargo build --locked
+    sudo --preserve-env=OPENROUTER_API_KEY target/debug/tessera run --config {{ config }} {{ args }}
