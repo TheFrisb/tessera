@@ -15,7 +15,8 @@ hosted server that speaks the OpenAI chat completions protocol, or a recording o
 run. `tessera run` is the same in a terminal UI, where `/grant` and `/revoke` change what a
 tool may do while it runs. `tessera attack` runs the attack suite of the evaluation: scripted
 attempts to get out of the workspace, each with and without the check in the harness and the
-check in the kernel. The benchmarks come next.
+check in the kernel. `tessera bench` measures what the kernel side costs per operation and how
+fast a revocation reaches a running process.
 
 ## Try it
 
@@ -24,10 +25,11 @@ just demo-vm                          # a scripted demo, no model needed
 just ask-vm "Summarise notes.txt."    # the same workspace, with a local model
 just run-vm                           # the terminal UI, with a local model
 just attack-vm                        # the attack suite, no model needed
+just bench-vm                         # the benchmarks, as a trial with few repetitions
 ```
 
-All four run in a throwaway virtual machine: nothing is loaded on your machine. The middle two
-need `llama-server` running ([`docs/prerequisites.md`](docs/prerequisites.md), step 3).
+All five run in a throwaway virtual machine: nothing is loaded on your machine. `ask-vm` and
+`run-vm` need `llama-server` running ([`docs/prerequisites.md`](docs/prerequisites.md), step 3).
 [`demo/`](demo/README.md) explains what the demo shows, how to switch the guard and the kernel
 side on and off, and how to use a hosted model.
 

@@ -7,6 +7,7 @@
 //! is to write on it, and reports the final error by returning it.
 
 mod attack;
+mod bench;
 mod cli;
 mod config;
 mod exec;
@@ -31,5 +32,6 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Attack(arguments) => attack::attack(&arguments, std::io::stdout()),
+        Command::Bench(arguments) => bench::bench(&arguments, std::io::stdout()),
     }
 }

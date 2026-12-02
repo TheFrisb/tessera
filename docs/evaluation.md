@@ -126,6 +126,28 @@ Do not claim protection against anything that has no case in the suite.
   operation to withdraw access from a running process.
 - **Grant latency.** The mirror image: time from mint to first successful open.
 
+### As built (day 8)
+
+`tessera bench --only revocation`. The helper `tessera-probe flip <file>` opens one file
+without pause, inside a tool call's cgroup, and prints a line with the system clock each time
+the outcome changes between "opened" and "refused". The harness withdraws the capability from
+its store, reads the clock, calls `Enforcer::update_call`, reads the clock again, and waits for
+the probe's line; then the same with the capability minted again. 1,000 repetitions, one line
+each in `revocation.jsonl`:
+
+| Field | Meaning |
+|---|---|
+| `revoke_ns` | From just before `update_call` until the probe's first refused open |
+| `revoke_update_ns` | How long `update_call` took |
+| `grant_ns`, `grant_update_ns` | The same for the grant and the first successful open |
+
+Both processes read the same clock, so the difference of two readings is meaningful. The
+resolution is one turn of the probe's loop, an open and a close. A change can show in the
+probe before `update_call` has returned: the call does more than remove one entry.
+
+Stale authority is one more line: the same probe under `NoEnforcer`, the capability withdrawn
+in the store, and the probe watched for two seconds for a refusal.
+
 ## E3. Micro-benchmarks (answers RQ3, second half)
 
 Operations, each as a tight Rust loop:
@@ -148,13 +170,55 @@ The scaling row gives a direct comparison of shape with ActPlane, which reports 
 
 Method:
 
-- `criterion` for the loops; cross-check one operation with `perf bench syscall`.
-- Cross-check per-program cost with `sysctl kernel.bpf_stats_enabled=1` and `bpftool prog show`
-  (`run_time_ns / run_cnt`). Turn the statistics off again before timed runs.
+- Loops written by hand, in a child process (see below). Optional cross-check of one operation
+  with `perf bench syscall`.
+- Optional cross-check of per-program cost with `sysctl kernel.bpf_stats_enabled=1` and
+  `bpftool prog show` (`run_time_ns / run_cnt`). Turn the statistics off again before timed runs.
 - Pin to one core (`taskset`), set the `performance` governor, disable turbo
   (`/sys/devices/system/cpu/intel_pstate/no_turbo`), keep test files on tmpfs.
 - Warm up, then at least 10 runs. Report the median with a 95% confidence interval.
 - Take headline numbers on the bare-metal host. Numbers from inside a VM are for reproduction only.
+
+### As built (day 8)
+
+`tessera bench --only micro` drives the enforcer directly; no agent and no model are involved.
+
+- **The loop runs in a child process, `tessera-probe`.** What is measured is what a process
+  in a tool call's cgroup pays, so the loop has to be in such a process, started the way a
+  tool is started. `criterion` times code in its own process and was dropped for that reason.
+- **A run is a fixed number of repetitions between two readings of the monotonic clock.**
+  100,000 opens, 1,000 refused opens, 500 connections, 200 program starts. The probe warms up
+  with a tenth of that, says `ready`, and waits for a line from the harness before each run.
+- **Thirty runs per operation and condition:** three rounds of `unloaded`, `outside`,
+  `inside`, ten runs each. The eBPF programs are loaded after a round's `unloaded` and gone
+  again at its end, so the three conditions are interleaved in time and not measured in three
+  blocks.
+- **`outside`** starts the probe the way `unloaded` does, with the programs attached: it is in
+  no managed cgroup. **`inside`** starts it in a call's cgroup, in enforce mode, with five
+  capabilities: `/usr/**`, the loader cache, the probe, the test file, the listener.
+- **A refused open** is an open of a second file that ordinary permissions allow and no
+  capability covers. Each refusal is reported to the harness. A run's reports must fit the
+  kernel's buffer, which is why a run is only 1,000 refusals; the harness fetches them between
+  runs, never during one, and records how many arrived. It is compared with the allowed open
+  under `unloaded`.
+- **Connecting** goes to a listener in the harness, on the loopback address, that accepts and
+  drops. A new listener for every condition and round, because a closed connection keeps its
+  port pair busy for a while.
+- **Starting a program** is `Command::status` of the Rust standard library on `/usr/bin/true`,
+  with the streams inherited.
+- **The probe is pinned** with `taskset` (the last CPU unless `--cpu` says otherwise). The
+  harness is not pinned. `just bench` runs a release build through `scripts/bench-host.sh`,
+  which sets the governor and turbo for the time of the run and puts both back.
+- **`meta.json` says where the numbers are from:** processor, kernel, whether it is a virtual
+  machine, governor, turbo, the CPU, the file system of the test files, build profile and
+  commit. `scripts/plot.py` prints that on top of every table and marks a VM run or a quick
+  run as "not a result".
+- **Tables and figures** come from `scripts/plot.py <run directory>`: the median time per
+  operation with a 95% bootstrap interval of the median (10,000 resamples, fixed seed), the
+  difference to `unloaded` with its interval, and the same as bars; for revocation the median,
+  99th percentile, smallest and largest, and a histogram.
+
+Not built: the scaling row (Should). The two cross-checks are manual and were not done.
 
 ## E4. Macro-benchmarks
 

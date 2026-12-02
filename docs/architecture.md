@@ -55,7 +55,7 @@ tessera-ebpf       eBPF programs (no_std, nightly, BPF target). Depends only on 
 | `tessera-enforcer` | `Enforcer` trait and its implementations, cgroup lifecycle, map synchronisation, event reader, the one `sys` module with `unsafe` process setup | Know anything about models or tools |
 | `tessera-agent` | Agent loop, `Tool` trait and tools, `Guard` trait, `ModelProvider` trait and backends, `EventSink` and run log | Draw to the terminal |
 | `tessera` | `clap` command line, ratatui UI, configuration loading | Contain logic that tests cannot reach |
-| `tessera-eval` | Attack cases and their runner, result files, the helper binary `tessera-probe` that a tool call runs when a case needs a program of its own. Benchmark loops from day 8 | Be needed to run the tool itself |
+| `tessera-eval` | Attack cases and their runner, result files, the helper binary `tessera-probe` that a tool call runs when a case needs a program of its own. The benchmark runner, whose timed loops are in that helper too | Be needed to run the tool itself |
 
 Seven crates is the Aya template's three plus a split that keeps the capability model testable
 without root and without a kernel.
@@ -629,7 +629,7 @@ tool_output_limit = 10000
 | `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
 | `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
 | `tessera attack` | The attack suite (`evaluation.md`, E1): every case under every configuration, a line per result, then the matrix. `--case ID` and `--configuration NAME` narrow it, `--probe FILE` names the helper binary if it is not beside `tessera`. Without root only `none` and `userspace` run. Ends with an error if a result differs from what its case expects |
-| `tessera bench` | The benchmarks. Day 8 |
+| `tessera bench` | The benchmarks (`evaluation.md`, E2 and E3): what an open, a connection and a program start cost with and without the kernel side, and how long a revocation takes to reach a running process. `--only micro\|revocation`, `--cpu N`, `--quick` for a trial with few repetitions. Without root only what needs no kernel side is measured. Prints a line per measurement; the tables and figures are made afterwards by `scripts/plot.py` |
 
 ### Terminal UI
 
@@ -719,6 +719,19 @@ the repository folder and is ignored by git. Results chosen for the thesis are c
 A case's tool calls are the answers of a scripted model (`ReplayProvider`), carried out by the
 real agent. So a case passes through the same guard, session, per-call capabilities, enforcer
 and events as a live run, and each case gets a fresh fixture and a fresh enforcer.
+
+### Run directory of the benchmarks
+
+| File | Content |
+|---|---|
+| `meta.json` | `"kind": "bench"`, commit, build profile, kernel, the repetition counts, and the machine: processor, whether it is virtual, governor, turbo, the CPU the probe was pinned to, the file system of the test files |
+| `micro.jsonl` | One line per timed run: operation, condition, round, repetitions, nanoseconds, and under `inside` how many refusals the kernel reported |
+| `revocation.jsonl` | One line per revocation and grant, with the four times; one line for the same revocation without the kernel side |
+| `micro.md`, `revocation.md`, `*.png`, `*.svg` | Written by `scripts/plot.py` from the three files above |
+
+The benchmarks do not go through the agent. They drive an `Enforcer` directly (`begin_call`,
+`update_call`, `end_call`) and start `tessera-probe` in the sandbox it hands out, because the
+agent and its tools would add time that is not the kernel side's.
 
 ## 9. Threat model and known limitations
 

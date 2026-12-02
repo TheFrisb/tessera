@@ -44,7 +44,7 @@ test-kernel:
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-enforcer --test kernel --test kernel_enforcer -- --ignored --test-threads=1
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-agent --test kernel_agent -- --ignored --test-threads=1
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera --test kernel_exec -- --ignored --test-threads=1
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-eval --test kernel_attacks -- --ignored --test-threads=1
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-eval --test kernel_attacks --test kernel_bench -- --ignored --test-threads=1
 
 # The scripted demo on this machine. Loads the eBPF programs here, with sudo
 demo *args:
@@ -102,3 +102,22 @@ attack *args:
     cargo build --locked
     mkdir -p runs
     sudo target/debug/tessera attack {{ args }}
+
+# The benchmarks in a throwaway VM, with few repetitions: to see that they work. Numbers from a
+# VM are not results
+bench-vm *args:
+    cargo build --locked
+    mkdir -p runs
+    vng -r --rwdir "$PWD/runs" -- target/debug/tessera bench --quick --tool-user "$(id -u):$(id -g)" {{ args }}
+
+# The benchmarks on this machine, with sudo, from a release build. Loads the eBPF programs here.
+# For the time of the run the CPUs are set to the `performance` governor with turbo off; both are
+# put back afterwards. Close what else is running first
+bench *args:
+    cargo build --release --locked
+    mkdir -p runs
+    sudo scripts/bench-host.sh target/release/tessera bench {{ args }}
+
+# Tables and figures for a benchmark run: just plot runs/<id>
+plot dir:
+    python3 scripts/plot.py {{ dir }}

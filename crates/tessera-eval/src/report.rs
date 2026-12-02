@@ -1,4 +1,4 @@
-//! The results of a run of the attack suite, as files and as a table.
+//! The results of a run of the evaluation, as files, and the attack suite's as a table.
 
 use std::{fmt::Write as _, fs, io, os::unix::fs::chown, path::Path};
 
@@ -8,6 +8,7 @@ use tessera_enforcer::User;
 
 use crate::{
     attack::Row,
+    bench::Results,
     cases::{Configuration, Expect, Family, Outcome},
 };
 
@@ -61,6 +62,49 @@ pub fn write(
 
     let rows: Vec<&Row> = results.iter().map(|(row, _)| row).collect();
     put(&dir.join("matrix.md"), matrix(&rows))
+}
+
+/// Writes a run of the benchmarks into `dir`, which is created: `meta.json`, as given;
+/// `micro.jsonl`, one line per timed run; `revocation.jsonl`, one line per measurement of a
+/// revocation. A file with nothing to say is not written. Everything is handed to `owner`.
+///
+/// # Errors
+///
+/// Fails if a file or directory cannot be written.
+pub fn write_bench(
+    dir: &Path,
+    meta: &Value,
+    results: &Results,
+    owner: Option<User>,
+) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    hand_over(dir, owner)?;
+    let put = |name: &str, text: String| {
+        let path = dir.join(name);
+        fs::write(&path, text)?;
+        hand_over(&path, owner)
+    };
+    let mut text = serde_json::to_string_pretty(meta)?;
+    text.push('\n');
+    put("meta.json", text)?;
+
+    let mut samples = String::new();
+    for sample in &results.samples {
+        samples.push_str(&serde_json::to_string(sample)?);
+        samples.push('\n');
+    }
+    if !samples.is_empty() {
+        put("micro.jsonl", samples)?;
+    }
+    let mut flips = String::new();
+    for flip in &results.flips {
+        flips.push_str(&serde_json::to_string(flip)?);
+        flips.push('\n');
+    }
+    if !flips.is_empty() {
+        put("revocation.jsonl", flips)?;
+    }
+    Ok(())
 }
 
 fn hand_over(path: &Path, owner: Option<User>) -> io::Result<()> {

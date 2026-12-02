@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use tessera_enforcer::User;
 use tessera_eval::cases::Configuration;
 
@@ -25,6 +25,9 @@ pub(crate) enum Command {
     /// Run the attack suite of the evaluation: scripted tool calls, no model, each case with
     /// and without the guard and the kernel side. Needs root for the kernel side.
     Attack(AttackArguments),
+    /// Run the benchmarks of the evaluation: what kernel enforcement costs per operation, and
+    /// how fast a revocation reaches a running process. Needs root for the kernel side.
+    Bench(BenchArguments),
 }
 
 #[derive(Debug, Args)]
@@ -65,6 +68,42 @@ pub(crate) struct AttackArguments {
     /// The helper binary `tessera-probe`. The default is the one beside this program.
     #[arg(long, value_name = "FILE")]
     pub(crate) probe: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct BenchArguments {
+    /// Run only one of the two parts.
+    #[arg(long, value_enum)]
+    pub(crate) only: Option<Part>,
+
+    /// The CPU the measured process is pinned to. The default is the last one.
+    #[arg(long, value_name = "N")]
+    pub(crate) cpu: Option<usize>,
+
+    /// Few repetitions: to see that everything works, not for numbers.
+    #[arg(long)]
+    pub(crate) quick: bool,
+
+    /// Where the run directory is created.
+    #[arg(long, value_name = "DIR", default_value = "runs")]
+    pub(crate) runs_dir: PathBuf,
+
+    /// The user the measured process runs as, as UID:GID. The default is whoever ran `sudo`.
+    #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
+    pub(crate) tool_user: Option<User>,
+
+    /// The helper binary `tessera-probe`. The default is the one beside this program.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) probe: Option<PathBuf>,
+}
+
+/// A part of the benchmarks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Part {
+    /// Opening, connecting and starting programs, with and without enforcement.
+    Micro,
+    /// How long a revocation and a grant take to reach a running process.
+    Revocation,
 }
 
 /// What every command that starts an agent takes. Options given on the command line win over
@@ -177,6 +216,18 @@ mod tests {
         assert_eq!(arguments.case, ["A1", "B4"]);
         assert_eq!(arguments.configuration, [Configuration::Ebpf]);
         assert!(Cli::try_parse_from(["tessera", "attack", "--configuration", "C2"]).is_err());
+    }
+
+    #[test]
+    fn the_benchmarks_can_be_narrowed_and_shortened() {
+        let cli = Cli::try_parse_from(["tessera", "bench", "--only", "micro", "--quick"]);
+        let Command::Bench(arguments) = cli.unwrap().command else {
+            unreachable!("`bench` was asked for");
+        };
+        assert_eq!(arguments.only, Some(Part::Micro));
+        assert!(arguments.quick);
+        assert_eq!(arguments.cpu, None);
+        assert!(Cli::try_parse_from(["tessera", "bench", "--cpu", "last"]).is_err());
     }
 
     #[test]

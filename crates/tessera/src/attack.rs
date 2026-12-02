@@ -120,7 +120,7 @@ fn chosen_cases(names: &[String]) -> anyhow::Result<Vec<Case>> {
 }
 
 /// The helper binary: the one named, or the one beside this executable.
-fn probe(named: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+pub(crate) fn probe(named: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     let path = if let Some(path) = named {
         path
     } else {
