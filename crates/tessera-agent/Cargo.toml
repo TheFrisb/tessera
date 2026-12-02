@@ -1,0 +1,27 @@
+[package]
+name = "tessera-agent"
+description = "The Tessera agent loop: model providers, tools, the userspace guard and the run log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tessera-cap = { workspace = true }
+tessera-enforcer = { workspace = true }
+
+async-trait = { workspace = true }
+jiff = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tessera-common = { workspace = true }
+
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
