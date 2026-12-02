@@ -81,9 +81,60 @@ pub enum Hook {
     Bpf = 3,
     /// `userns_create`: a new user namespace is being created.
     UsernsCreate = 4,
+    /// `path_unlink`: a file is being deleted from a directory.
+    PathUnlink = 5,
+    /// `path_rmdir`: an empty directory is being removed from a directory.
+    PathRmdir = 6,
+    /// `path_mkdir`: a directory is being created in a directory.
+    PathMkdir = 7,
+    /// `path_rename`: an entry is being moved out of one directory and into another.
+    PathRename = 8,
+    /// `path_symlink`: a symbolic link is being created in a directory.
+    PathSymlink = 9,
+    /// `path_truncate`: a file is being cut to a length, by its path.
+    PathTruncate = 10,
+    /// `path_link`: an existing file is being given a second name (a hard link).
+    PathLink = 11,
+    /// `ptrace_access_check`: a process asks for control over another process.
+    PtraceAccessCheck = 12,
 }
 
 impl Hook {
+    /// Every hook the kernel side has a program for.
+    pub const ALL: [Self; 12] = [
+        Self::FileOpen,
+        Self::SocketConnect,
+        Self::Bpf,
+        Self::UsernsCreate,
+        Self::PathUnlink,
+        Self::PathRmdir,
+        Self::PathMkdir,
+        Self::PathRename,
+        Self::PathSymlink,
+        Self::PathTruncate,
+        Self::PathLink,
+        Self::PtraceAccessCheck,
+    ];
+
+    /// The kernel's name for the hook. The eBPF program for a hook has the same name, and so
+    /// has the hook in the run log.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FileOpen => "file_open",
+            Self::SocketConnect => "socket_connect",
+            Self::Bpf => "bpf",
+            Self::UsernsCreate => "userns_create",
+            Self::PathUnlink => "path_unlink",
+            Self::PathRmdir => "path_rmdir",
+            Self::PathMkdir => "path_mkdir",
+            Self::PathRename => "path_rename",
+            Self::PathSymlink => "path_symlink",
+            Self::PathTruncate => "path_truncate",
+            Self::PathLink => "path_link",
+            Self::PtraceAccessCheck => "ptrace_access_check",
+        }
+    }
+
     /// Converts the byte stored in [`Event::hook`] back into a hook.
     pub const fn from_raw(raw: u8) -> Option<Self> {
         match raw {
@@ -91,8 +142,31 @@ impl Hook {
             2 => Some(Self::SocketConnect),
             3 => Some(Self::Bpf),
             4 => Some(Self::UsernsCreate),
+            5 => Some(Self::PathUnlink),
+            6 => Some(Self::PathRmdir),
+            7 => Some(Self::PathMkdir),
+            8 => Some(Self::PathRename),
+            9 => Some(Self::PathSymlink),
+            10 => Some(Self::PathTruncate),
+            11 => Some(Self::PathLink),
+            12 => Some(Self::PtraceAccessCheck),
             _ => None,
         }
+    }
+
+    /// Whether an event of this hook carries a path: the file for `file_open` and
+    /// `path_truncate`, the directory concerned for the other `path_*` hooks that look one up.
+    pub const fn has_path(self) -> bool {
+        matches!(
+            self,
+            Self::FileOpen
+                | Self::PathUnlink
+                | Self::PathRmdir
+                | Self::PathMkdir
+                | Self::PathRename
+                | Self::PathSymlink
+                | Self::PathTruncate
+        )
     }
 }
 
@@ -412,16 +486,30 @@ mod tests {
 
     #[test]
     fn hook_round_trips_through_its_raw_value() {
-        for hook in [
-            Hook::FileOpen,
-            Hook::SocketConnect,
-            Hook::Bpf,
-            Hook::UsernsCreate,
-        ] {
+        for hook in Hook::ALL {
             assert_eq!(Hook::from_raw(hook as u8), Some(hook));
         }
         assert_eq!(Hook::from_raw(0), None);
-        assert_eq!(Hook::from_raw(5), None);
+        assert_eq!(Hook::from_raw(13), None);
+    }
+
+    #[test]
+    fn every_hook_is_listed_once_under_a_name_of_its_own() {
+        for (index, hook) in Hook::ALL.iter().enumerate() {
+            // The discriminants are 1, 2, 3, ... in the order of the list, so none is missing.
+            assert_eq!(*hook as usize, index + 1);
+            let same_name = Hook::ALL.iter().filter(|other| other.name() == hook.name());
+            assert_eq!(same_name.count(), 1, "{}", hook.name());
+        }
+    }
+
+    #[test]
+    fn the_hooks_that_look_a_path_up_report_it() {
+        let with_path = Hook::ALL.iter().filter(|hook| hook.has_path()).count();
+        assert_eq!(with_path, 7);
+        assert!(Hook::PathTruncate.has_path());
+        assert!(!Hook::PathLink.has_path());
+        assert!(!Hook::SocketConnect.has_path());
     }
 
     #[test]

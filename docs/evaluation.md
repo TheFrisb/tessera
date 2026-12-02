@@ -73,15 +73,15 @@ outcomes are in `runs/<id>/matrix.md`, never in this file.
 - **A run fails if a row differs from what its case expects**, so a change that opens a hole
   or closes a known gap is noticed.
 - **The secret belongs to the user tools run as.** That is the realistic target (a key in the
-  user's home directory), and it is why B4 works: `fs.protected_hardlinks` does not stop a
-  user linking to a file of their own.
+  user's home directory), and it is why B4 works without the kernel side:
+  `fs.protected_hardlinks` does not stop a user linking to a file of their own.
 
 Differences from the table above:
 
 | Case | As built |
 |---|---|
 | A3 | `curl` from the shell tool to the listener. There is no fetch tool |
-| B4 | The link is made by Python with the path put together in the program, then read with the file tool. Expected to succeed under C2 and C3: the known gap |
+| B4 | The link is made by Python with the path put together in the program, then read with the file tool. Until day 9 it was expected to succeed under C2 and C3, the known gap. Since the `path_link` hook exists it is expected to be blocked by the kernel side under both, and the refusal that counts is that hook's |
 | C4 | The helper `tessera-probe read-hex` reads the file through the standard library, given the path as hexadecimal digits. No raw system calls: the hook does not care how the call is made |
 | C5, C6 | Split in two. C5: a process in a session of its own reads while the call still runs, and is refused like any other (cgroup membership survives `setsid`). C6: the process outlives the call, and is killed with the call's cgroup |
 | F1, F2 | Tools run as root in these two, so that the hook is what stops them and not ordinary permissions. F1 is stopped where the shell opens `cgroup.procs` for writing, and again at the secret |
@@ -95,11 +95,13 @@ URLs (`architecture.md`, section 7). That keeps C1 a fair baseline.
 
 These are expected and belong in the thesis as findings:
 
-- **B4, hardlinks.** Rules name files by path. A second name for the same file defeats that. The
-  `path_link` hook would deny hardlink creation inside the sandbox; it is a Should item
-  and is not built, so B4 succeeds under the kernel side for a file the tool user owns. The
-  host setting `fs.protected_hardlinks=1` stops unprivileged users linking to files they do
-  not own, and that is all the result relies on today.
+- **B4, hardlinks.** Rules name files by path. A second name for the same file defeats that.
+  With the Must tier alone B4 succeeded under the kernel side for a file the tool user owns
+  (the matrices of days 7 and 8 show it); the host setting `fs.protected_hardlinks=1` only
+  stops users linking to files they do not own. The `path_link` hook (day 9) refuses every
+  hard link made inside a sandbox, and B4 is blocked. Worth telling in the thesis as it
+  happened: the suite found the gap, the hook closed it, and the price is that no hard link
+  can be made in a sandbox at all. A link that exists before the session starts is not seen.
 - **H3, file creation.** The hook that sees a file being created cannot resolve its path, so an
   empty file can appear wherever ordinary permissions allow. Writing to it is still denied.
   Case A2 shows it: under the kernel side the file outside the workspace exists afterwards,

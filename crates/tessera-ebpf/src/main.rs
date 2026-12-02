@@ -1,7 +1,9 @@
 //! The kernel side of Tessera: eBPF programs attached to Linux Security Module hooks.
 //!
-//! One file per hook. This file holds the maps and the values the loader fills in before the
-//! programs are verified; `shared` holds the code every hook uses.
+//! One file per hook, except the `path_*` hooks, which differ in little but their names and
+//! share `paths`. This file holds the maps and the values the loader fills in before the
+//! programs are verified; `shared` holds the code every hook uses, and `lookup` the judging of
+//! an operation by the path of its object.
 //!
 //! Rules every hook follows:
 //!
@@ -16,6 +18,9 @@
 
 mod bpf;
 mod file_open;
+mod lookup;
+mod paths;
+mod ptrace_access_check;
 mod shared;
 mod socket_connect;
 mod userns_create;

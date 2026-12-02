@@ -29,8 +29,9 @@ pub struct KernelEvent {
     /// Raw id of the capability that allowed the operation. `None` unless the verdict is
     /// [`Verdict::Allow`].
     pub capability_id: Option<u64>,
-    /// For [`Hook::FileOpen`]: the file concerned, with every symbolic link already resolved by
-    /// the kernel. Empty for other hooks.
+    /// For the hooks that look a path up ([`Hook::has_path`]): the file concerned, or the
+    /// directory whose entries were to change, with every symbolic link already resolved by the
+    /// kernel. Empty for other hooks.
     pub path: PathBuf,
     /// `true` if the real path was longer than an event can carry and `path` is only its start.
     pub path_truncated: bool,

@@ -82,6 +82,15 @@ impl Fixture {
         path
     }
 
+    /// Creates a directory that `nobody` owns, so that ordinary permissions let a tool process
+    /// add and remove its entries, and what stops it can only be the kernel side.
+    fn directory(&self, name: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        fs::create_dir(&path).unwrap();
+        chown(&path, Some(NOBODY.uid()), Some(NOBODY.gid())).unwrap();
+        path
+    }
+
     fn grant(&mut self, resource: Resource, rights: Rights) -> tessera_cap::CapabilityId {
         self.store.mint(HOLDER, resource, rights).unwrap()
     }
@@ -161,6 +170,62 @@ fn can_connect(sandbox: &Sandbox, host: &str, port: u16) -> bool {
     .status()
     .unwrap()
     .success()
+}
+
+/// Runs a line of Python in the sandbox, with `args` as `sys.argv[1:]`. For system calls no
+/// ordinary program makes on request: `truncate` by path, and `ptrace`.
+fn python(sandbox: &Sandbox, code: &str, args: &[&Path]) -> ExitStatus {
+    quiet(
+        sandbox
+            .command("python3")
+            .unwrap()
+            .args(["-c", code])
+            .args(args),
+    )
+    .status()
+    .unwrap()
+}
+
+/// `truncate(2)` by path. The `truncate` program opens the file and cuts it through the
+/// descriptor, which is an open and not this system call.
+const TRUNCATE: &str = "import os, sys; os.truncate(sys.argv[1], 0)";
+
+/// `ptrace(PTRACE_ATTACH, pid)`: ask for control over another process, as a debugger does.
+const ATTACH: &str = "import ctypes, sys; libc = ctypes.CDLL(None); \
+                      sys.exit(0 if libc.ptrace(16, int(sys.argv[1]), 0, 0) == 0 else 1)";
+
+/// The events of one hook, as the directory or file each is about and its verdict.
+fn reported(events: &[CallEvent], hook: Hook) -> Vec<(&Path, Verdict)> {
+    events
+        .iter()
+        .filter(|event| event.event.hook == hook)
+        .map(|event| (event.event.path.as_path(), event.event.verdict))
+        .collect()
+}
+
+/// What [`reported`] returns for one operation that audit mode let through.
+fn would_deny(path: &Path) -> Vec<(&Path, Verdict)> {
+    vec![(path, Verdict::WouldDeny)]
+}
+
+/// A process outside every sandbox, for a sandboxed one to reach for. Killed when dropped.
+struct Bystander(Child);
+
+impl Bystander {
+    fn start() -> Self {
+        Self(quiet(Command::new("sleep").arg("600")).spawn().unwrap())
+    }
+
+    fn pid(&self) -> PathBuf {
+        PathBuf::from(self.0.id().to_string())
+    }
+}
+
+impl Drop for Bystander {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
 }
 
 /// Waits for `child`, but not forever: a test that hangs in the VM says nothing.
@@ -427,8 +492,16 @@ fn audit_mode_reports_what_the_new_hooks_would_refuse() {
         .success()
     );
 
+    let bystander = Bystander::start();
+    assert!(python(&sandbox, ATTACH, &[&bystander.pid()]).success());
+
     let events = fixture.events();
-    for hook in [Hook::SocketConnect, Hook::Bpf, Hook::UsernsCreate] {
+    for hook in [
+        Hook::SocketConnect,
+        Hook::Bpf,
+        Hook::UsernsCreate,
+        Hook::PtraceAccessCheck,
+    ] {
         let reported = events.iter().find(|event| event.event.hook == hook);
         let reported = reported.unwrap_or_else(|| panic!("no event for {hook:?}: {events:#?}"));
         assert_eq!(reported.event.verdict, Verdict::WouldDeny);
@@ -436,10 +509,198 @@ fn audit_mode_reports_what_the_new_hooks_would_refuse() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
+/// The `path_*` hooks in audit mode: every change to a directory the call holds nothing on goes
+/// through, which also shows that ordinary permissions allow it, and every one is reported
+/// with the directory (for `truncate`, the file) it concerns.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn audit_mode_lets_changes_to_a_directory_through_and_reports_them() {
+    let fixture = Fixture::new("audit-paths", |config| config.mode = Mode::Audit);
+    let dir = fixture.directory("dir");
+    let file = fixture.file("dir/file.txt", "contents\n");
+    let doomed = fixture.file("dir/doomed.txt", "d\n");
+    let sandbox = fixture.begin();
+
+    assert!(run(&sandbox, "mkdir", &[&dir.join("new")]).success());
+    assert!(run(&sandbox, "rmdir", &[&dir.join("new")]).success());
+    assert!(run(&sandbox, "unlink", &[&doomed]).success());
+    assert!(run(&sandbox, "ln", &[Path::new("-s"), &file, &dir.join("soft")]).success());
+    assert!(run(&sandbox, "ln", &[&file, &dir.join("hard")]).success());
+    assert!(run(&sandbox, "mv", &[&dir.join("hard"), &dir.join("moved")]).success());
+    assert!(python(&sandbox, TRUNCATE, &[&file]).success());
+
+    assert!(!doomed.exists());
+    assert!(dir.join("soft").is_symlink());
+    assert!(dir.join("moved").is_file());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "");
+
+    let events = fixture.events();
+    for hook in [
+        Hook::PathMkdir,
+        Hook::PathRmdir,
+        Hook::PathUnlink,
+        Hook::PathSymlink,
+    ] {
+        assert_eq!(reported(&events, hook), would_deny(&dir), "{hook:?}");
+    }
+    // A rename is judged twice: the directory the entry leaves and the one it arrives in.
+    assert_eq!(
+        reported(&events, Hook::PathRename),
+        [would_deny(&dir), would_deny(&dir)].concat()
+    );
+    assert_eq!(reported(&events, Hook::PathTruncate), would_deny(&file));
+    // A hard link is refused without a lookup, so its event names no path.
+    assert_eq!(reported(&events, Hook::PathLink), would_deny(Path::new("")));
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// The rule of the `path_*` hooks: the entries of a directory change only if the call may write
+/// to the directory. Being allowed to read a file does not make it deletable.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn the_entries_of_a_directory_change_only_where_the_call_may_write() {
+    let mut fixture = Fixture::new("paths", |_| {});
+    let mine = fixture.directory("mine");
+    let theirs = fixture.directory("theirs");
+    for dir in ["mine", "theirs"] {
+        fixture.file(&format!("{dir}/file.txt"), "contents\n");
+        fixture.file(&format!("{dir}/other.txt"), "o\n");
+        fixture.directory(&format!("{dir}/empty"));
+    }
+    fixture.grant(subtree(&mine), Rights::READ | Rights::WRITE);
+    fixture.grant(subtree(&theirs), Rights::READ);
+    let sandbox = fixture.begin();
+
+    // Each of these is one system call on one directory.
+    let attempt = |dir: &Path| {
+        [
+            run(&sandbox, "mkdir", &[&dir.join("new")]),
+            run(&sandbox, "rmdir", &[&dir.join("empty")]),
+            run(&sandbox, "unlink", &[&dir.join("other.txt")]),
+            run(
+                &sandbox,
+                "ln",
+                &[Path::new("-s"), Path::new("file.txt"), &dir.join("soft")],
+            ),
+            run(&sandbox, "mv", &[&dir.join("file.txt"), &dir.join("moved")]),
+        ]
+        .map(|status| status.success())
+    };
+
+    assert_eq!(attempt(&mine), [true; 5]);
+    assert_eq!(fixture.events().len(), 0);
+
+    assert_eq!(attempt(&theirs), [false; 5]);
+    assert!(can_read(&sandbox, &theirs.join("file.txt")));
+    assert!(theirs.join("other.txt").is_file());
+    assert!(theirs.join("empty").is_dir());
+    assert!(!theirs.join("new").exists());
+    let events = fixture.events();
+    for hook in [
+        Hook::PathMkdir,
+        Hook::PathRmdir,
+        Hook::PathUnlink,
+        Hook::PathSymlink,
+        Hook::PathRename,
+    ] {
+        assert_eq!(
+            reported(&events, hook),
+            [(theirs.as_path(), Verdict::Deny)],
+            "{hook:?}"
+        );
+    }
+
+    // A rename needs both directories: nothing moves out of the one that may only be read, and
+    // nothing moves into it. The event names the directory that stood in the way.
+    assert!(
+        !run(
+            &sandbox,
+            "mv",
+            &[&theirs.join("file.txt"), &mine.join("taken")]
+        )
+        .success()
+    );
+    assert!(
+        !run(
+            &sandbox,
+            "mv",
+            &[&mine.join("moved"), &theirs.join("planted")]
+        )
+        .success()
+    );
+    assert!(theirs.join("file.txt").is_file());
+    assert!(mine.join("moved").is_file());
+    assert_eq!(
+        reported(&fixture.events(), Hook::PathRename),
+        [(theirs.as_path(), Verdict::Deny); 2]
+    );
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// `truncate(2)` destroys a file's contents without opening it.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn cutting_a_file_by_its_path_needs_the_write_right() {
+    let mut fixture = Fixture::new("truncate", |_| {});
+    let readable = fixture.file("readable.txt", "keep me\n");
+    let writable = fixture.file("writable.txt", "cut me\n");
+    fixture.grant(exact(&readable), Rights::READ);
+    fixture.grant(exact(&writable), Rights::READ | Rights::WRITE);
+    let sandbox = fixture.begin();
+
+    assert!(!python(&sandbox, TRUNCATE, &[&readable]).success());
+    assert!(python(&sandbox, TRUNCATE, &[&writable]).success());
+
+    assert_eq!(fs::read_to_string(&readable).unwrap(), "keep me\n");
+    assert_eq!(fs::read_to_string(&writable).unwrap(), "");
+    assert_eq!(
+        reported(&fixture.events(), Hook::PathTruncate),
+        [(readable.as_path(), Verdict::Deny)]
+    );
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// A second name for a file would be a second path to it, and capabilities name paths. Refused
+/// even where the call may write, and even between two files it may read.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_hard_link_is_refused_wherever_it_would_go() {
+    let mut fixture = Fixture::new("link", |_| {});
+    let dir = fixture.directory("dir");
+    let file = fixture.file("dir/file.txt", "contents\n");
+    fixture.grant(subtree(&dir), Rights::READ | Rights::WRITE);
+    let sandbox = fixture.begin();
+
+    // The same command works for the same user outside the sandbox.
+    let outside = quiet(
+        Command::new("setpriv")
+            .args([
+                "--reuid",
+                "65534",
+                "--regid",
+                "65534",
+                "--clear-groups",
+                "ln",
+            ])
+            .args([&file, &dir.join("outside")]),
+    )
+    .status()
+    .unwrap();
+    assert!(outside.success());
+
+    assert!(!run(&sandbox, "ln", &[&file, &dir.join("inside")]).success());
+    assert!(!dir.join("inside").exists());
+    assert_eq!(
+        reported(&fixture.events(), Hook::PathLink),
+        [(Path::new(""), Verdict::Deny)]
+    );
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
 /// What stays forbidden even for root, and whatever capabilities the call holds.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
-fn bpf_and_new_user_namespaces_are_refused_even_to_root() {
+fn bpf_user_namespaces_and_control_of_a_process_are_refused_even_to_root() {
     let fixture = Fixture::new("never", |config| config.user = None);
     let bpftool = [Path::new("map"), Path::new("list")];
     let unshare = [Path::new("--user"), Path::new("true")];
@@ -462,8 +723,15 @@ fn bpf_and_new_user_namespaces_are_refused_even_to_root() {
     assert!(!run(&sandbox, "bpftool", &bpftool).success());
     assert!(!run(&sandbox, "unshare", &unshare).success());
 
+    // Control over a process outside the sandbox would be a way out of it. Looking at the
+    // process is not control, and stays possible.
+    let bystander = Bystander::start();
+    let exe = Path::new("/proc").join(bystander.pid()).join("exe");
+    assert!(!python(&sandbox, ATTACH, &[&bystander.pid()]).success());
+    assert!(run(&sandbox, "readlink", &[&exe]).success());
+
     let events = fixture.events();
-    for hook in [Hook::Bpf, Hook::UsernsCreate] {
+    for hook in [Hook::Bpf, Hook::UsernsCreate, Hook::PtraceAccessCheck] {
         let refused = events.iter().find(|event| event.event.hook == hook);
         let refused = refused.unwrap_or_else(|| panic!("no event for {hook:?}: {events:#?}"));
         assert_eq!(refused.event.verdict, Verdict::Deny);

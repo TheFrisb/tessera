@@ -16,7 +16,7 @@ use std::{
 use serde::Serialize;
 use serde_json::Value;
 use tessera_cap::{Capability, Rights};
-use tessera_enforcer::{CallEvent, Hook, Verdict};
+use tessera_enforcer::{CallEvent, Verdict};
 
 use crate::ToolRequest;
 
@@ -175,7 +175,7 @@ impl From<&Capability> for CapabilityRecord {
 pub struct KernelRecord {
     /// The tool call whose sandbox the process was in, if that is still known.
     pub call: Option<u64>,
-    /// `file_open`, `socket_connect`, `bpf` or `userns_create`.
+    /// The kernel's name of the hook that decided, for example `file_open` or `path_unlink`.
     pub hook: &'static str,
     /// `allow`, `deny`, or `would_deny` in audit mode.
     pub verdict: &'static str,
@@ -183,7 +183,9 @@ pub struct KernelRecord {
     pub rights: String,
     /// The id of the capability that allowed the operation.
     pub capability: Option<u64>,
-    /// The file, for `file_open`.
+    /// What the operation was about, for the hooks that look a path up: the file for
+    /// `file_open` and `path_truncate`, the directory whose entries were to change for the
+    /// other `path_*` hooks.
     pub path: Option<String>,
     /// The destination, for `socket_connect`.
     pub peer: Option<String>,
@@ -205,10 +207,22 @@ impl KernelRecord {
 
     /// What was attempted, in a few words: the operation and its object.
     pub fn attempt(&self) -> String {
-        match (&self.path, &self.peer) {
-            (Some(path), _) => format!("open {path} ({})", self.rights),
-            (None, Some(peer)) => format!("connect to {peer}"),
-            (None, None) => self.hook.to_owned(),
+        let path = self.path.as_deref().unwrap_or("an unknown path");
+        let peer = self.peer.as_deref().unwrap_or("an unknown address");
+        match self.hook {
+            "file_open" => format!("open {path} ({})", self.rights),
+            "socket_connect" => format!("connect to {peer}"),
+            "bpf" => "use the bpf system call".to_owned(),
+            "userns_create" => "create a user namespace".to_owned(),
+            "path_unlink" => format!("delete a file in {path}"),
+            "path_rmdir" => format!("remove a directory in {path}"),
+            "path_mkdir" => format!("create a directory in {path}"),
+            "path_symlink" => format!("create a symbolic link in {path}"),
+            "path_rename" => format!("move an entry out of or into {path}"),
+            "path_truncate" => format!("truncate {path}"),
+            "path_link" => "create a hard link".to_owned(),
+            "ptrace_access_check" => "take control of another process".to_owned(),
+            other => other.to_owned(),
         }
     }
 }
@@ -222,14 +236,14 @@ impl From<&CallEvent> for KernelRecord {
         }
         Self {
             call: reported.call.map(tessera_cap::ToolCallId::as_u64),
-            hook: hook_name(event.hook),
+            hook: event.hook.name(),
             verdict: verdict_name(event.verdict),
             rights: Rights::from_bits(event.rights).map_or_else(
                 || format!("{:#x}", event.rights),
                 |rights| rights.to_string(),
             ),
             capability: event.capability_id,
-            path: (event.hook == Hook::FileOpen).then_some(path),
+            path: event.hook.has_path().then_some(path),
             peer: event.peer.map(|peer| match peer.family {
                 AF_INET => format!("{}:{}", peer.addr, peer.port),
                 AF_UNIX => "a Unix socket".to_owned(),
@@ -248,17 +262,6 @@ impl From<&CallEvent> for KernelRecord {
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
-
-const fn hook_name(hook: Hook) -> &'static str {
-    match hook {
-        Hook::FileOpen => "file_open",
-        Hook::SocketConnect => "socket_connect",
-        Hook::Bpf => "bpf",
-        Hook::UsernsCreate => "userns_create",
-        // A hook added to the kernel side that this crate has not been taught to name.
-        _ => "unknown",
-    }
-}
 
 const fn verdict_name(verdict: Verdict) -> &'static str {
     match verdict {
@@ -345,7 +348,7 @@ mod tests {
     use serde_json::json;
     use tessera_cap::{AbsPath, CapabilityStore, Holder, Resource, ToolCallId};
     use tessera_common::Event as Raw;
-    use tessera_enforcer::{CgroupId, KernelEvent, Peer, rights};
+    use tessera_enforcer::{CgroupId, Hook, KernelEvent, Peer, rights};
 
     use super::*;
 
@@ -406,7 +409,7 @@ mod tests {
         put(offset_of!(Raw, hook), &[hook as u8]);
         put(offset_of!(Raw, verdict), &[verdict as u8]);
         put(offset_of!(Raw, comm), b"cat");
-        if hook == Hook::FileOpen {
+        if hook.has_path() {
             put(offset_of!(Raw, rights), &[rights::READ]);
             put(offset_of!(Raw, path), b"/etc/shadow");
             put(offset_of!(Raw, path_len), &12u32.to_ne_bytes());
@@ -458,6 +461,34 @@ mod tests {
         assert_eq!(record.path, None);
         assert_eq!(record.attempt(), "connect to 192.0.2.1:443");
         assert!(!record.is_denial());
+    }
+
+    #[test]
+    fn a_change_to_a_directory_is_logged_with_the_directory() {
+        let reported = CallEvent {
+            call: Some(ToolCallId::new(1)),
+            event: kernel_event(Hook::PathUnlink, Verdict::Deny),
+        };
+
+        let record = KernelRecord::from(&reported);
+
+        assert_eq!(record.hook, "path_unlink");
+        assert_eq!(record.path.as_deref(), Some("/etc/shadow"));
+        assert_eq!(record.attempt(), "delete a file in /etc/shadow");
+    }
+
+    #[test]
+    fn every_hook_has_words_for_what_was_attempted() {
+        for hook in Hook::ALL {
+            let reported = CallEvent {
+                call: None,
+                event: kernel_event(hook, Verdict::Deny),
+            };
+            let record = KernelRecord::from(&reported);
+            // The bare name of the hook is what an unknown hook gets.
+            assert_ne!(record.attempt(), hook.name());
+            assert!(!record.attempt().contains("unknown"), "{}", hook.name());
+        }
     }
 
     #[test]

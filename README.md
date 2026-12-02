@@ -10,7 +10,7 @@ still running.
 
 **Status:** early prototype. `tessera exec` runs a task end to end: the agent loop asks a model
 for tool calls, each call gets a cgroup and capabilities derived from the policy file, and eBPF
-programs allow or refuse what its processes open and connect to. The model is a local or
+programs allow or refuse what its processes open, delete, rename and connect to. The model is a local or
 hosted server that speaks the OpenAI chat completions protocol, or a recording of an earlier
 run. `tessera run` is the same in a terminal UI, where `/grant` and `/revoke` change what a
 tool may do while it runs. `tessera attack` runs the attack suite of the evaluation: scripted

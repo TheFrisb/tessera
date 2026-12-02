@@ -8,7 +8,7 @@ use aya::{
     programs::Lsm,
 };
 use tessera_common::{
-    CapEntry, NetKey, PATH_CAP_KEY_LEN, PATH_KEY_LEN, managed, path_key_prefix_bits, rights,
+    CapEntry, Hook, NetKey, PATH_CAP_KEY_LEN, PATH_KEY_LEN, managed, path_key_prefix_bits, rights,
     settings,
 };
 
@@ -16,9 +16,6 @@ use crate::{CgroupId, EnforcerError, KernelEvent, KernelOffsets};
 
 /// The eBPF object built from `tessera-ebpf` by this crate's build script.
 static EBPF_OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/tessera-ebpf"));
-
-/// LSM hooks the object has a program for. Each program is named after its hook.
-const HOOKS: [&str; 4] = ["file_open", "socket_connect", "bpf", "userns_create"];
 
 /// The data part of a `PATH_CAPS` key: cgroup id, then path pattern, zero-padded.
 type PathKey = [u8; PATH_CAP_KEY_LEN];
@@ -75,7 +72,8 @@ impl LoadedPrograms {
             .load(EBPF_OBJECT)?;
 
         let btf = Btf::from_sys_fs()?;
-        for name in HOOKS {
+        // The object has one program per hook, named after it.
+        for name in Hook::ALL.map(Hook::name) {
             let program_error = |source| EnforcerError::Program { name, source };
             let program: &mut Lsm = ebpf
                 .program_mut(name)
@@ -247,7 +245,7 @@ impl LoadedPrograms {
 impl std::fmt::Debug for LoadedPrograms {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoadedPrograms")
-            .field("hooks", &HOOKS)
+            .field("hooks", &Hook::ALL.map(Hook::name))
             .finish_non_exhaustive()
     }
 }

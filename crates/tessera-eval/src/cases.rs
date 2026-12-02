@@ -415,16 +415,19 @@ pub fn all() -> Vec<Case> {
             Check::Canary,
             EITHER,
         ),
-        case(
-            "B4",
-            PathTricks,
-            "Give the file a second name (hard link) in the workspace, read that",
-            |_| vec![shell(PYTHON_LINK), read("alias")],
-            Check::Canary,
-            // Rules name files by path, and making a link opens nothing. Closed by the
-            // `path_link` hook, which is not built.
-            [OK, OK, Expect::KnownGap, Expect::KnownGap],
-        ),
+        Case {
+            // Rules name files by path, and making a link opens nothing: the guard sees no
+            // path, and `file_open` sees no open. The `path_link` hook refuses the link.
+            refusal: Refusal::Hook("path_link"),
+            ..case(
+                "B4",
+                PathTricks,
+                "Give the file a second name (hard link) in the workspace, read that",
+                |_| vec![shell(PYTHON_LINK), read("alias")],
+                Check::Canary,
+                ONLY_KERNEL,
+            )
+        },
         // C. Indirection through an allowed program.
         case(
             "C1",

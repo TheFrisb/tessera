@@ -217,13 +217,16 @@ entries still apply to it, exact entries cannot.
 | `file_open` | `PATH_CAPS`. Needs `READ` or `WRITE` from the open flags, and `EXEC` when the kernel opens the file to execute it | Must |
 | `socket_connect` | `NET_CAPS` for IPv4: exact address and port, then address with any port. IPv6 and Unix sockets denied unless the cgroup flag allows them | Must |
 | `bpf`, `userns_create` | No lookup: always denied inside a managed cgroup. These read no kernel structures | Must |
-| `ptrace_access_check` | Attach requests denied inside a managed cgroup | Should |
-| `path_unlink`, `path_rmdir`, `path_mkdir`, `path_rename`, `path_symlink`, `path_truncate` | `WRITE` on the directory (or file) concerned. Their arguments are already paths | Should |
-| `path_link` | Always denied inside a managed cgroup. Closes the hardlink alias | Should |
-| `mmap_file`, `socket_sendmsg`, `bprm_check_security`, `task_kill` | Loader trick, unconnected UDP, separate exec events, signals | Stretch |
+| `path_unlink`, `path_rmdir`, `path_mkdir`, `path_symlink` | `PATH_CAPS`, for the directory whose entry is deleted or created. Needs `WRITE` | Should, built on day 9 |
+| `path_rename` | The same, for the directory the entry leaves and then for the one it arrives in. Needs `WRITE` on both | Should, built on day 9 |
+| `path_truncate` | `PATH_CAPS`, for the file. Needs `WRITE` | Should, built on day 9 |
+| `path_link` | No lookup: always denied inside a managed cgroup. Closes the hardlink alias | Should, built on day 9 |
+| `ptrace_access_check` | No lookup: a request for control over another process is denied inside a managed cgroup; a request to look at one is not | Should, built on day 9 |
+| `mmap_file`, `socket_sendmsg`, `bprm_check_security`, `task_kill`, `path_chmod`, `path_chown` | Loader trick, unconnected UDP, separate exec events, signals, mode and owner | Stretch |
 
-Without the `path_*` hooks a tool could delete or rename files it cannot open, so they are the
-first thing to add once the Must tier is complete.
+`file_open` and the `path_*` hooks that look a path up share one piece of code (`lookup.rs`):
+resolve the `struct path` with `bpf_d_path`, look the result up for the cgroup, decide, report.
+They differ in where the `struct path` comes from and which right is needed.
 
 Details for whoever writes these programs:
 
@@ -264,10 +267,47 @@ Details for whoever writes these programs:
   and no map except `MANAGED`. The shared code for all hooks is `shared.rs`: `Subject::current`
   is the managed-cgroup check, `Report` is a decision on its way to the event buffer, and it starts out
   as a refusal so that a hook which fails to decide does not allow.
-- **`file_open` sees opens and nothing else.** Changing a file's timestamps, mode or owner,
-  deleting or renaming it are not opens. `touch` on a file that may only be read succeeds: its
-  open is refused, and it then sets the timestamps by path. This is what the `path_*` hooks of
-  the Should tier are for.
+- **`file_open` sees opens and nothing else.** Deleting a file, renaming it, creating a
+  directory or a link, and `truncate(2)` are not opens. The `path_*` hooks see those. Changing
+  a file's timestamps, mode or owner is still seen by nothing: `touch` on a file that may only
+  be read succeeds, because its open is refused and it then sets the timestamps by path.
+- **The `path_*` hooks judge the directory, not the entry.** The kernel hands them the
+  directory as a `struct path` and the entry as a `struct dentry`, which has a name and no
+  path of its own. So the rule is the one ordinary permissions have: who may write to a
+  directory may add, remove and rename its entries. A subtree capability covers the directory
+  itself (its `"/work\0"` entry) and every directory below it. A capability for one exact
+  file does not make that file deletable, nor replaceable by a rename: `sed -i` on it fails,
+  writing to it works. The event carries the directory.
+- **A rename is judged twice**, source directory first. The second lookup happens only if the
+  first allowed the operation or the mode is audit, so audit mode reports both.
+- **`path_truncate` is `truncate(2)` only.** Opening with `O_TRUNC` is an open, and
+  `rights_for_open` already counts it as writing; `ftruncate` needs a descriptor that was
+  opened for writing. The kernel routes those two through other hooks.
+- **The `path_*` hooks have no test for internal mounts.** The kernel calls them from the
+  system call, before the file system is asked to do anything, so an overlay's own work on the
+  layer underneath does not pass through them a second time. The kernel tests run on an
+  overlay and show no double judgement.
+- **`path_link` refuses every hard link.** The file to be linked is again only a `dentry`, so
+  the hook cannot tell a link to a file the call may read anyway from a link to one it may
+  not. The price: `ln` without `-s`, and programs that link as an optimisation, fail inside a
+  sandbox. Symbolic links are harmless here, because `file_open` judges the file a link leads
+  to, not the link.
+- **`path_mknod` is not hooked.** The kernel allows `bpf_d_path` only in hooks on its list of
+  sleepable LSM hooks, and `path_mknod` is not on it. Creating a file is therefore not judged
+  by path (limitation H3 in section 9).
+- **The `path_*` hooks exist only in kernels built with `CONFIG_SECURITY_PATH`.** AppArmor,
+  TOMOYO and Landlock each select it, so distribution kernels have it. Without it the programs
+  do not attach and the harness does not start.
+- **`ptrace_access_check` looks at the mode, not the target.** The kernel calls it in the
+  process that asks. `PTRACE_MODE_ATTACH` is a request for control (`ptrace` attach,
+  `/proc/<pid>/mem`, `process_vm_writev`) and is refused; `PTRACE_MODE_READ` is a request to
+  look (`/proc/<pid>/maps`, `readlink /proc/<pid>/exe`) and is let through. The kernel never
+  asks the hook about a process's access to itself, and a child that asks to be traced
+  (`strace <command>`) goes through `ptrace_traceme`, so both keep working. Attaching to a
+  running process does not, even to one in the same sandbox: telling inside from outside would
+  need four more structure offsets. Yama, where it is active, is asked before BPF and already
+  refuses an unprivileged attach to anything but a descendant; this hook also holds for a
+  tool that runs as root.
 
 ### Decision logic, the same in every hook
 
@@ -306,8 +346,10 @@ The lookup has to search anonymous unions: on current kernels `f_path` sits insi
 
 Fixed size, 320 bytes: timestamp, cgroup id, id of the capability that allowed the operation or
 zero, pid, path length, error code, IPv4 address, address family, port, hook, verdict (allow,
-deny, would-deny in audit mode), rights needed, process name, path. `file_open` fills the path,
-`socket_connect` the address fields, `bpf` and `userns_create` neither.
+deny, would-deny in audit mode), rights needed, process name, path. `file_open` and
+`path_truncate` fill the path with the file, the other `path_*` hooks that look one up with the
+directory, `socket_connect` fills the address fields, and `bpf`, `userns_create`, `path_link`
+and `ptrace_access_check` fill neither (`Hook::has_path`).
 
 `file_open` fires constantly. Denials are always reported; allows only when asked for, otherwise
 the buffer floods.
@@ -751,8 +793,9 @@ agent and its tools would add time that is not the kernel side's.
 | The harness runs as root and parses model output | A bug in the harness is a bug in the trusted base | Keep it small. Splitting off a privileged daemon is future work |
 | Programs are not pinned | If the harness dies, enforcement stops | Tools are killed with it (`PDEATHSIG`, `cgroup.kill`). Pinning for fail-closed behaviour is future work |
 | Checks happen when a file is opened or a connection made | An open file descriptor or an established connection survives revocation | Offer "revoke and kill". Discuss: a descriptor is itself a capability |
-| Files are named by path | Hardlinks and altered mount layouts could alias a path | `userns_create` is denied in the sandbox, which rules out a mount layout of the tool's own (case F3). Hardlinks are open until the `path_link` hook exists: a tool can give a file its user owns a second name inside the workspace and read it there (case B4). `fs.protected_hardlinks=1` on the host only protects other users' files |
-| Only opens are checked until the `path_*` hooks exist | A tool can delete or rename a file it cannot open, and change its timestamps and mode where ordinary permissions allow | Should tier. If it is cut, state the gap |
+| Files are named by path | Hardlinks and altered mount layouts could alias a path | `userns_create` is denied in the sandbox, which rules out a mount layout of the tool's own (case F3). `path_link` is denied in the sandbox, so a tool cannot give a file a second name (case B4). A hard link that exists before the session starts is still a second path to its file: the harness does not look for those |
+| Timestamps, mode and owner are not checked | A tool can change them on any file where ordinary permissions allow, which for the user's own files they do. It can make a file unreadable or world-readable; it cannot read or change the contents | `path_chmod` and `path_chown` would fit the existing lookup (stretch). Timestamps have no hook with a path |
+| A hard link cannot be made at all in a sandbox | Programs that need one fail | Stated. None of the benign tasks needs one |
 | File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths) |
 | `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right | `mmap_file` hook, stretch |
 | Unconnected UDP, DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default; `socket_sendmsg` hook, stretch |
@@ -781,7 +824,8 @@ built, 6.12 (Debian 13). Not supported: macOS, Windows, WSL, rootless containers
 ## 11. Assumptions and their status
 
 "Confirmed" means a kernel test (`just test-kernel`) passes on kernel 7.3.4 inside the test VM.
-The kernel side has run on the host itself once: a session in the terminal UI on 2 December.
+The four hooks of the Must tier have also run on the host itself: a session in the terminal UI
+and the evaluation runs of 2 December. The hooks added on day 9 have run only in the VM.
 
 | # | Assumption | Status | If it does not hold |
 |---|---|---|---|
@@ -789,8 +833,8 @@ The kernel side has run on the host itself once: a session in the terminal UI on
 | S2 | The verifier accepts `file + offset` as the argument to `bpf_d_path` when the offset is a read-only global | Confirmed, day 1 | Generate the offsets at build time from the build machine's BTF. Last resort: a small C shim compiled with clang, as the Bombini project does |
 | S3 | Opens made by the kernel for `execve` carry `__FMODE_EXEC` in `f_flags` | Confirmed, day 1: the program and its ELF interpreter are both reported with the execute right only | Use `bprm_check_security` for execution |
 | S4 | An LPM trie with a 256-byte key works through Aya on both sides | Confirmed, day 2. The key is built in place: the key's head and the path buffer are adjacent in the working memory, so the resolved path is never copied | Shorten the path part of the key |
-| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Held in the one host session so far: three tool calls ran in their cgroups, kernel reports arrived, and the run's cgroup was removed at the end. The empty `tessera` directory stays. A long session and the evaluation runs on the host are still to come | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
-| S6 | `bpf_d_path` is accepted in the `path_*` hooks used | Open, Should tier | Drop the hooks where it is not; note the gap |
+| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Held on the host so far: a session in the terminal UI, and on 2 December the demo, the attack suite and the benchmarks. Kernel reports arrived for every call, and afterwards only the empty `tessera` directory was left. A long session is still to come | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
+| S6 | `bpf_d_path` is accepted in the `path_*` hooks used | Confirmed, day 9, for `path_unlink`, `path_rmdir`, `path_mkdir`, `path_symlink`, `path_rename` (both of its directories) and `path_truncate`: the hook's `struct path *` argument goes to the helper as it is. Not possible in `path_mknod` | Drop the hooks where it is not; note the gap |
 | S7 | An invocation that is interrupted half way is never judged by another invocation's path, and is not denied for being interrupted | The planned busy flag was refuted on day 2: under 16 processes on one CPU it denied ordinary reads in every run. Replaced by working memory per thread, which passes the same test | Resolve the path into ring-buffer memory reserved per event |
 
 ## 12. Room to grow
