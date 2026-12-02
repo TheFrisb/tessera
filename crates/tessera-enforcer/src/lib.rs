@@ -10,12 +10,12 @@ mod event;
 mod loader;
 mod offsets;
 
-pub use tessera_common::{Hook, rights};
+pub use tessera_common::{Hook, Verdict, rights};
 
 pub use crate::{
     cgroup::{Cgroup, CgroupId},
     error::EnforcerError,
     event::KernelEvent,
-    loader::LoadedPrograms,
+    loader::{LoadedPrograms, Mode},
     offsets::KernelOffsets,
 };

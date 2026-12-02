@@ -2,9 +2,10 @@
 
 use aya::{
     Btf, Ebpf, EbpfLoader,
-    maps::{HashMap, MapData, RingBuf},
+    maps::{Array, HashMap, MapData, RingBuf, lpm_trie},
     programs::Lsm,
 };
+use tessera_common::{PATH_CAP_KEY_LEN, PATH_KEY_LEN, PathCap, path_key_prefix_bits, settings};
 
 use crate::{CgroupId, EnforcerError, KernelEvent, KernelOffsets};
 
@@ -13,6 +14,18 @@ static EBPF_OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"),
 
 /// LSM hooks the object has a program for. Each program is named after its hook.
 const HOOKS: [&str; 1] = ["file_open"];
+
+/// The data part of a `PATH_CAPS` key: cgroup id, then path pattern, zero-padded.
+type PathKey = [u8; PATH_CAP_KEY_LEN];
+
+/// What the kernel side does with an operation no capability covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Report it and let it proceed. The state the programs start in.
+    Audit,
+    /// Refuse it.
+    Enforce,
+}
 
 /// The eBPF programs, loaded into the kernel and attached to their hooks.
 ///
@@ -23,14 +36,16 @@ pub struct LoadedPrograms {
     /// Owns the programs and their attachments. Never read, but must stay alive.
     _ebpf: Ebpf,
     managed: HashMap<MapData, u64, u8>,
+    path_caps: lpm_trie::LpmTrie<MapData, PathKey, [u8; size_of::<PathCap>()]>,
+    settings: Array<MapData, u32>,
     events: RingBuf<MapData>,
 }
 
 impl LoadedPrograms {
     /// Loads the programs, lets the kernel verify them, and attaches them to their hooks.
     ///
-    /// From this point every managed cgroup is watched. No cgroup is managed until
-    /// [`manage`](Self::manage) is called, so loading alone changes nothing for any process.
+    /// The programs start in [`Mode::Audit`] and with no managed cgroup, so loading alone changes
+    /// nothing for any process.
     ///
     /// # Errors
     ///
@@ -58,20 +73,42 @@ impl LoadedPrograms {
             program.attach().map_err(program_error)?;
         }
 
-        let managed = ebpf
-            .take_map("MANAGED")
-            .ok_or(EnforcerError::MissingMap("MANAGED"))?;
-        let events = ebpf
-            .take_map("EVENTS")
-            .ok_or(EnforcerError::MissingMap("EVENTS"))?;
+        let mut take = |name| ebpf.take_map(name).ok_or(EnforcerError::MissingMap(name));
+        let managed = HashMap::try_from(take("MANAGED")?)?;
+        let path_caps = lpm_trie::LpmTrie::try_from(take("PATH_CAPS")?)?;
+        let settings = Array::try_from(take("SETTINGS")?)?;
+        let events = RingBuf::try_from(take("EVENTS")?)?;
         Ok(Self {
             _ebpf: ebpf,
-            managed: HashMap::try_from(managed)?,
-            events: RingBuf::try_from(events)?,
+            managed,
+            path_caps,
+            settings,
+            events,
         })
     }
 
-    /// Starts watching every process in `cgroup`.
+    /// Chooses what happens to operations no capability covers, and whether allowed operations
+    /// are reported as well. Takes effect for the next operation of every managed process.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the settings map cannot be written.
+    pub fn configure(&mut self, mode: Mode, report_allows: bool) -> Result<(), EnforcerError> {
+        let mut bits = 0;
+        if mode == Mode::Enforce {
+            bits |= settings::ENFORCE;
+        }
+        if report_allows {
+            bits |= settings::REPORT_ALLOWS;
+        }
+        Ok(self.settings.set(0, &bits, 0)?)
+    }
+
+    /// Starts managing every process in `cgroup`.
+    ///
+    /// A managed cgroup starts with no capabilities: in [`Mode::Enforce`] its processes can open
+    /// nothing until [`grant_path`](Self::grant_path) is called. Grant first, then manage, or
+    /// manage before any process has joined.
     ///
     /// # Errors
     ///
@@ -80,13 +117,52 @@ impl LoadedPrograms {
         Ok(self.managed.insert(&cgroup.as_u64(), &1, 0)?)
     }
 
-    /// Stops watching `cgroup`. Its processes are treated like any other process again.
+    /// Stops managing `cgroup`. Its processes are treated like any other process again.
     ///
     /// # Errors
     ///
     /// Fails if the cgroup was not managed or the map cannot be written.
     pub fn unmanage(&mut self, cgroup: CgroupId) -> Result<(), EnforcerError> {
         Ok(self.managed.remove(&cgroup.as_u64())?)
+    }
+
+    /// Lets processes in `cgroup` use `rights` on every path that starts with `pattern`.
+    ///
+    /// `pattern` is raw bytes, compared with the start of the path the kernel resolved, which is
+    /// always absolute, free of symbolic links, and ends in a NUL byte. The caller decides what a
+    /// pattern means by how it ends:
+    ///
+    /// * `"/etc/hosts\0"` matches that one file,
+    /// * `"/work/"` matches everything inside `/work`, and `"/work\0"` the directory itself.
+    ///
+    /// If several patterns match a path, the longest decides alone. Granting the same pattern
+    /// again replaces the earlier entry. `capability_id` is reported back in events.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the pattern is empty or longer than the map's key, or if the map is full.
+    pub fn grant_path(
+        &mut self,
+        cgroup: CgroupId,
+        pattern: &[u8],
+        rights: u8,
+        capability_id: u64,
+    ) -> Result<(), EnforcerError> {
+        let key = path_key(cgroup, pattern)?;
+        let value = PathCap::new(capability_id, rights).to_bytes();
+        Ok(self.path_caps.insert(&key, &value, 0)?)
+    }
+
+    /// Withdraws what [`grant_path`](Self::grant_path) granted for exactly this `pattern`.
+    ///
+    /// The next operation of a running process is already judged without it. Files the process
+    /// has open stay open.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no entry for this cgroup and pattern.
+    pub fn revoke_path(&mut self, cgroup: CgroupId, pattern: &[u8]) -> Result<(), EnforcerError> {
+        Ok(self.path_caps.remove(&path_key(cgroup, pattern)?)?)
     }
 
     /// Takes the oldest unread event out of the ring buffer, if there is one.
@@ -110,5 +186,52 @@ impl std::fmt::Debug for LoadedPrograms {
         f.debug_struct("LoadedPrograms")
             .field("hooks", &HOOKS)
             .finish_non_exhaustive()
+    }
+}
+
+/// Builds the `PATH_CAPS` key for `pattern` in `cgroup`.
+fn path_key(cgroup: CgroupId, pattern: &[u8]) -> Result<lpm_trie::Key<PathKey>, EnforcerError> {
+    if pattern.is_empty() || pattern.len() > PATH_KEY_LEN {
+        return Err(EnforcerError::PatternLength {
+            len: pattern.len(),
+            max: PATH_KEY_LEN,
+        });
+    }
+    let mut data = [0; PATH_CAP_KEY_LEN];
+    let (id, path) = data.split_at_mut(size_of::<u64>());
+    // Native byte order, like the kernel side: both run on the same machine.
+    id.copy_from_slice(&cgroup.as_u64().to_ne_bytes());
+    path[..pattern.len()].copy_from_slice(pattern);
+    // The length was checked above, so it fits a `u32` with room to spare.
+    let prefix_bits = path_key_prefix_bits(u32::try_from(pattern.len()).unwrap_or(u32::MAX));
+    Ok(lpm_trie::Key::new(prefix_bits, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_holds_the_cgroup_id_then_the_pattern() {
+        let key = path_key(CgroupId::new(0x1122), b"/work/").unwrap();
+        assert_eq!(key.prefix_len(), 64 + 6 * 8);
+        let data = key.data();
+        assert_eq!(data[..8], 0x1122_u64.to_ne_bytes());
+        assert_eq!(&data[8..14], b"/work/");
+        assert!(data[14..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn the_longest_pattern_fills_the_key_exactly() {
+        let key = path_key(CgroupId::new(1), &[b'x'; PATH_KEY_LEN]).unwrap();
+        assert_eq!(key.prefix_len(), 2048);
+    }
+
+    #[test]
+    fn empty_and_oversized_patterns_are_rejected() {
+        for pattern in [&[][..], &[b'x'; PATH_KEY_LEN + 1][..]] {
+            let result = path_key(CgroupId::new(1), pattern);
+            assert!(matches!(result, Err(EnforcerError::PatternLength { .. })));
+        }
     }
 }

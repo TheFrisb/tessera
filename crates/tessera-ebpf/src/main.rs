@@ -18,27 +18,43 @@ mod file_open;
 use aya_ebpf::{
     Global,
     macros::map,
-    maps::{HashMap, PerCpuArray, RingBuf},
+    maps::{Array, HashMap, LpmTrie, RingBuf},
 };
-use tessera_common::{EVENT_PATH_LEN, Event, MAX_MANAGED_CGROUPS};
+use tessera_common::{Event, MAX_MANAGED_CGROUPS, MAX_PATH_CAPS, PATH_CAP_KEY_LEN, PathCap};
 
 /// Size of the buffer a path is resolved into: the kernel's `PATH_MAX`.
 const PATH_BUF_LEN: usize = 4096;
 
+/// Most hook invocations that can be in progress at once: running, or interrupted half way. Each
+/// costs one [`Scratch`] of kernel memory, reserved up front. One more than this fails closed.
+const MAX_INVOCATIONS: u32 = 256;
+
 /// Size of the event ring buffer in bytes. Must be a power of two and a multiple of the page size.
 const EVENTS_BYTES: u32 = 1 << 20;
 
-/// Per-CPU working memory for one hook invocation.
+/// The fixed part of a `PATH_CAPS` key. The path bytes follow it directly.
+#[repr(C)]
+struct PathKeyHead {
+    /// How many bits of what follows are significant.
+    prefix_bits: u32,
+    /// The cgroup id, as bytes, because nothing aligns it to eight here.
+    cgroup_id: [u8; 8],
+}
+
+/// Working memory for one hook invocation.
 ///
-/// The kernel helper that resolves a path needs room for the longest possible path, but an
-/// [`Event`] carries only the first [`EVENT_PATH_LEN`] bytes. `Event::path` is the last field of
-/// the event and `path_overflow` follows it directly, so the two together form one contiguous
-/// [`PATH_BUF_LEN`]-byte buffer. The path is resolved into that buffer, and the event is then
-/// sent as it is, without copying.
+/// `key` and the first bytes of `path` together are exactly the key the `PATH_CAPS` map expects:
+/// a bit count, then the cgroup id, then the path. The kernel helper resolves the path straight
+/// into `path`, so a lookup needs no copying at all. The buffer is larger than the key because
+/// the helper needs room for the longest path the kernel can produce.
 #[repr(C)]
 struct Scratch {
+    /// Explicit padding, so that `event` is aligned. Always zero.
+    reserved: u32,
+    key: PathKeyHead,
+    path: [u8; PATH_BUF_LEN],
+    /// Staging area for an event. Too large for the stack.
     event: Event,
-    path_overflow: [u8; PATH_BUF_LEN - EVENT_PATH_LEN],
 }
 
 /// The cgroups this harness manages, by cgroup id. Every hook ignores processes in any other
@@ -46,9 +62,34 @@ struct Scratch {
 #[map]
 static MANAGED: HashMap<u64, u8> = HashMap::with_max_entries(MAX_MANAGED_CGROUPS, 0);
 
-/// Working memory, one [`Scratch`] per CPU. Far too large for the 512-byte eBPF stack.
+/// What each managed cgroup may do to which paths.
+///
+/// A longest-prefix-match trie. The key is the cgroup id followed by a path pattern; a lookup
+/// with the cgroup id and a resolved path returns the entry with the longest pattern that the
+/// path starts with. Written by the harness only.
 #[map]
-static SCRATCH: PerCpuArray<Scratch> = PerCpuArray::with_max_entries(1, 0);
+static PATH_CAPS: LpmTrie<[u8; PATH_CAP_KEY_LEN], PathCap> =
+    LpmTrie::with_max_entries(MAX_PATH_CAPS, 0);
+
+/// One entry of `tessera_common::settings` bits. All clear, the initial state, is audit mode.
+#[map]
+static SETTINGS: Array<u32> = Array::with_max_entries(1, 0);
+
+/// Working memory, one [`Scratch`] per hook invocation in progress, keyed by thread id. Far too
+/// large for the 512-byte eBPF stack.
+///
+/// It is not per CPU, although that is the usual place for scratch memory. The kernel may take
+/// the CPU away from a task in the middle of a hook and give it to another task, which may enter
+/// the same hook. With memory per CPU the second would overwrite the path the first is about to
+/// judge. A thread, in contrast, is inside a hook at most once at a time, so memory per thread is
+/// never shared. An entry exists only while its invocation runs.
+#[map]
+static SCRATCH: HashMap<u64, Scratch> = HashMap::with_max_entries(MAX_INVOCATIONS, 0);
+
+/// One [`Scratch`] of zeroes that is never written. A new `SCRATCH` entry is a copy of it: a map
+/// entry needs an initial value, and a value this large cannot be built on the stack.
+#[map]
+static BLANK_SCRATCH: Array<Scratch> = Array::with_max_entries(1, 0);
 
 /// Events for the harness to read.
 #[map]

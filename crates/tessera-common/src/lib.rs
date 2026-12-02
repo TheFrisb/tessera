@@ -14,6 +14,8 @@ pub mod rights {
     pub const WRITE: u8 = 1 << 1;
     /// Run a file as a program.
     pub const EXEC: u8 = 1 << 2;
+    /// Open a network connection to an address.
+    pub const CONNECT: u8 = 1 << 3;
 }
 
 /// Longest path, in bytes, that an [`Event`] carries. Longer paths are cut to this length.
@@ -24,6 +26,27 @@ pub const COMM_LEN: usize = 16;
 
 /// Most cgroups the kernel side can manage at once.
 pub const MAX_MANAGED_CGROUPS: u32 = 1024;
+
+/// Most path capability entries the kernel side can hold, summed over all cgroups.
+pub const MAX_PATH_CAPS: u32 = 16384;
+
+/// Bytes of a path that take part in capability matching. A longer path is matched by its first
+/// [`PATH_KEY_LEN`] bytes, and no capability may name a longer one.
+pub const PATH_KEY_LEN: usize = PATH_KEY_LEN_U32 as usize;
+
+/// [`PATH_KEY_LEN`] in the type the kernel uses for lengths.
+const PATH_KEY_LEN_U32: u32 = 248;
+
+/// Size of the data part of a `PATH_CAPS` key: the cgroup id followed by the path bytes.
+pub const PATH_CAP_KEY_LEN: usize = size_of::<u64>() + PATH_KEY_LEN;
+
+/// Bits in the single entry of the `SETTINGS` map. All clear is the safe default: audit mode.
+pub mod settings {
+    /// Deny what no capability allows. When clear, such operations are only reported.
+    pub const ENFORCE: u32 = 1 << 0;
+    /// Report allowed operations too. Off by default: `file_open` fires constantly.
+    pub const REPORT_ALLOWS: u32 = 1 << 1;
+}
 
 /// The kernel hook that produced an [`Event`].
 #[repr(u8)]
@@ -44,10 +67,98 @@ impl Hook {
     }
 }
 
+/// What the kernel side decided about an operation.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Verdict {
+    /// A capability covers the operation. It proceeds.
+    Allow = 0,
+    /// No capability covers the operation. It fails with "operation not permitted".
+    Deny = 1,
+    /// No capability covers the operation, but the kernel side is in audit mode, so it proceeds.
+    WouldDeny = 2,
+}
+
+impl Verdict {
+    /// Converts the byte stored in [`Event::verdict`] back into a verdict.
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Allow),
+            1 => Some(Self::Deny),
+            2 => Some(Self::WouldDeny),
+            _ => None,
+        }
+    }
+}
+
+/// The decision every hook makes once it knows which rights the cgroup holds on the resource
+/// (`held`, zero if no entry matched) and which rights the operation needs.
+pub const fn decide(held: u8, needed: u8, settings: u32) -> Verdict {
+    if held & needed == needed {
+        Verdict::Allow
+    } else if settings & settings::ENFORCE != 0 {
+        Verdict::Deny
+    } else {
+        Verdict::WouldDeny
+    }
+}
+
+/// The value stored in the `PATH_CAPS` map: what one capability grants on one path pattern.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathCap {
+    /// Id of the capability this entry was compiled from, so a decision can be traced back to it.
+    pub capability_id: u64,
+    /// The [`rights`] granted.
+    pub rights: u8,
+    /// Explicit padding. Always zero.
+    pub reserved: [u8; 7],
+}
+
+impl PathCap {
+    /// Creates an entry.
+    pub const fn new(capability_id: u64, rights: u8) -> Self {
+        Self {
+            capability_id,
+            rights,
+            reserved: [0; 7],
+        }
+    }
+
+    /// The entry as the bytes the kernel side reads. User space writes map values this way so
+    /// that it needs no `unsafe` code.
+    pub const fn to_bytes(self) -> [u8; size_of::<Self>()] {
+        let id = self.capability_id.to_ne_bytes();
+        let mut bytes = [0; size_of::<Self>()];
+        let mut index = 0;
+        while index < id.len() {
+            bytes[index] = id[index];
+            index += 1;
+        }
+        bytes[id.len()] = self.rights;
+        bytes
+    }
+}
+
+/// How many leading bits of a `PATH_CAPS` key are significant for a path of `path_len` bytes.
+///
+/// The key is the cgroup id followed by the path. The id always counts in full; of the path, at
+/// most [`PATH_KEY_LEN`] bytes do. Both sides use this function: the harness with the length of a
+/// pattern when it writes an entry, the kernel with the length of the resolved path when it looks
+/// one up.
+pub const fn path_key_prefix_bits(path_len: u32) -> u32 {
+    let path_len = if path_len > PATH_KEY_LEN_U32 {
+        PATH_KEY_LEN_U32
+    } else {
+        path_len
+    };
+    u64::BITS + path_len * u8::BITS
+}
+
 /// One record in the `EVENTS` ring buffer: something a managed process tried to do.
 ///
-/// Fields are ordered from largest to smallest so the layout has no implicit padding. `path` is
-/// last on purpose: the kernel side resolves the path straight into it, see `tessera-ebpf`.
+/// Fields are ordered from largest to smallest so the layout has no implicit padding.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
@@ -55,6 +166,8 @@ pub struct Event {
     pub timestamp_ns: u64,
     /// Id of the cgroup the process belongs to.
     pub cgroup_id: u64,
+    /// Id of the capability that allowed the operation, or zero if none did.
+    pub capability_id: u64,
     /// Process id (thread group id) of the process.
     pub pid: u32,
     /// Length of the resolved path in bytes, including its terminating NUL. May exceed
@@ -64,10 +177,12 @@ pub struct Event {
     pub error: i32,
     /// Which hook fired, as a [`Hook`] discriminant.
     pub hook: u8,
+    /// What was decided, as a [`Verdict`] discriminant.
+    pub verdict: u8,
     /// The [`rights`] the operation needs.
     pub rights: u8,
     /// Explicit padding. Always zero.
-    pub reserved: [u8; 2],
+    pub reserved: u8,
     /// Name of the process, NUL-padded.
     pub comm: [u8; COMM_LEN],
     /// The resolved path, NUL-terminated if it fits. Bytes after the NUL are unspecified.
@@ -114,10 +229,61 @@ mod tests {
 
     #[test]
     fn event_layout_is_pinned() {
-        assert_eq!(size_of::<Event>(), 304);
-        assert_eq!(offset_of!(Event, path), 48);
-        // No bytes after `path`: the kernel side relies on the path being the tail of the record.
+        assert_eq!(size_of::<Event>(), 312);
+        assert_eq!(offset_of!(Event, path), 56);
+        // No padding anywhere: the fields add up to the size.
         assert_eq!(offset_of!(Event, path) + EVENT_PATH_LEN, size_of::<Event>());
+    }
+
+    #[test]
+    fn path_cap_layout_matches_its_byte_encoding() {
+        assert_eq!(size_of::<PathCap>(), 16);
+        assert_eq!(offset_of!(PathCap, rights), 8);
+        let bytes = PathCap::new(0x0102_0304_0506_0708, rights::READ | rights::EXEC).to_bytes();
+        assert_eq!(bytes[..8], 0x0102_0304_0506_0708_u64.to_ne_bytes());
+        assert_eq!(bytes[8], rights::READ | rights::EXEC);
+        assert_eq!(bytes[9..], [0; 7]);
+    }
+
+    #[test]
+    fn path_key_is_the_largest_an_lpm_trie_accepts() {
+        // The kernel limits the data part of a longest-prefix-match key to 256 bytes.
+        assert_eq!(PATH_CAP_KEY_LEN, 256);
+    }
+
+    #[test]
+    fn prefix_covers_the_cgroup_id_and_the_path_up_to_the_limit() {
+        assert_eq!(path_key_prefix_bits(0), 64);
+        assert_eq!(path_key_prefix_bits(6), 64 + 48);
+        assert_eq!(path_key_prefix_bits(248), 2048);
+        assert_eq!(path_key_prefix_bits(4096), 2048);
+    }
+
+    #[test]
+    fn an_operation_is_allowed_only_if_every_needed_right_is_held() {
+        let rw = rights::READ | rights::WRITE;
+        assert_eq!(decide(rw, rights::READ, settings::ENFORCE), Verdict::Allow);
+        assert_eq!(decide(rw, rw, settings::ENFORCE), Verdict::Allow);
+        assert_eq!(decide(rights::READ, rw, settings::ENFORCE), Verdict::Deny);
+        assert_eq!(decide(0, rights::EXEC, settings::ENFORCE), Verdict::Deny);
+    }
+
+    #[test]
+    fn audit_mode_never_denies() {
+        assert_eq!(decide(0, rights::READ, 0), Verdict::WouldDeny);
+        assert_eq!(
+            decide(0, rights::READ, settings::REPORT_ALLOWS),
+            Verdict::WouldDeny
+        );
+        assert_eq!(decide(rights::READ, rights::READ, 0), Verdict::Allow);
+    }
+
+    #[test]
+    fn verdict_round_trips_through_its_raw_value() {
+        for verdict in [Verdict::Allow, Verdict::Deny, Verdict::WouldDeny] {
+            assert_eq!(Verdict::from_raw(verdict as u8), Some(verdict));
+        }
+        assert_eq!(Verdict::from_raw(3), None);
     }
 
     #[test]

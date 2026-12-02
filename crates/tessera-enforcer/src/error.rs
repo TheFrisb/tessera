@@ -65,6 +65,15 @@ pub enum EnforcerError {
         source: io::Error,
     },
 
+    /// A path pattern cannot be stored in the kernel's capability map.
+    #[error("path pattern of {len} bytes cannot be stored: it must have 1 to {max} bytes")]
+    PatternLength {
+        /// Length of the rejected pattern.
+        len: usize,
+        /// Longest pattern the map takes.
+        max: usize,
+    },
+
     /// A record in the event ring buffer did not have the expected shape.
     #[error("malformed kernel event: {0}")]
     MalformedEvent(&'static str),

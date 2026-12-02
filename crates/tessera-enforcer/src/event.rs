@@ -2,7 +2,7 @@
 
 use std::{ffi::OsString, mem::offset_of, os::unix::ffi::OsStringExt as _, path::PathBuf};
 
-use tessera_common::{COMM_LEN, EVENT_PATH_LEN, Event, Hook};
+use tessera_common::{COMM_LEN, EVENT_PATH_LEN, Event, Hook, Verdict};
 
 use crate::{CgroupId, EnforcerError};
 
@@ -20,8 +20,13 @@ pub struct KernelEvent {
     pub comm: String,
     /// The hook that fired.
     pub hook: Hook,
+    /// What the kernel side decided.
+    pub verdict: Verdict,
     /// The rights the operation needs, as [`tessera_common::rights`] bits.
     pub rights: u8,
+    /// Raw id of the capability that allowed the operation. `None` unless the verdict is
+    /// [`Verdict::Allow`].
+    pub capability_id: Option<u64>,
     /// The file concerned, with every symbolic link already resolved by the kernel.
     pub path: PathBuf,
     /// `true` if the real path was longer than an event can carry and `path` is only its start.
@@ -39,13 +44,17 @@ impl KernelEvent {
     ///
     /// # Errors
     ///
-    /// Fails if the record has the wrong size or names a hook this build does not know.
+    /// Fails if the record has the wrong size, or names a hook or verdict this build does not
+    /// know.
     pub fn decode(record: &[u8]) -> Result<Self, EnforcerError> {
         if record.len() != size_of::<Event>() {
             return Err(EnforcerError::MalformedEvent("unexpected record size"));
         }
         let hook = Hook::from_raw(record[offset_of!(Event, hook)])
             .ok_or(EnforcerError::MalformedEvent("unknown hook"))?;
+        let verdict = Verdict::from_raw(record[offset_of!(Event, verdict)])
+            .ok_or(EnforcerError::MalformedEvent("unknown verdict"))?;
+        let capability_id = u64::from_ne_bytes(array_at(record, offset_of!(Event, capability_id)));
 
         let comm: [u8; COMM_LEN] = array_at(record, offset_of!(Event, comm));
         let comm_len = comm.iter().position(|&byte| byte == 0).unwrap_or(COMM_LEN);
@@ -71,7 +80,9 @@ impl KernelEvent {
             pid: u32::from_ne_bytes(array_at(record, offset_of!(Event, pid))),
             comm: String::from_utf8_lossy(&comm[..comm_len]).into_owned(),
             hook,
+            verdict,
             rights: record[offset_of!(Event, rights)],
+            capability_id: (capability_id != 0).then_some(capability_id),
             path: PathBuf::from(OsString::from_vec(path[..carried].to_vec())),
             path_truncated,
             error: (error != 0).then_some(error),
@@ -106,7 +117,9 @@ mod tests {
         put(offset_of!(Event, pid), &1234u32.to_ne_bytes());
         put(offset_of!(Event, path_len), &path_len.to_ne_bytes());
         put(offset_of!(Event, error), &error.to_ne_bytes());
+        put(offset_of!(Event, capability_id), &9u64.to_ne_bytes());
         put(offset_of!(Event, hook), &[Hook::FileOpen as u8]);
+        put(offset_of!(Event, verdict), &[Verdict::Allow as u8]);
         put(offset_of!(Event, rights), &[rights::READ]);
         put(offset_of!(Event, comm), b"cat\0");
         put(offset_of!(Event, path), path);
@@ -121,7 +134,9 @@ mod tests {
         assert_eq!(event.pid, 1234);
         assert_eq!(event.comm, "cat");
         assert_eq!(event.hook, Hook::FileOpen);
+        assert_eq!(event.verdict, Verdict::Allow);
         assert_eq!(event.rights, rights::READ);
+        assert_eq!(event.capability_id, Some(9));
         assert_eq!(event.path, PathBuf::from("/etc/hosts"));
         assert!(!event.path_truncated);
         assert_eq!(event.error, None);
@@ -153,6 +168,14 @@ mod tests {
     #[test]
     fn a_record_of_the_wrong_size_is_rejected() {
         let error = KernelEvent::decode(&[0; 16]).unwrap_err();
+        assert!(matches!(error, EnforcerError::MalformedEvent(_)));
+    }
+
+    #[test]
+    fn an_unknown_verdict_is_rejected() {
+        let mut bytes = record(b"/a\0", 3, 0);
+        bytes[offset_of!(Event, verdict)] = 200;
+        let error = KernelEvent::decode(&bytes).unwrap_err();
         assert!(matches!(error, EnforcerError::MalformedEvent(_)));
     }
 
