@@ -74,6 +74,10 @@ pub enum EnforcerError {
         max: usize,
     },
 
+    /// A network grant named port zero, which stands for "any port" on the kernel side.
+    #[error("port 0 cannot be granted")]
+    PortZero,
+
     /// A record in the event ring buffer did not have the expected shape.
     #[error("malformed kernel event: {0}")]
     MalformedEvent(&'static str),

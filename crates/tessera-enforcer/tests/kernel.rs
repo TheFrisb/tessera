@@ -49,7 +49,7 @@ impl Sandbox {
         let path = format!("/sys/fs/cgroup/tessera-test-{name}-{}", std::process::id());
         let cgroup = Cgroup::create(path).unwrap();
         let id = cgroup.id();
-        programs.manage(id).unwrap();
+        programs.manage(id, false).unwrap();
         Self {
             programs,
             cgroup: Some(cgroup),
@@ -222,7 +222,7 @@ fn enforce_mode_denies_what_no_capability_covers() {
     // Once the cgroup is no longer managed, its processes are ordinary processes again.
     sandbox.programs.unmanage(sandbox.id).unwrap();
     assert!(sandbox.run("cat", &[&forbidden]).success());
-    sandbox.programs.manage(sandbox.id).unwrap();
+    sandbox.programs.manage(sandbox.id, false).unwrap();
 }
 
 #[test]

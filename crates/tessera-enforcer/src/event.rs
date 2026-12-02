@@ -1,6 +1,8 @@
 //! Events reported by the kernel side, decoded into ordinary Rust values.
 
-use std::{ffi::OsString, mem::offset_of, os::unix::ffi::OsStringExt as _, path::PathBuf};
+use std::{
+    ffi::OsString, mem::offset_of, net::Ipv4Addr, os::unix::ffi::OsStringExt as _, path::PathBuf,
+};
 
 use tessera_common::{COMM_LEN, EVENT_PATH_LEN, Event, Hook, Verdict};
 
@@ -27,13 +29,27 @@ pub struct KernelEvent {
     /// Raw id of the capability that allowed the operation. `None` unless the verdict is
     /// [`Verdict::Allow`].
     pub capability_id: Option<u64>,
-    /// The file concerned, with every symbolic link already resolved by the kernel.
+    /// For [`Hook::FileOpen`]: the file concerned, with every symbolic link already resolved by
+    /// the kernel. Empty for other hooks.
     pub path: PathBuf,
     /// `true` if the real path was longer than an event can carry and `path` is only its start.
     pub path_truncated: bool,
+    /// For [`Hook::SocketConnect`]: where the connection was to go. `None` for other hooks.
+    pub peer: Option<Peer>,
     /// The negative errno of the kernel helper that failed while the event was built, if any. An
     /// event with an error has an empty `path`.
     pub error: Option<i32>,
+}
+
+/// The destination of a `connect`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Peer {
+    /// The address family asked for, as the kernel numbers them (`AF_INET` is 2).
+    pub family: u16,
+    /// The IPv4 address. Unspecified (`0.0.0.0`) unless the family is IPv4.
+    pub addr: Ipv4Addr,
+    /// The port. Zero unless the family is IPv4.
+    pub port: u16,
 }
 
 impl KernelEvent {
@@ -70,6 +86,11 @@ impl KernelEvent {
         };
 
         let error = i32::from_ne_bytes(array_at(record, offset_of!(Event, error)));
+        let peer = (hook == Hook::SocketConnect).then(|| Peer {
+            family: u16::from_ne_bytes(array_at(record, offset_of!(Event, family))),
+            addr: Ipv4Addr::from(array_at::<4>(record, offset_of!(Event, addr))),
+            port: u16::from_ne_bytes(array_at(record, offset_of!(Event, port))),
+        });
 
         Ok(Self {
             timestamp_ns: u64::from_ne_bytes(array_at(record, offset_of!(Event, timestamp_ns))),
@@ -85,6 +106,7 @@ impl KernelEvent {
             capability_id: (capability_id != 0).then_some(capability_id),
             path: PathBuf::from(OsString::from_vec(path[..carried].to_vec())),
             path_truncated,
+            peer,
             error: (error != 0).then_some(error),
         })
     }
@@ -139,7 +161,25 @@ mod tests {
         assert_eq!(event.capability_id, Some(9));
         assert_eq!(event.path, PathBuf::from("/etc/hosts"));
         assert!(!event.path_truncated);
+        assert_eq!(event.peer, None);
         assert_eq!(event.error, None);
+    }
+
+    #[test]
+    fn a_connect_event_carries_its_destination() {
+        let mut bytes = record(b"", 0, 0);
+        bytes[offset_of!(Event, hook)] = Hook::SocketConnect as u8;
+        bytes[offset_of!(Event, family)..][..2].copy_from_slice(&2u16.to_ne_bytes());
+        bytes[offset_of!(Event, addr)..][..4].copy_from_slice(&[192, 0, 2, 1]);
+        bytes[offset_of!(Event, port)..][..2].copy_from_slice(&443u16.to_ne_bytes());
+        let event = KernelEvent::decode(&bytes).unwrap();
+        let peer = Peer {
+            family: 2,
+            addr: Ipv4Addr::new(192, 0, 2, 1),
+            port: 443,
+        };
+        assert_eq!(event.peer, Some(peer));
+        assert_eq!(event.path, PathBuf::new());
     }
 
     #[test]

@@ -1,26 +1,33 @@
 //! The kernel side of Tessera: eBPF programs attached to Linux Security Module hooks.
 //!
-//! One file per hook. This file holds what the hooks share: the maps, and the values the loader
-//! fills in before the programs are verified.
+//! One file per hook. This file holds the maps and the values the loader fills in before the
+//! programs are verified; `shared` holds the code every hook uses.
 //!
 //! Rules every hook follows:
 //!
 //! 1. The first thing a hook does is look up the current cgroup in [`MANAGED`]. If it is not there,
-//!    the process is none of our business and the hook returns 0.
+//!    the process is none of our business and the hook returns 0. `shared::Subject::current` is
+//!    that lookup.
 //! 2. No panics, no allocation, no unbounded loops, and next to no stack: large buffers live in
 //!    [`SCRATCH`].
 
 #![no_std]
 #![no_main]
 
+mod bpf;
 mod file_open;
+mod shared;
+mod socket_connect;
+mod userns_create;
 
 use aya_ebpf::{
     Global,
     macros::map,
     maps::{Array, HashMap, LpmTrie, RingBuf},
 };
-use tessera_common::{Event, MAX_MANAGED_CGROUPS, MAX_PATH_CAPS, PATH_CAP_KEY_LEN, PathCap};
+use tessera_common::{
+    CapEntry, Event, MAX_MANAGED_CGROUPS, MAX_NET_CAPS, MAX_PATH_CAPS, NetKey, PATH_CAP_KEY_LEN,
+};
 
 /// Size of the buffer a path is resolved into: the kernel's `PATH_MAX`.
 const PATH_BUF_LEN: usize = 4096;
@@ -57,8 +64,8 @@ struct Scratch {
     event: Event,
 }
 
-/// The cgroups this harness manages, by cgroup id. Every hook ignores processes in any other
-/// cgroup. Written by the harness only.
+/// The cgroups this harness manages, by cgroup id, each with its `tessera_common::managed` flags.
+/// Every hook ignores processes in any other cgroup. Written by the harness only.
 #[map]
 static MANAGED: HashMap<u64, u8> = HashMap::with_max_entries(MAX_MANAGED_CGROUPS, 0);
 
@@ -68,8 +75,13 @@ static MANAGED: HashMap<u64, u8> = HashMap::with_max_entries(MAX_MANAGED_CGROUPS
 /// with the cgroup id and a resolved path returns the entry with the longest pattern that the
 /// path starts with. Written by the harness only.
 #[map]
-static PATH_CAPS: LpmTrie<[u8; PATH_CAP_KEY_LEN], PathCap> =
+static PATH_CAPS: LpmTrie<[u8; PATH_CAP_KEY_LEN], CapEntry> =
     LpmTrie::with_max_entries(MAX_PATH_CAPS, 0);
+
+/// Which IPv4 endpoints each managed cgroup may connect to. An entry with port zero covers every
+/// port of its address. Written by the harness only.
+#[map]
+static NET_CAPS: HashMap<NetKey, CapEntry> = HashMap::with_max_entries(MAX_NET_CAPS, 0);
 
 /// One entry of `tessera_common::settings` bits. All clear, the initial state, is audit mode.
 #[map]

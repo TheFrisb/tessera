@@ -15,7 +15,7 @@ pub use tessera_common::{Hook, Verdict, rights};
 pub use crate::{
     cgroup::{Cgroup, CgroupId},
     error::EnforcerError,
-    event::KernelEvent,
+    event::{KernelEvent, Peer},
     loader::{LoadedPrograms, Mode},
     offsets::KernelOffsets,
 };

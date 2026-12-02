@@ -1,11 +1,16 @@
 //! Loading the eBPF programs into the kernel and talking to them through their maps.
 
+use std::net::Ipv4Addr;
+
 use aya::{
     Btf, Ebpf, EbpfLoader,
     maps::{Array, HashMap, MapData, RingBuf, lpm_trie},
     programs::Lsm,
 };
-use tessera_common::{PATH_CAP_KEY_LEN, PATH_KEY_LEN, PathCap, path_key_prefix_bits, settings};
+use tessera_common::{
+    CapEntry, NetKey, PATH_CAP_KEY_LEN, PATH_KEY_LEN, managed, path_key_prefix_bits, rights,
+    settings,
+};
 
 use crate::{CgroupId, EnforcerError, KernelEvent, KernelOffsets};
 
@@ -13,10 +18,17 @@ use crate::{CgroupId, EnforcerError, KernelEvent, KernelOffsets};
 static EBPF_OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/tessera-ebpf"));
 
 /// LSM hooks the object has a program for. Each program is named after its hook.
-const HOOKS: [&str; 1] = ["file_open"];
+const HOOKS: [&str; 4] = ["file_open", "socket_connect", "bpf", "userns_create"];
 
 /// The data part of a `PATH_CAPS` key: cgroup id, then path pattern, zero-padded.
 type PathKey = [u8; PATH_CAP_KEY_LEN];
+
+/// A `NET_CAPS` key as plain bytes. Writing the shared `#[repr(C)]` types through their byte
+/// encoding keeps this crate free of `unsafe`.
+type NetKeyBytes = [u8; size_of::<NetKey>()];
+
+/// A `PATH_CAPS` or `NET_CAPS` value as plain bytes.
+type CapEntryBytes = [u8; size_of::<CapEntry>()];
 
 /// What the kernel side does with an operation no capability covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +48,8 @@ pub struct LoadedPrograms {
     /// Owns the programs and their attachments. Never read, but must stay alive.
     _ebpf: Ebpf,
     managed: HashMap<MapData, u64, u8>,
-    path_caps: lpm_trie::LpmTrie<MapData, PathKey, [u8; size_of::<PathCap>()]>,
+    path_caps: lpm_trie::LpmTrie<MapData, PathKey, CapEntryBytes>,
+    net_caps: HashMap<MapData, NetKeyBytes, CapEntryBytes>,
     settings: Array<MapData, u32>,
     events: RingBuf<MapData>,
 }
@@ -76,12 +89,14 @@ impl LoadedPrograms {
         let mut take = |name| ebpf.take_map(name).ok_or(EnforcerError::MissingMap(name));
         let managed = HashMap::try_from(take("MANAGED")?)?;
         let path_caps = lpm_trie::LpmTrie::try_from(take("PATH_CAPS")?)?;
+        let net_caps = HashMap::try_from(take("NET_CAPS")?)?;
         let settings = Array::try_from(take("SETTINGS")?)?;
         let events = RingBuf::try_from(take("EVENTS")?)?;
         Ok(Self {
             _ebpf: ebpf,
             managed,
             path_caps,
+            net_caps,
             settings,
             events,
         })
@@ -110,11 +125,23 @@ impl LoadedPrograms {
     /// nothing until [`grant_path`](Self::grant_path) is called. Grant first, then manage, or
     /// manage before any process has joined.
     ///
+    /// With `allow_unix_sockets`, its processes may connect to Unix domain sockets. Whether they
+    /// can reach a particular one is then up to the socket file's ordinary permissions.
+    ///
     /// # Errors
     ///
     /// Fails if the map of managed cgroups is full or cannot be written.
-    pub fn manage(&mut self, cgroup: CgroupId) -> Result<(), EnforcerError> {
-        Ok(self.managed.insert(&cgroup.as_u64(), &1, 0)?)
+    pub fn manage(
+        &mut self,
+        cgroup: CgroupId,
+        allow_unix_sockets: bool,
+    ) -> Result<(), EnforcerError> {
+        let flags = if allow_unix_sockets {
+            managed::ALLOW_UNIX_SOCKETS
+        } else {
+            0
+        };
+        Ok(self.managed.insert(&cgroup.as_u64(), &flags, 0)?)
     }
 
     /// Stops managing `cgroup`. Its processes are treated like any other process again.
@@ -149,7 +176,7 @@ impl LoadedPrograms {
         capability_id: u64,
     ) -> Result<(), EnforcerError> {
         let key = path_key(cgroup, pattern)?;
-        let value = PathCap::new(capability_id, rights).to_bytes();
+        let value = CapEntry::new(capability_id, rights).to_bytes();
         Ok(self.path_caps.insert(&key, &value, 0)?)
     }
 
@@ -163,6 +190,42 @@ impl LoadedPrograms {
     /// Fails if there is no entry for this cgroup and pattern.
     pub fn revoke_path(&mut self, cgroup: CgroupId, pattern: &[u8]) -> Result<(), EnforcerError> {
         Ok(self.path_caps.remove(&path_key(cgroup, pattern)?)?)
+    }
+
+    /// Lets processes in `cgroup` connect to `addr`, on `port` or, with `None`, on any port.
+    ///
+    /// Granting the same endpoint again replaces the earlier entry. `capability_id` is reported
+    /// back in events.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `port` is zero, which the map uses for "any port", or if the map is full.
+    pub fn grant_net(
+        &mut self,
+        cgroup: CgroupId,
+        addr: Ipv4Addr,
+        port: Option<u16>,
+        capability_id: u64,
+    ) -> Result<(), EnforcerError> {
+        let key = net_key(cgroup, addr, port)?;
+        let value = CapEntry::new(capability_id, rights::CONNECT).to_bytes();
+        Ok(self.net_caps.insert(&key, &value, 0)?)
+    }
+
+    /// Withdraws what [`grant_net`](Self::grant_net) granted for exactly this endpoint.
+    ///
+    /// Connections that exist stay up; the next `connect` is judged without the entry.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no entry for this cgroup and endpoint.
+    pub fn revoke_net(
+        &mut self,
+        cgroup: CgroupId,
+        addr: Ipv4Addr,
+        port: Option<u16>,
+    ) -> Result<(), EnforcerError> {
+        Ok(self.net_caps.remove(&net_key(cgroup, addr, port)?)?)
     }
 
     /// Takes the oldest unread event out of the ring buffer, if there is one.
@@ -207,9 +270,36 @@ fn path_key(cgroup: CgroupId, pattern: &[u8]) -> Result<lpm_trie::Key<PathKey>, 
     Ok(lpm_trie::Key::new(prefix_bits, data))
 }
 
+/// Builds the `NET_CAPS` key for an endpoint in `cgroup`.
+fn net_key(
+    cgroup: CgroupId,
+    addr: Ipv4Addr,
+    port: Option<u16>,
+) -> Result<NetKeyBytes, EnforcerError> {
+    if port == Some(NetKey::ANY_PORT) {
+        return Err(EnforcerError::PortZero);
+    }
+    let port = port.unwrap_or(NetKey::ANY_PORT);
+    Ok(NetKey::new(cgroup.as_u64(), addr.octets(), port).to_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_zero_cannot_be_granted_because_it_means_any_port() {
+        let cgroup = CgroupId::new(1);
+        let addr = Ipv4Addr::LOCALHOST;
+        assert!(matches!(
+            net_key(cgroup, addr, Some(0)),
+            Err(EnforcerError::PortZero)
+        ));
+        let any = net_key(cgroup, addr, None).unwrap();
+        let https = net_key(cgroup, addr, Some(443)).unwrap();
+        assert_ne!(any, https);
+        assert_eq!(any, NetKey::new(1, [127, 0, 0, 1], 0).to_bytes());
+    }
 
     #[test]
     fn key_holds_the_cgroup_id_then_the_pattern() {

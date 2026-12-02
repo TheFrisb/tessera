@@ -30,6 +30,26 @@ pub const MAX_MANAGED_CGROUPS: u32 = 1024;
 /// Most path capability entries the kernel side can hold, summed over all cgroups.
 pub const MAX_PATH_CAPS: u32 = 16384;
 
+/// Most network capability entries the kernel side can hold, summed over all cgroups.
+pub const MAX_NET_CAPS: u32 = 4096;
+
+/// Bits in the value of a `MANAGED` entry: how one managed cgroup is treated.
+pub mod managed {
+    /// Let processes connect to Unix domain sockets. Off by default: local services listen on
+    /// them, and some of those hand out more than the sandbox should have.
+    pub const ALLOW_UNIX_SOCKETS: u8 = 1 << 0;
+}
+
+/// Socket address families, as the kernel numbers them.
+pub mod family {
+    /// `AF_UNSPEC`. Connecting to it dissolves a connection; it has no destination.
+    pub const UNSPEC: u16 = 0;
+    /// `AF_UNIX`: Unix domain sockets.
+    pub const UNIX: u16 = 1;
+    /// `AF_INET`: IPv4.
+    pub const INET: u16 = 2;
+}
+
 /// Bytes of a path that take part in capability matching. A longer path is matched by its first
 /// [`PATH_KEY_LEN`] bytes, and no capability may name a longer one.
 pub const PATH_KEY_LEN: usize = PATH_KEY_LEN_U32 as usize;
@@ -55,6 +75,12 @@ pub mod settings {
 pub enum Hook {
     /// `file_open`: a file is being opened, or the kernel is opening it to execute it.
     FileOpen = 1,
+    /// `socket_connect`: a socket is being connected to an address.
+    SocketConnect = 2,
+    /// `bpf`: the `bpf` system call, in any of its uses.
+    Bpf = 3,
+    /// `userns_create`: a new user namespace is being created.
+    UsernsCreate = 4,
 }
 
 impl Hook {
@@ -62,6 +88,9 @@ impl Hook {
     pub const fn from_raw(raw: u8) -> Option<Self> {
         match raw {
             1 => Some(Self::FileOpen),
+            2 => Some(Self::SocketConnect),
+            3 => Some(Self::Bpf),
+            4 => Some(Self::UsernsCreate),
             _ => None,
         }
     }
@@ -97,17 +126,26 @@ impl Verdict {
 pub const fn decide(held: u8, needed: u8, settings: u32) -> Verdict {
     if held & needed == needed {
         Verdict::Allow
-    } else if settings & settings::ENFORCE != 0 {
+    } else {
+        refuse(settings)
+    }
+}
+
+/// The verdict for an operation that no capability covers, or that is never permitted inside a
+/// sandbox: a denial in enforce mode, a report in audit mode.
+pub const fn refuse(settings: u32) -> Verdict {
+    if settings & settings::ENFORCE != 0 {
         Verdict::Deny
     } else {
         Verdict::WouldDeny
     }
 }
 
-/// The value stored in the `PATH_CAPS` map: what one capability grants on one path pattern.
+/// The value stored in the `PATH_CAPS` and `NET_CAPS` maps: what a cgroup holds on one path
+/// pattern or one network endpoint.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PathCap {
+pub struct CapEntry {
     /// Id of the capability this entry was compiled from, so a decision can be traced back to it.
     pub capability_id: u64,
     /// The [`rights`] granted.
@@ -116,7 +154,7 @@ pub struct PathCap {
     pub reserved: [u8; 7],
 }
 
-impl PathCap {
+impl CapEntry {
     /// Creates an entry.
     pub const fn new(capability_id: u64, rights: u8) -> Self {
         Self {
@@ -156,6 +194,56 @@ pub const fn path_key_prefix_bits(path_len: u32) -> u32 {
     u64::BITS + path_len * u8::BITS
 }
 
+/// The key of the `NET_CAPS` map: one IPv4 endpoint as seen from one cgroup.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetKey {
+    /// Id of the cgroup the entry belongs to.
+    pub cgroup_id: u64,
+    /// The IPv4 address, in the order it is written: `[192, 0, 2, 1]`.
+    pub addr: [u8; 4],
+    /// The port, as an ordinary number. Zero stands for "any port": no connection goes to port
+    /// zero, and no capability may name it.
+    pub port: u16,
+    /// Explicit padding. Always zero.
+    pub reserved: u16,
+}
+
+impl NetKey {
+    /// The port value of an entry that covers every port of its address.
+    pub const ANY_PORT: u16 = 0;
+
+    /// Creates a key.
+    pub const fn new(cgroup_id: u64, addr: [u8; 4], port: u16) -> Self {
+        Self {
+            cgroup_id,
+            addr,
+            port,
+            reserved: 0,
+        }
+    }
+
+    /// The key as the bytes the kernel side hashes. See [`CapEntry::to_bytes`].
+    pub const fn to_bytes(self) -> [u8; size_of::<Self>()] {
+        let id = self.cgroup_id.to_ne_bytes();
+        let port = self.port.to_ne_bytes();
+        let mut bytes = [0; size_of::<Self>()];
+        let mut index = 0;
+        while index < id.len() {
+            bytes[index] = id[index];
+            index += 1;
+        }
+        index = 0;
+        while index < self.addr.len() {
+            bytes[id.len() + index] = self.addr[index];
+            index += 1;
+        }
+        bytes[id.len() + self.addr.len()] = port[0];
+        bytes[id.len() + self.addr.len() + 1] = port[1];
+        bytes
+    }
+}
+
 /// One record in the `EVENTS` ring buffer: something a managed process tried to do.
 ///
 /// Fields are ordered from largest to smallest so the layout has no implicit padding.
@@ -175,6 +263,12 @@ pub struct Event {
     pub path_len: u32,
     /// Zero, or the negative errno of the kernel helper that failed while building this event.
     pub error: i32,
+    /// For [`Hook::SocketConnect`] to an IPv4 address: the address. Otherwise zero.
+    pub addr: [u8; 4],
+    /// For [`Hook::SocketConnect`]: the address [`family`] asked for. Otherwise zero.
+    pub family: u16,
+    /// For [`Hook::SocketConnect`] to an IPv4 address: the port. Otherwise zero.
+    pub port: u16,
     /// Which hook fired, as a [`Hook`] discriminant.
     pub hook: u8,
     /// What was decided, as a [`Verdict`] discriminant.
@@ -229,20 +323,32 @@ mod tests {
 
     #[test]
     fn event_layout_is_pinned() {
-        assert_eq!(size_of::<Event>(), 312);
-        assert_eq!(offset_of!(Event, path), 56);
+        assert_eq!(size_of::<Event>(), 320);
+        assert_eq!(offset_of!(Event, path), 64);
         // No padding anywhere: the fields add up to the size.
         assert_eq!(offset_of!(Event, path) + EVENT_PATH_LEN, size_of::<Event>());
     }
 
     #[test]
-    fn path_cap_layout_matches_its_byte_encoding() {
-        assert_eq!(size_of::<PathCap>(), 16);
-        assert_eq!(offset_of!(PathCap, rights), 8);
-        let bytes = PathCap::new(0x0102_0304_0506_0708, rights::READ | rights::EXEC).to_bytes();
+    fn cap_entry_layout_matches_its_byte_encoding() {
+        assert_eq!(size_of::<CapEntry>(), 16);
+        assert_eq!(offset_of!(CapEntry, rights), 8);
+        let bytes = CapEntry::new(0x0102_0304_0506_0708, rights::READ | rights::EXEC).to_bytes();
         assert_eq!(bytes[..8], 0x0102_0304_0506_0708_u64.to_ne_bytes());
         assert_eq!(bytes[8], rights::READ | rights::EXEC);
         assert_eq!(bytes[9..], [0; 7]);
+    }
+
+    #[test]
+    fn net_key_layout_matches_its_byte_encoding() {
+        assert_eq!(size_of::<NetKey>(), 16);
+        assert_eq!(offset_of!(NetKey, addr), 8);
+        assert_eq!(offset_of!(NetKey, port), 12);
+        let bytes = NetKey::new(0x0102_0304_0506_0708, [192, 0, 2, 1], 443).to_bytes();
+        assert_eq!(bytes[..8], 0x0102_0304_0506_0708_u64.to_ne_bytes());
+        assert_eq!(bytes[8..12], [192, 0, 2, 1]);
+        assert_eq!(bytes[12..14], 443_u16.to_ne_bytes());
+        assert_eq!(bytes[14..], [0; 2]);
     }
 
     #[test]
@@ -306,7 +412,22 @@ mod tests {
 
     #[test]
     fn hook_round_trips_through_its_raw_value() {
-        assert_eq!(Hook::from_raw(Hook::FileOpen as u8), Some(Hook::FileOpen));
+        for hook in [
+            Hook::FileOpen,
+            Hook::SocketConnect,
+            Hook::Bpf,
+            Hook::UsernsCreate,
+        ] {
+            assert_eq!(Hook::from_raw(hook as u8), Some(hook));
+        }
         assert_eq!(Hook::from_raw(0), None);
+        assert_eq!(Hook::from_raw(5), None);
+    }
+
+    #[test]
+    fn what_is_never_permitted_is_denied_only_in_enforce_mode() {
+        assert_eq!(refuse(settings::ENFORCE), Verdict::Deny);
+        assert_eq!(refuse(0), Verdict::WouldDeny);
+        assert_eq!(decide(0, 0, settings::ENFORCE), Verdict::Allow);
     }
 }

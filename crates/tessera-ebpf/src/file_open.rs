@@ -11,29 +11,20 @@ use core::{
 
 use aya_ebpf::{
     bindings::path,
-    helpers::{
-        bpf_d_path, bpf_get_current_cgroup_id, bpf_get_current_comm, bpf_get_current_pid_tgid,
-        bpf_ktime_get_ns, bpf_probe_read_kernel,
-    },
+    helpers::{bpf_d_path, bpf_probe_read_kernel},
     macros::lsm,
     maps::lpm_trie::Key,
     programs::LsmContext,
 };
 use tessera_common::{
-    EVENT_PATH_LEN, Event, Hook, PATH_CAP_KEY_LEN, Verdict, decide, path_key_prefix_bits,
-    rights_for_open, settings,
+    EVENT_PATH_LEN, Hook, PATH_CAP_KEY_LEN, Verdict, decide, path_key_prefix_bits, rights_for_open,
 };
 
 use crate::{
-    BLANK_SCRATCH, EVENTS, FILE_F_FLAGS_OFFSET, FILE_F_PATH_OFFSET, MANAGED, MOUNT_MNT_NS_OFFSET,
-    MOUNT_MNT_OFFSET, PATH_BUF_LEN, PATH_CAPS, PATH_MNT_OFFSET, SCRATCH, SETTINGS, Scratch,
+    BLANK_SCRATCH, EVENTS, FILE_F_FLAGS_OFFSET, FILE_F_PATH_OFFSET, MOUNT_MNT_NS_OFFSET,
+    MOUNT_MNT_OFFSET, PATH_BUF_LEN, PATH_CAPS, PATH_MNT_OFFSET, SCRATCH, Scratch,
+    shared::{ALLOW, Report, Subject, return_value},
 };
-
-/// Return value that lets the operation proceed.
-const ALLOW: i32 = 0;
-
-/// Return value that makes the operation fail with "operation not permitted" (`-EPERM`).
-const DENY: i32 = -1;
 
 /// Reported when working memory that should exist cannot be found (`-ENOMEM`).
 const NO_MEMORY: i32 = -12;
@@ -41,36 +32,15 @@ const NO_MEMORY: i32 = -12;
 /// Largest errno the kernel encodes in a pointer (`MAX_ERRNO`).
 const MAX_ERRNO: usize = 4095;
 
-/// What one invocation knows about the operation it is judging.
-struct Access {
-    cgroup_id: u64,
-    /// Process id in the upper half, thread id in the lower.
-    pid_tgid: u64,
-    /// The rights the operation needs.
-    needed: u8,
-    /// The `SETTINGS` bits in force.
-    settings: u32,
-}
-
 #[lsm(hook = "file_open")]
 pub fn file_open(ctx: LsmContext) -> i32 {
-    match try_file_open(&ctx) {
-        Ok(verdict) | Err(verdict) => verdict,
-    }
-}
-
-fn try_file_open(ctx: &LsmContext) -> Result<i32, i32> {
-    // Rule 1: a process outside every managed cgroup is none of our business. Nothing above this
-    // line may fail, and nothing above it may deny.
-    // SAFETY: the helper takes no arguments and only reads the current task.
-    let cgroup_id = unsafe { bpf_get_current_cgroup_id() };
-    if MANAGED.get_ptr(&cgroup_id).is_none() {
-        return Ok(ALLOW);
-    }
+    let Some(subject) = Subject::current() else {
+        return ALLOW;
+    };
 
     let file: *const u8 = ctx.arg(0);
     if on_internal_mount(file) {
-        return Ok(ALLOW);
+        return ALLOW;
     }
 
     // SAFETY: `file` is the hook's `struct file *`, which the kernel guarantees is valid for the
@@ -81,40 +51,37 @@ fn try_file_open(ctx: &LsmContext) -> Result<i32, i32> {
             .cast::<u32>()
             .read()
     };
-    let access = Access {
-        cgroup_id,
-        pid_tgid: bpf_get_current_pid_tgid(),
-        needed: rights_for_open(f_flags),
-        // The single entry always exists. If the lookup failed anyway, enforcing is the safe
-        // reading.
-        settings: SETTINGS.get(0).copied().unwrap_or(settings::ENFORCE),
-    };
+    // From here on, anything that goes wrong leaves the refusal the report starts with in place:
+    // fail closed.
+    let mut report = Report::new(Hook::FileOpen, rights_for_open(f_flags), &subject);
 
-    // From here on, anything that goes wrong counts as "no capability": fail closed.
-    //
     // Working memory for this invocation alone, keyed by thread (see `SCRATCH`). The entry is
     // created as a copy of the blank one, used, and removed again.
     let Some(blank) = BLANK_SCRATCH.get_ptr(0) else {
-        return Ok(fail_closed(&access, NO_MEMORY));
+        report.error = NO_MEMORY;
+        return report.finish(&subject);
     };
     // SAFETY: `blank` points at a map value, which is valid and aligned, and nothing ever writes
     // to that map, so a shared reference is sound.
     let blank = unsafe { &*blank };
     // The only expected failure is a full map: more invocations in progress than it has room for.
-    if let Err(error) = SCRATCH.insert(&access.pid_tgid, blank, 0) {
-        return Ok(fail_closed(&access, error));
+    if let Err(error) = SCRATCH.insert(&subject.pid_tgid, blank, 0) {
+        report.error = error;
+        return report.finish(&subject);
     }
-    let verdict = match SCRATCH.get_ptr_mut(&access.pid_tgid) {
-        Some(scratch) => judge(file, &access, scratch),
-        None => fail_closed(&access, NO_MEMORY),
+    let result = match SCRATCH.get_ptr_mut(&subject.pid_tgid) {
+        Some(scratch) => judge(file, &subject, &mut report, scratch),
+        None => {
+            report.error = NO_MEMORY;
+            report.finish(&subject)
+        }
     };
-    let _ = SCRATCH.remove(&access.pid_tgid);
-
-    Ok(verdict)
+    let _ = SCRATCH.remove(&subject.pid_tgid);
+    result
 }
 
-/// Resolves the path of `file`, looks up what the cgroup holds on it, and decides.
-fn judge(file: *const u8, access: &Access, scratch: *mut Scratch) -> i32 {
+/// Resolves the path of `file`, looks up what the cgroup holds on it, decides, and reports.
+fn judge(file: *const u8, subject: &Subject, report: &mut Report, scratch: *mut Scratch) -> i32 {
     // SAFETY: `file` is the hook's `struct file *` and the offset comes from this kernel's type
     // information. The result is not dereferenced here: it is handed to `bpf_d_path`, and the
     // verifier checks that it points at a `struct path` embedded in the file.
@@ -133,34 +100,32 @@ fn judge(file: *const u8, access: &Access, scratch: *mut Scratch) -> i32 {
         )
     };
 
-    let mut held = 0;
-    let mut capability_id = 0;
-    let (path_len, error) = if resolved < 0 {
-        (0, resolved as i32)
+    let mut path_len = 0;
+    if resolved < 0 {
+        report.error = resolved as i32;
     } else {
-        let path_len = resolved as u32;
+        path_len = resolved as u32;
         // SAFETY: `scratch` is valid. `key` and the first bytes of `path` lie next to each other
         // and together have the size and layout of the trie's key (see `Scratch`), so the
         // reference covers initialised memory inside the map value.
         let key = unsafe {
             (*scratch).key.prefix_bits = path_key_prefix_bits(path_len);
-            (*scratch).key.cgroup_id = access.cgroup_id.to_ne_bytes();
+            (*scratch).key.cgroup_id = subject.cgroup_id.to_ne_bytes();
             &*addr_of!((*scratch).key).cast::<Key<[u8; PATH_CAP_KEY_LEN]>>()
         };
-        if let Some(cap) = PATH_CAPS.get(key) {
-            held = cap.rights;
-            capability_id = cap.capability_id;
+        let (held, capability_id) = PATH_CAPS
+            .get(key)
+            .map_or((0, 0), |entry| (entry.rights, entry.capability_id));
+        report.verdict = decide(held, report.rights, subject.settings);
+        if matches!(report.verdict, Verdict::Allow) {
+            report.capability_id = capability_id;
         }
-        (path_len, 0)
-    };
+    }
 
-    let verdict = decide(held, access.needed, access.settings);
-    let allowed = matches!(verdict, Verdict::Allow);
-    if !allowed || access.settings & settings::REPORT_ALLOWS != 0 {
+    if report.is_wanted(subject) {
         // SAFETY: `scratch` is valid, and it belongs to this invocation alone.
         let event = unsafe { &mut (*scratch).event };
-        fill_header(event, access, verdict, error);
-        event.capability_id = if allowed { capability_id } else { 0 };
+        report.write_to(event, subject);
         event.path_len = path_len;
         // SAFETY: both buffers are inside `scratch`, do not overlap, and are at least
         // `EVENT_PATH_LEN` bytes long.
@@ -175,52 +140,7 @@ fn judge(file: *const u8, access: &Access, scratch: *mut Scratch) -> i32 {
         let _ = EVENTS.output(event, 0);
     }
 
-    return_value(verdict)
-}
-
-/// Decides an operation that could not be examined, and reports it with the reason.
-///
-/// With nothing known about the resource, no capability can cover it. The event is built directly
-/// in ring-buffer memory, because working memory is exactly what is unavailable here.
-fn fail_closed(access: &Access, error: i32) -> i32 {
-    let verdict = decide(0, access.needed, access.settings);
-    if let Some(mut entry) = EVENTS.reserve::<Event>(0) {
-        let event = entry.as_mut_ptr();
-        // SAFETY: `event` points at reserved ring-buffer memory of the size of an `Event`. The
-        // header fields are written through the reference and the two remaining fields right
-        // after; `path` stays as it is, and `path_len` says that none of it is valid.
-        unsafe {
-            fill_header(&mut *event, access, verdict, error);
-            (*event).capability_id = 0;
-            (*event).path_len = 0;
-        }
-        entry.submit(0);
-    }
-    return_value(verdict)
-}
-
-/// Writes every field of `event` that does not depend on the resource.
-fn fill_header(event: &mut Event, access: &Access, verdict: Verdict, error: i32) {
-    // SAFETY: the helper takes no arguments.
-    event.timestamp_ns = unsafe { bpf_ktime_get_ns() };
-    event.cgroup_id = access.cgroup_id;
-    // The upper half is the thread group id, which is what user space calls the process id.
-    event.pid = (access.pid_tgid >> 32) as u32;
-    event.error = error;
-    event.hook = Hook::FileOpen as u8;
-    event.verdict = verdict as u8;
-    event.rights = access.needed;
-    event.reserved = 0;
-    event.comm = bpf_get_current_comm().unwrap_or_default();
-}
-
-const fn return_value(verdict: Verdict) -> i32 {
-    match verdict {
-        Verdict::Deny => DENY,
-        // `Verdict` is non-exhaustive; anything that is not an explicit denial proceeds, which
-        // today means `Allow` and `WouldDeny`.
-        _ => ALLOW,
-    }
+    return_value(report.verdict)
 }
 
 /// Tells whether `file` sits on a mount that belongs to no mount namespace.
