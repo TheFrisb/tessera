@@ -104,6 +104,22 @@ impl CapabilityStore {
             .collect())
     }
 
+    /// Removes every capability `holder` has, with everything derived from them. Used when a
+    /// tool call ends. Returns what was removed, oldest first.
+    pub fn revoke_holder(&mut self, holder: Holder) -> Vec<Capability> {
+        let held: Vec<CapabilityId> = self
+            .held_by(holder)
+            .map(|capability| capability.id)
+            .collect();
+        let mut removed = Vec::new();
+        for id in held {
+            // One of the holder's capabilities may derive from another and be gone already.
+            removed.extend(self.revoke(id).unwrap_or_default());
+        }
+        removed.sort_by_key(|capability| capability.id);
+        removed
+    }
+
     /// Looks up a capability.
     pub fn get(&self, id: CapabilityId) -> Option<&Capability> {
         self.capabilities.get(&id)
@@ -302,6 +318,27 @@ mod tests {
             store.attenuate(child, CALL, exact("/work/a/b"), Rights::READ),
             Err(CapError::Unknown(_))
         ));
+    }
+
+    #[test]
+    fn revoking_a_holder_removes_all_it_has_and_leaves_its_parents() {
+        let mut store = CapabilityStore::new();
+        let session = store
+            .mint(Holder::Session, subtree("/work"), Rights::READ)
+            .unwrap();
+        let child = store
+            .attenuate(session, CALL, subtree("/work/a"), Rights::READ)
+            .unwrap();
+        let grandchild = store
+            .attenuate(child, CALL, exact("/work/a/b"), Rights::READ)
+            .unwrap();
+
+        let removed = store.revoke_holder(CALL);
+
+        let removed_ids: Vec<_> = removed.iter().map(|capability| capability.id).collect();
+        assert_eq!(removed_ids, [child, grandchild]);
+        assert!(store.get(session).is_some());
+        assert_eq!(store.revoke_holder(CALL), Vec::new());
     }
 
     #[test]

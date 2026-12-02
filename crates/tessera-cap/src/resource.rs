@@ -1,6 +1,6 @@
 //! What a capability is about, and what a process may attempt.
 
-use std::{net::Ipv4Addr, os::unix::ffi::OsStrExt as _, path::Path};
+use std::{fmt, net::Ipv4Addr, os::unix::ffi::OsStrExt as _, path::Path};
 
 use crate::{
     AbsPath, PathScope, Rights,
@@ -106,6 +106,31 @@ impl Resource {
     }
 }
 
+/// Written the way the policy file writes it: `/etc/hosts`, `/work/**`, `192.0.2.1:443`,
+/// `192.0.2.1:*`.
+impl fmt::Display for Resource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File {
+                path,
+                scope: PathScope::Exact,
+            } => write!(f, "{}", path.as_path().display()),
+            Self::File {
+                path,
+                scope: PathScope::Subtree,
+            } => {
+                let path = path.as_path().display().to_string();
+                write!(f, "{}/**", path.trim_end_matches('/'))
+            }
+            Self::Net {
+                addr,
+                port: Some(port),
+            } => write!(f, "{addr}:{port}"),
+            Self::Net { addr, port: None } => write!(f, "{addr}:*"),
+        }
+    }
+}
+
 /// One thing a process attempts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -177,6 +202,26 @@ mod tests {
             addr,
             port: Some(80)
         }));
+    }
+
+    #[test]
+    fn resources_print_the_way_the_policy_file_writes_them() {
+        assert_eq!(Resource::exact(abs("/etc/hosts")).to_string(), "/etc/hosts");
+        assert_eq!(Resource::subtree(abs("/work")).to_string(), "/work/**");
+        assert_eq!(Resource::subtree(abs("/")).to_string(), "/**");
+        let addr = Ipv4Addr::new(192, 0, 2, 1);
+        assert_eq!(
+            Resource::Net {
+                addr,
+                port: Some(443)
+            }
+            .to_string(),
+            "192.0.2.1:443"
+        );
+        assert_eq!(
+            Resource::Net { addr, port: None }.to_string(),
+            "192.0.2.1:*"
+        );
     }
 
     #[test]

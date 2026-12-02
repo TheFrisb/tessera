@@ -60,6 +60,15 @@ pub enum Holder {
     Call(ToolCallId),
 }
 
+impl fmt::Display for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Session => f.write_str("session"),
+            Self::Call(call) => write!(f, "call {call}"),
+        }
+    }
+}
+
 /// The statement that `holder` has `rights` on `resource`.
 ///
 /// Only a [`CapabilityStore`](crate::CapabilityStore) makes these.

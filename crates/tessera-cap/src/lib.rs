@@ -14,6 +14,8 @@
 //! Authority only adds up. What a holder may do is the union of what its capabilities grant; there
 //! is no capability that takes something away.
 //!
+//! A [`Policy`] is the file the user writes: a list of grants to mint when a session starts.
+//!
 //! This crate is pure: it does no I/O, knows no kernel, and is not async, so every rule in it can
 //! be tested without privileges. It must stay that way. It depends on `tessera-common` only for
 //! the numeric values of the rights and the size limit of a path pattern, which the kernel side
@@ -23,6 +25,7 @@ mod capability;
 mod compile;
 mod error;
 mod path;
+mod policy;
 mod resource;
 mod rights;
 mod store;
@@ -32,6 +35,7 @@ pub use self::{
     compile::{PathEntry, net_entries, path_entries},
     error::CapError,
     path::{AbsPath, PathScope},
+    policy::{Grant, Policy},
     resource::{Access, Resource},
     rights::Rights,
     store::CapabilityStore,

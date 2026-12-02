@@ -65,6 +65,25 @@ impl BitOr for Rights {
     }
 }
 
+/// The short form used in the user interface and in logs: one letter per right, as in `rw` or
+/// `rx`. `c` stands for connect, `-` for no rights.
+impl fmt::Display for Rights {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("-");
+        }
+        for (right, letter) in [(Self::READ, "r"), (Self::WRITE, "w"), (Self::EXEC, "x")] {
+            if self.contains(right) {
+                f.write_str(letter)?;
+            }
+        }
+        if self.contains(Self::CONNECT) {
+            f.write_str("c")?;
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Debug for Rights {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_empty() {
@@ -101,6 +120,14 @@ mod tests {
     fn bits_that_are_no_right_are_rejected() {
         assert_eq!(Rights::from_bits(0b0101), Some(Rights::READ | Rights::EXEC));
         assert_eq!(Rights::from_bits(0b1_0000), None);
+    }
+
+    #[test]
+    fn the_short_form_has_one_letter_per_right() {
+        assert_eq!((Rights::READ | Rights::EXEC).to_string(), "rx");
+        assert_eq!(Rights::FILE.to_string(), "rwx");
+        assert_eq!(Rights::CONNECT.to_string(), "c");
+        assert_eq!(Rights::NONE.to_string(), "-");
     }
 
     #[test]

@@ -45,6 +45,19 @@ pub enum CapError {
     #[error("a capability cannot name port 0")]
     PortZero,
 
+    /// The policy file is not valid TOML or has a key this version does not know.
+    #[error("the policy file could not be parsed")]
+    PolicySyntax(#[from] toml::de::Error),
+
+    /// One grant in the policy file makes no sense.
+    #[error("grant {number} in the policy file: {reason}")]
+    PolicyGrant {
+        /// Position of the grant in the file, counting from one.
+        number: usize,
+        /// What is wrong with it.
+        reason: String,
+    },
+
     /// No capability with this id exists. It may have been revoked.
     #[error("capability {0} does not exist")]
     Unknown(CapabilityId),
