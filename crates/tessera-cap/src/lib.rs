@@ -35,7 +35,7 @@ pub use self::{
     compile::{PathEntry, net_entries, path_entries},
     error::CapError,
     path::{AbsPath, PathScope},
-    policy::{Grant, Policy},
+    policy::{Grant, Policy, parse_host},
     resource::{Access, Resource},
     rights::Rights,
     store::CapabilityStore,

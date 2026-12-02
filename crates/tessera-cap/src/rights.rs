@@ -1,6 +1,6 @@
 //! The set of rights a capability grants.
 
-use std::{fmt, ops::BitOr};
+use std::{fmt, ops::BitOr, str::FromStr};
 
 use tessera_common::rights;
 
@@ -84,6 +84,34 @@ impl fmt::Display for Rights {
     }
 }
 
+/// Reads the short form back: `rw`, `rx`, `c`. This is what the user types after `/grant`.
+impl FromStr for Rights {
+    type Err = String;
+
+    fn from_str(letters: &str) -> Result<Self, String> {
+        let mut rights = Self::NONE;
+        for letter in letters.chars() {
+            rights = rights
+                | match letter {
+                    'r' => Self::READ,
+                    'w' => Self::WRITE,
+                    'x' => Self::EXEC,
+                    'c' => Self::CONNECT,
+                    other => {
+                        return Err(format!(
+                            "`{other}` is no right: use r (read), w (write), x (execute), c (connect)"
+                        ));
+                    }
+                };
+        }
+        if rights.is_empty() {
+            Err("no rights given".to_owned())
+        } else {
+            Ok(rights)
+        }
+    }
+}
+
 impl fmt::Debug for Rights {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_empty() {
@@ -128,6 +156,23 @@ mod tests {
         assert_eq!(Rights::FILE.to_string(), "rwx");
         assert_eq!(Rights::CONNECT.to_string(), "c");
         assert_eq!(Rights::NONE.to_string(), "-");
+    }
+
+    #[test]
+    fn the_short_form_reads_back() {
+        for rights in [
+            Rights::READ,
+            Rights::READ | Rights::WRITE,
+            Rights::READ | Rights::EXEC,
+            Rights::FILE,
+            Rights::CONNECT,
+        ] {
+            assert_eq!(rights.to_string().parse(), Ok(rights));
+        }
+        assert_eq!("wr".parse(), Ok(Rights::READ | Rights::WRITE));
+        assert!("rz".parse::<Rights>().unwrap_err().contains("`z`"));
+        assert!("".parse::<Rights>().is_err());
+        assert!("-".parse::<Rights>().is_err());
     }
 
     #[test]

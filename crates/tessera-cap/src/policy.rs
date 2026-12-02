@@ -172,7 +172,15 @@ fn parse_path(spec: &str, workspace: &AbsPath) -> Result<Resource, String> {
     })
 }
 
-fn parse_host(
+/// Turns `name-or-address[:port|:*]` into network resources, one per IPv4 address of the name.
+/// Without a port, or with `*`, every port is meant.
+///
+/// `resolve` looks a host name up; an address written as numbers never reaches it.
+///
+/// # Errors
+///
+/// Fails, with a message for the user, if the port is not usable or the name has no address.
+pub fn parse_host(
     spec: &str,
     resolve: &mut dyn FnMut(&str) -> Vec<Ipv4Addr>,
 ) -> Result<Vec<Resource>, String> {
