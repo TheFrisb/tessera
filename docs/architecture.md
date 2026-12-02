@@ -158,9 +158,9 @@ No policy language. A list of grants is the whole format.
 
 | Map | Type | Key | Value |
 |---|---|---|---|
-| `MANAGED` | Hash | cgroup id (`u64`) | session and call numbers, flags (audit-only, allow Unix sockets) |
+| `MANAGED` | Hash | cgroup id (`u64`) | flags; one so far: allow Unix sockets. Which call a cgroup belongs to is known to the harness, not the kernel |
 | `PATH_CAPS` | LPM trie | cgroup id (8 bytes) followed by path bytes (up to 248) | rights, capability id |
-| `NET_CAPS` | Hash | cgroup id, IPv4 address, port | rights, capability id |
+| `NET_CAPS` | Hash | cgroup id, IPv4 address, port (zero stands for any port) | rights, capability id |
 | `SETTINGS` | Array, 1 entry | | global mode: audit or enforce; whether to report allows |
 | `SCRATCH` | Hash, 256 entries | thread id | Working memory for one hook invocation: the lookup key with a 4 KiB path buffer, and an event being built. An entry exists only while its invocation runs |
 | `BLANK_SCRATCH` | Array, 1 entry | | Zeroes, never written. A new `SCRATCH` entry is a copy of it |
@@ -235,6 +235,19 @@ Details for whoever writes these programs:
   showed happening to ordinary reads within seconds. So each invocation gets an entry of its own
   in a hash map keyed by thread id, created on entry and removed on exit. A thread is inside a
   hook at most once at a time, so the memory is never shared. Found on day 2.
+- **`socket_connect` reads the address with `bpf_probe_read_kernel`**, not through the typed
+  argument, so it does not depend on how a kernel version declares the address parameter. It
+  needs eight bytes: family, port, IPv4 address. The kernel has copied the address into a buffer
+  large enough for any family before the hook runs, so the bytes are readable whatever length
+  the process passed; the hook refuses an IPv4 address shorter than `sockaddr_in`. `AF_UNSPEC`
+  is allowed: connecting to it dissolves a connection and has no destination.
+- **Port zero means "any port" in `NET_CAPS`.** No connection goes to port zero, and a
+  capability may not name it (`CapError::PortZero`), or it would be stored as one for every
+  port.
+- **`bpf` and `userns_create` deny without looking at anything.** They read no kernel structure
+  and no map except `MANAGED`. The shared code for all hooks is `shared.rs`: `Subject::current`
+  is the managed-cgroup check, `Report` is a decision on its way to the event buffer, and it starts out
+  as a refusal so that a hook which fails to decide does not allow.
 - **`file_open` sees opens and nothing else.** Changing a file's timestamps, mode or owner,
   deleting or renaming it are not opens. `touch` on a file that may only be read succeeds: its
   open is refused, and it then sets the timestamps by path. This is what the `path_*` hooks of
@@ -275,9 +288,10 @@ The lookup has to search anonymous unions: on current kernels `f_path` sits insi
 
 ### Event record
 
-Fixed size, about 320 bytes: timestamp, cgroup id, pid, hook, verdict (allow, deny, would-deny in
-audit mode), rights needed, id of the capability that allowed it or zero, error code, process
-name, and either a path or an address and port.
+Fixed size, 320 bytes: timestamp, cgroup id, id of the capability that allowed the operation or
+zero, pid, path length, error code, IPv4 address, address family, port, hook, verdict (allow,
+deny, would-deny in audit mode), rights needed, process name, path. `file_open` fills the path,
+`socket_connect` the address fields, `bpf` and `userns_create` neither.
 
 `file_open` fires constantly. Denials are always reported; allows only when asked for, otherwise
 the buffer floods.
@@ -286,19 +300,33 @@ the buffer floods.
 
 ```rust
 pub trait Enforcer: Send + Sync {
-    fn begin_call(&self, call: ToolCallId, caps: &[Capability]) -> Result<Sandbox, EnforcerError>;
-    fn grant(&self, call: ToolCallId, cap: &Capability) -> Result<(), EnforcerError>;
-    fn revoke(&self, call: ToolCallId, cap: CapabilityId) -> Result<(), EnforcerError>;
+    fn begin_call(&self, call: ToolCallId, capabilities: &[Capability]) -> Result<Sandbox, EnforcerError>;
+    fn update_call(&self, call: ToolCallId, capabilities: &[Capability]) -> Result<(), EnforcerError>;
     fn end_call(&self, sandbox: Sandbox) -> Result<(), EnforcerError>;
-    fn events(&self) -> EventStream;
+    fn take_events(&self) -> Result<Vec<CallEvent>, EnforcerError>;
 }
 ```
+
+Every method takes the complete set of capabilities of a call, never a single change. The
+enforcer compiles the set (`tessera_cap::path_entries`, `net_entries`), compares the result with
+what it wrote last time, and writes only the difference: new and changed entries first, stale
+ones after. There is no separate `grant` and `revoke`, for two reasons. One capability does not
+map to one kernel entry, because an entry carries the union of every capability that covers it
+(section 5), so adding or removing one capability can change several entries. And with the whole
+set passed in, the capability store stays the one source of truth: the kernel cannot hold
+something the store does not.
+
+`begin_call` returns a `Sandbox`. `Sandbox::command(program)` gives a `std::process::Command`
+that is already set up to confine itself (below); the caller adds arguments, working directory
+and streams. `take_events` returns the kernel's decisions with the tool call each belongs to,
+worked out from the cgroup id in the event. The methods block; `end_call` waits for the killed
+processes to be gone.
 
 | Implementation | Behaviour | Tier |
 |---|---|---|
 | `EbpfEnforcer` | Everything in section 5 | Must |
-| `NoEnforcer` | Plain child process, no confinement | Must |
-| `LandlockEnforcer`, `BwrapEnforcer` | Confinement fixed at process start. `grant` and `revoke` return `Unsupported`, which is the limitation the thesis discusses, visible in code | Stretch |
+| `NoEnforcer` | Plain child process, no confinement. Still drops to the invoking user, so that the comparison differs in the confinement only | Must |
+| `LandlockEnforcer`, `BwrapEnforcer` | Confinement fixed at process start. `update_call` returns `Unsupported`, which is the limitation the thesis discusses, visible in code | Stretch |
 
 A second, independent seam is the `Guard` trait in `tessera-agent`: a check on the tool call
 before anything is started (path canonicalisation, command allow-list, host allow-list). With two
@@ -311,25 +339,38 @@ implementations each, the four evaluation configurations are a matter of wiring:
 
 ### Lifecycle of `EbpfEnforcer`
 
-Startup: check prerequisites (`bpf` in `/sys/kernel/security/lsm`, BTF present, cgroup v2, root),
-resolve the structure offsets, load and attach the programs, create
-`/sys/fs/cgroup/tessera/<run-id>/`, start the event reader.
+Startup: check that `bpf` is in `/sys/kernel/security/lsm`, resolve the structure offsets, load
+and attach the programs, set the mode, create `/sys/fs/cgroup/tessera/<run-id>/`. The first check
+is not a formality: without the BPF security module the programs load and attach without any
+error and are then never called. The other prerequisites (BTF, cgroup v2, root) show up as errors
+from the steps that need them; `tessera doctor` will check them ahead of time.
 
-Per call: create `call-<n>/`, read its id, write `MANAGED` and the capability entries, hand back a
-`Sandbox`. Afterwards: write `1` to `cgroup.kill`, delete the entries, remove the directory.
+Per call: create `call-<n>/`, read its id, write the capability entries, then mark the cgroup
+managed, and hand back a `Sandbox`. In that order, so that by the time a process can be judged,
+everything it may do is in place. Afterwards: write `1` to `cgroup.kill`, wait until the cgroup
+is empty, read the remaining events while the call is still known, delete the entries, remove the
+directory.
 
-Shutdown, including panic and Ctrl-C: kill every call cgroup, remove the directories. Programs
-and maps are not pinned, so they disappear with the process.
+Shutdown, including panic: `Drop` kills every call cgroup and removes the directories. Programs
+and maps are not pinned, so they disappear with the process. Ctrl-C has to reach `Drop`, which is
+the binary's job (day 4).
 
 ### Starting a tool process
 
-In the child, between fork and exec, in this order:
+In the child, between fork and exec, in this order (`sys.rs`, the one module with `unsafe`):
 
-1. Join the call's cgroup (write to its `cgroup.procs`).
+1. Join the call's cgroup: write `0` to its `cgroup.procs`, through a descriptor the harness
+   opened beforehand. This has to happen as root. From here on the kernel side judges the
+   process, so the exec in step 5 already needs the execute right on the program.
 2. Drop to the invoking user: `setgroups`, `setgid`, `setuid` (from `SUDO_UID` and `SUDO_GID`).
+   Only the primary group is kept: memberships such as `docker` or `wheel` are privileges a tool
+   should not inherit.
 3. `PR_SET_NO_NEW_PRIVS`, so setuid programs such as `sudo` cannot regain privilege.
-4. `PR_SET_PDEATHSIG(SIGKILL)`, so the tool dies if the harness dies.
-5. Change to the workspace directory, then exec.
+4. `PR_SET_PDEATHSIG(SIGKILL)`, so the tool dies if the harness dies. After step 2, because a
+   change of user clears the setting. Then check that the parent is still the harness: if it
+   died before this step, the signal never comes. The kernel ties this signal to the thread that
+   started the process, so the harness starts tools from a thread that outlives the call.
+5. Exec. The working directory is set by the caller on the `Command`.
 
 Tools run as the invoking user on purpose. That gives them the user's ordinary file permissions,
 which is the situation real agents are in, and leaves confinement to the capabilities.
@@ -505,7 +546,7 @@ inside the test VM. Nothing has been loaded on the host itself yet.
 | S2 | The verifier accepts `file + offset` as the argument to `bpf_d_path` when the offset is a read-only global | Confirmed, day 1 | Generate the offsets at build time from the build machine's BTF. Last resort: a small C shim compiled with clang, as the Bombini project does |
 | S3 | Opens made by the kernel for `execve` carry `__FMODE_EXEC` in `f_flags` | Confirmed, day 1: the program and its ELF interpreter are both reported with the execute right only | Use `bprm_check_security` for execution |
 | S4 | An LPM trie with a 256-byte key works through Aya on both sides | Confirmed, day 2. The key is built in place: the key's head and the path buffer are adjacent in the working memory, so the resolved path is never copied | Shorten the path part of the key |
-| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Open, day 3. A cgroup directly under the root works in the VM, which runs no systemd | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
+| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Still open. `tessera/<run>/call-<n>` works in the VM, which runs no systemd; the first run on the host will tell | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
 | S6 | `bpf_d_path` is accepted in the `path_*` hooks used | Open, Should tier | Drop the hooks where it is not; note the gap |
 | S7 | An invocation that is interrupted half way is never judged by another invocation's path, and is not denied for being interrupted | The planned busy flag was refuted on day 2: under 16 processes on one CPU it denied ordinary reads in every run. Replaced by working memory per thread, which passes the same test | Resolve the path into ring-buffer memory reserved per event |
 
