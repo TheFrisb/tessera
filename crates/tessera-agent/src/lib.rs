@@ -30,7 +30,7 @@ mod shell;
 mod tool;
 
 pub use self::{
-    agent::{Agent, Outcome, Settings},
+    agent::{Agent, Command, Outcome, Settings},
     error::AgentError,
     event::{
         CapabilityRecord, Event, EventSink, Fanout, KernelRecord, MemorySink, RefusedBy, Stop,

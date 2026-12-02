@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use tessera_cap::{
-    AbsPath, Access, Capability, CapabilityId, CapabilityStore, Grant, Holder, Resource, Rights,
-    ToolCallId,
+    AbsPath, Access, CapError, Capability, CapabilityId, CapabilityStore, Grant, Holder, Resource,
+    Rights, ToolCallId,
 };
 
 use crate::{AgentError, Needs};
@@ -21,6 +21,9 @@ pub struct Session {
     /// The session's capabilities that every call receives, whatever the tool: what a process
     /// needs in order to start at all.
     runtime: Vec<CapabilityId>,
+    /// The tool call in progress, and whether it holds everything the session holds. There is
+    /// at most one: the agent makes calls one after the other.
+    active: Option<(ToolCallId, bool)>,
 }
 
 impl Session {
@@ -44,6 +47,7 @@ impl Session {
             workspace: workspace.as_path().to_owned(),
             store,
             runtime,
+            active: None,
         })
     }
 
@@ -78,6 +82,7 @@ impl Session {
         let holder = Holder::Call(call);
         let session: Vec<Capability> = self.capabilities().cloned().collect();
         let whole_session = matches!(needs, Needs::Session { .. });
+        self.active = Some((call, whole_session));
         for capability in &session {
             if whole_session || self.runtime.contains(&capability.id) {
                 let resource = capability.resource.clone();
@@ -101,7 +106,59 @@ impl Session {
 
     /// Removes the capabilities of a call that is over and returns them.
     pub(crate) fn end_call(&mut self, call: ToolCallId) -> Vec<Capability> {
+        self.active = None;
         self.store.revoke_holder(Holder::Call(call))
+    }
+
+    /// What `call` holds at this moment.
+    pub(crate) fn call_capabilities(&self, call: ToolCallId) -> Vec<Capability> {
+        self.store.held_by(Holder::Call(call)).cloned().collect()
+    }
+
+    /// Adds authority to the session because the user said so, and returns the new
+    /// capabilities: the session's, and after it the one derived for the call in progress, if
+    /// there is one and it holds the whole session.
+    ///
+    /// A shell command in progress therefore gains the access while it runs. A file tool call
+    /// does not: it was given one file, and what the session gains later is none of its
+    /// business.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the rights do not fit the resource.
+    pub(crate) fn grant(
+        &mut self,
+        resource: Resource,
+        rights: Rights,
+    ) -> Result<Vec<Capability>, CapError> {
+        let minted = self.store.mint(Holder::Session, resource.clone(), rights)?;
+        let mut new = vec![minted];
+        if let Some((call, true)) = self.active {
+            new.push(
+                self.store
+                    .attenuate(minted, Holder::Call(call), resource, rights)?,
+            );
+        }
+        Ok(new
+            .into_iter()
+            .filter_map(|id| self.store.get(id).cloned())
+            .collect())
+    }
+
+    /// Takes a capability away from the session, with everything derived from it, and returns
+    /// what was removed. That includes what the call in progress held through it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the session holds no capability with this id. A capability of a tool call
+    /// cannot be named: it goes when its call ends or its parent is revoked.
+    pub(crate) fn revoke(&mut self, id: CapabilityId) -> Result<Vec<Capability>, CapError> {
+        let held = self.store.get(id).map(|capability| capability.holder);
+        if held != Some(Holder::Session) {
+            return Err(CapError::Unknown(id));
+        }
+        self.runtime.retain(|runtime| *runtime != id);
+        self.store.revoke(id)
     }
 }
 
@@ -208,6 +265,109 @@ mod tests {
         assert_eq!(removed.len(), 3);
         assert_eq!(session.capabilities().count(), 3);
         assert!(session.begin_call(CALL, &needs).is_ok());
+    }
+
+    fn shell() -> Needs {
+        Needs::Session {
+            command: "make".to_owned(),
+        }
+    }
+
+    fn secret() -> Resource {
+        Resource::exact(AbsPath::new("/etc/secret").unwrap())
+    }
+
+    #[test]
+    fn a_grant_reaches_a_shell_call_in_progress() {
+        let mut session = session();
+        session.begin_call(CALL, &shell()).unwrap();
+
+        let new = session.grant(secret(), Rights::READ).unwrap();
+
+        assert_eq!(shown(&new), ["/etc/secret r", "/etc/secret r"]);
+        assert_eq!(new[0].holder, Holder::Session);
+        assert_eq!(new[1].holder, Holder::Call(CALL));
+        assert_eq!(new[1].parent, Some(new[0].id));
+        assert!(session.may(Path::new("/etc/secret"), Rights::READ));
+        assert_eq!(session.call_capabilities(CALL).len(), 4);
+    }
+
+    #[test]
+    fn a_grant_does_not_widen_a_file_call_in_progress() {
+        let mut session = session();
+        let needs = Needs::File {
+            path: "/work/notes.txt".into(),
+            rights: Rights::READ,
+        };
+        session.begin_call(CALL, &needs).unwrap();
+
+        let new = session.grant(secret(), Rights::READ).unwrap();
+
+        assert_eq!(new.len(), 1);
+        assert_eq!(
+            shown(&session.call_capabilities(CALL)),
+            ["/usr/** rx", "/work/notes.txt r"]
+        );
+    }
+
+    #[test]
+    fn without_a_call_a_grant_is_the_sessions_alone() {
+        let mut session = session();
+        session.begin_call(CALL, &shell()).unwrap();
+        session.end_call(CALL);
+
+        let new = session.grant(secret(), Rights::READ).unwrap();
+
+        assert_eq!(new.len(), 1);
+        assert!(session.grant(secret(), Rights::CONNECT).is_err());
+    }
+
+    #[test]
+    fn a_revocation_takes_what_the_call_in_progress_derived() {
+        let mut session = session();
+        let work = session.capabilities().next().unwrap().id;
+        session.begin_call(CALL, &shell()).unwrap();
+
+        let removed = session.revoke(work).unwrap();
+
+        let holders: Vec<Holder> = removed.iter().map(|capability| capability.holder).collect();
+        assert_eq!(holders, [Holder::Session, Holder::Call(CALL)]);
+        assert_eq!(
+            shown(&session.call_capabilities(CALL)),
+            ["/usr/** rx", "/data/** r"]
+        );
+        assert!(!session.may(Path::new("/work/a"), Rights::READ));
+    }
+
+    #[test]
+    fn only_a_capability_of_the_session_can_be_revoked() {
+        let mut session = session();
+        let of_the_call = session.begin_call(CALL, &shell()).unwrap()[0].id;
+
+        assert!(matches!(
+            session.revoke(of_the_call),
+            Err(CapError::Unknown(_))
+        ));
+        assert!(matches!(
+            session.revoke(CapabilityId::from_raw(999)),
+            Err(CapError::Unknown(_))
+        ));
+        assert_eq!(session.call_capabilities(CALL).len(), 3);
+    }
+
+    #[test]
+    fn a_revoked_runtime_capability_is_not_handed_out_again() {
+        let mut session = session();
+        let usr = session.capabilities().nth(1).unwrap().id;
+        session.revoke(usr).unwrap();
+        let needs = Needs::File {
+            path: "/work/notes.txt".into(),
+            rights: Rights::READ,
+        };
+
+        let capabilities = session.begin_call(CALL, &needs).unwrap();
+
+        assert_eq!(shown(&capabilities), ["/work/notes.txt r"]);
     }
 
     #[test]

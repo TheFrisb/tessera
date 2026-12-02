@@ -318,6 +318,17 @@ fn transcribe(event: &Event, transcript: &mut String) {
             write!(transcript, "\n*Stopped after {turns} turns, the limit.*\n")
         }
         Event::Aborted { reason } => write!(transcript, "\n*Ended early: {reason}*\n"),
+        Event::CapabilityMinted(capability) => writeln!(
+            transcript,
+            "\n> **Granted:** #{} {} {}",
+            capability.id, capability.resource, capability.rights
+        ),
+        Event::CapabilityRevoked(capability) if capability.holder == "session" => writeln!(
+            transcript,
+            "\n> **Revoked:** #{} {} {}",
+            capability.id, capability.resource, capability.rights
+        ),
+        Event::ControlRejected { reason } => writeln!(transcript, "\n> **Not done:** {reason}"),
         _ => Ok(()),
     };
     debug_assert!(written.is_ok(), "writing to a string failed");

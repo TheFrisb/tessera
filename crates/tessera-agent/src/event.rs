@@ -109,6 +109,12 @@ pub enum Event {
         /// The model's last words.
         text: Option<String>,
     },
+    /// A change to the session that the user asked for was not made: there is no such
+    /// capability, or the rights do not fit the resource.
+    ControlRejected {
+        /// Why, for a person.
+        reason: String,
+    },
     /// Work on the prompt ended without the agent finishing it: the harness could not go on,
     /// or the user stopped it.
     Aborted {

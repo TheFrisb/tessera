@@ -42,6 +42,7 @@ spell:
 # Tests that load eBPF programs, run as root inside a throwaway VM
 test-kernel:
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-enforcer --test kernel --test kernel_enforcer -- --ignored --test-threads=1
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-agent --test kernel_agent -- --ignored --test-threads=1
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera --test kernel_exec -- --ignored --test-threads=1
 
 # The scripted demo on this machine. Loads the eBPF programs here, with sudo

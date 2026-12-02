@@ -1,15 +1,19 @@
 //! The agent loop: ask the model, run the tools it asks for, tell it what happened, repeat.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     fmt::Write as _,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use tessera_cap::ToolCallId;
+use tessera_cap::{CapabilityId, Holder, Resource, Rights, ToolCallId};
 use tessera_enforcer::Enforcer;
-use tokio::task::spawn_blocking;
+use tokio::{
+    sync::mpsc,
+    task::spawn_blocking,
+    time::{MissedTickBehavior, interval_at},
+};
 
 use crate::{
     AgentError, ChatRequest, ChatResponse, Event, EventSink, Guard, KernelRecord, Message,
@@ -50,8 +54,30 @@ pub struct Outcome {
     pub text: Option<String>,
 }
 
+/// What a user interface asks of an agent that is [serving](Agent::serve) it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// A task to work on.
+    Prompt(String),
+    /// Add a capability to the session. This is the user granting authority, so it is minted,
+    /// not derived. A shell command that is running gains the access at once.
+    Grant {
+        /// What is granted.
+        resource: Resource,
+        /// The rights on it.
+        rights: Rights,
+    },
+    /// Take a capability of the session away, with everything derived from it. A tool that is
+    /// running loses the access at its next operation.
+    Revoke(CapabilityId),
+}
+
 /// How many refusals by the kernel are spelt out to the model for one tool call.
 const DENIALS_SHOWN: usize = 10;
+
+/// How often the kernel side is asked for its reports while a tool runs. A tool that finishes
+/// sooner is never asked in between: its reports are collected when it ends.
+const KERNEL_POLL: Duration = Duration::from_millis(200);
 
 /// An agent: a model, the tools it may ask for, and the session whose authority they run under.
 pub struct Agent {
@@ -65,6 +91,10 @@ pub struct Agent {
     conversation: Vec<Message>,
     /// How many tool calls have been numbered so far.
     calls: u64,
+    /// Prompts that arrived while another was being worked on.
+    queued: VecDeque<String>,
+    /// What the user granted or revoked since the model was last given a prompt.
+    news: Vec<String>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -105,6 +135,8 @@ impl Agent {
             settings,
             conversation: Vec::new(),
             calls: 0,
+            queued: VecDeque::new(),
+            news: Vec::new(),
         };
         for capability in agent.session.capabilities() {
             agent.emit(&Event::CapabilityMinted(capability.into()))?;
@@ -128,7 +160,52 @@ impl Agent {
     /// Fails if the harness itself cannot go on: the model provider gives no answer, the
     /// enforcer fails, or an event cannot be recorded.
     pub async fn run(&mut self, prompt: &str) -> Result<Outcome, AgentError> {
-        let outcome = self.work(prompt).await;
+        // Nobody sends on this channel: there is no user interface to change anything.
+        let (_open, mut commands) = mpsc::channel(1);
+        self.attempt(prompt, &mut commands).await
+    }
+
+    /// Does what a user interface asks, command by command, until the interface closes the
+    /// channel.
+    ///
+    /// A [`Command::Grant`] or [`Command::Revoke`] is carried out the moment it arrives, also
+    /// while the model is thinking or a tool is running: the session changes, and so does what
+    /// the running tool call may do. A prompt that arrives during work on another waits its
+    /// turn.
+    ///
+    /// A model that gives no answer ends the work on that prompt, not the session: the log
+    /// says why, and the next command is served.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the harness itself cannot go on: the enforcer fails, or an event cannot be
+    /// recorded.
+    pub async fn serve(&mut self, mut commands: mpsc::Receiver<Command>) -> Result<(), AgentError> {
+        loop {
+            let command = match self.queued.pop_front() {
+                Some(prompt) => Command::Prompt(prompt),
+                None => match commands.recv().await {
+                    Some(command) => command,
+                    None => return Ok(()),
+                },
+            };
+            match command {
+                Command::Prompt(prompt) => match self.attempt(&prompt, &mut commands).await {
+                    Ok(_) | Err(AgentError::Model(_) | AgentError::ReplayExhausted { .. }) => {}
+                    Err(error) => return Err(error),
+                },
+                change => self.change(change, None).await?,
+            }
+        }
+    }
+
+    /// Works on a prompt and, if that fails, says so in the log.
+    async fn attempt(
+        &mut self,
+        prompt: &str,
+        commands: &mut mpsc::Receiver<Command>,
+    ) -> Result<Outcome, AgentError> {
+        let outcome = self.work(prompt, commands).await;
         if let Err(error) = &outcome {
             // So that the log says why it ends here. If the log itself is what failed, this
             // fails too, and the error that is returned says so.
@@ -138,16 +215,30 @@ impl Agent {
         outcome
     }
 
-    async fn work(&mut self, prompt: &str) -> Result<Outcome, AgentError> {
+    async fn work(
+        &mut self,
+        prompt: &str,
+        commands: &mut mpsc::Receiver<Command>,
+    ) -> Result<Outcome, AgentError> {
         self.emit(&Event::Prompt {
             text: prompt.to_owned(),
         })?;
-        self.conversation.push(Message::User {
-            text: prompt.to_owned(),
-        });
+        // The model is told what the user changed. Without this it holds on to a refusal from
+        // before a grant, as the system prompt asks it to, and never tries again.
+        let said = if self.news.is_empty() {
+            prompt.to_owned()
+        } else {
+            let news = std::mem::take(&mut self.news).join("; ");
+            format!(
+                "[Since your last answer the user changed what your tools may do: {news}. An \
+                 earlier refusal may no longer hold, and what worked before may now be \
+                 refused.]\n\n{prompt}"
+            )
+        };
+        self.conversation.push(Message::User { text: said });
         let mut text = None;
         for turn in 1..=self.settings.max_turns {
-            let response = self.ask(turn).await?;
+            let response = self.ask(turn, commands).await?;
             text.clone_from(&response.text);
             if response.tool_calls.is_empty() {
                 return self.finish(Stop::Completed, turn, text);
@@ -155,7 +246,7 @@ impl Agent {
             for request in &response.tool_calls {
                 // Boxed because the future is large: it holds the buffers the tool's output is read
                 // through.
-                let content = Box::pin(self.call_tool(request)).await?;
+                let content = Box::pin(self.call_tool(request, commands)).await?;
                 self.conversation.push(Message::Tool {
                     id: request.id.clone(),
                     content,
@@ -175,7 +266,11 @@ impl Agent {
     }
 
     /// Sends the conversation to the model and adds its answer to it.
-    async fn ask(&mut self, turn: u32) -> Result<ChatResponse, AgentError> {
+    async fn ask(
+        &mut self,
+        turn: u32,
+        commands: &mut mpsc::Receiver<Command>,
+    ) -> Result<ChatResponse, AgentError> {
         let request = ChatRequest {
             system: system_prompt(&self.session),
             messages: self.conversation.clone(),
@@ -194,7 +289,16 @@ impl Agent {
             messages: request.messages.len(),
         })?;
         let started = Instant::now();
-        let mut response = self.provider.complete(&request).await?;
+        let provider = Arc::clone(&self.provider);
+        let mut answer = provider.complete(&request);
+        let mut response = loop {
+            tokio::select! {
+                response = &mut answer => break response?,
+                // No tool is running, so only the session changes.
+                Some(command) = commands.recv() => self.change(command, None).await?,
+            }
+        };
+        drop(answer);
         // A request without an id, as in a recording written by hand, gets the call's number.
         let mut number = self.calls;
         for request in &mut response.tool_calls {
@@ -214,7 +318,11 @@ impl Agent {
     }
 
     /// Carries out one tool call and returns what the model is told about it.
-    async fn call_tool(&mut self, request: &ToolRequest) -> Result<String, AgentError> {
+    async fn call_tool(
+        &mut self,
+        request: &ToolRequest,
+        commands: &mut mpsc::Receiver<Command>,
+    ) -> Result<String, AgentError> {
         self.calls += 1;
         let call = ToolCallId::new(self.calls);
         let plan = match self.plan(request) {
@@ -247,14 +355,31 @@ impl Agent {
         // The enforcer's methods block, so they run on a thread that may.
         let enforcer = Arc::clone(&self.enforcer);
         let sandbox = spawn_blocking(move || enforcer.begin_call(call, &capabilities)).await??;
-        let output = Box::pin(run::run(
-            &sandbox,
-            &plan,
-            self.session.workspace(),
-            self.settings.tool_timeout,
-            self.settings.tool_output_limit,
-        ))
-        .await;
+        let workspace = self.session.workspace().to_owned();
+        let mut records = Vec::new();
+        let output = {
+            // Boxed because the future is large: it holds the buffers the tool's output is
+            // read through.
+            let mut running = Box::pin(run::run(
+                &sandbox,
+                &plan,
+                &workspace,
+                self.settings.tool_timeout,
+                self.settings.tool_output_limit,
+            ));
+            let mut polls = interval_at(tokio::time::Instant::now() + KERNEL_POLL, KERNEL_POLL);
+            polls.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    output = &mut running => break output,
+                    // The user changes the session while the tool runs, and the tool's
+                    // sandbox with it. This is what a sandbox fixed at start cannot do.
+                    Some(command) = commands.recv() => self.change(command, Some(call)).await?,
+                    // What the kernel refuses a long-running tool is shown while it runs.
+                    _ = polls.tick() => self.report_kernel(&mut records).await?,
+                }
+            }
+        };
         let enforcer = Arc::clone(&self.enforcer);
         let reported = spawn_blocking(move || {
             // Ending the call kills what is left of it, so after this no process holds the
@@ -267,9 +392,9 @@ impl Agent {
         for capability in self.session.end_call(call) {
             self.emit(&Event::CapabilityRevoked((&capability).into()))?;
         }
-        let records: Vec<KernelRecord> = reported.iter().map(KernelRecord::from).collect();
-        for record in &records {
+        for record in reported.iter().map(KernelRecord::from) {
             self.emit(&Event::Kernel(record.clone()))?;
+            records.push(record);
         }
         // A program that succeeds has coped with whatever it was refused: programs probe for
         // things at startup that they can do without (every `sh` tries to open the terminal).
@@ -314,6 +439,69 @@ impl Agent {
         Ok(plan)
     }
 
+    /// Carries out a change the user asked for, now. `call` is the tool call in progress, if
+    /// there is one: its sandbox is brought up to date before this returns.
+    ///
+    /// A change that cannot be made (no such capability, rights that do not fit) is the user's
+    /// mistake, not a failure of the harness: it is reported as an event and nothing changes.
+    async fn change(
+        &mut self,
+        command: Command,
+        call: Option<ToolCallId>,
+    ) -> Result<(), AgentError> {
+        let (changed, revoked) = match command {
+            Command::Prompt(prompt) => {
+                self.queued.push_back(prompt);
+                return Ok(());
+            }
+            Command::Grant { resource, rights } => (self.session.grant(resource, rights), false),
+            Command::Revoke(id) => (self.session.revoke(id), true),
+        };
+        let capabilities = match changed {
+            Ok(capabilities) => capabilities,
+            Err(error) => {
+                let reason = error.to_string();
+                return self.emit(&Event::ControlRejected { reason });
+            }
+        };
+        // The kernel first, the log second: the time between the user's word and its effect
+        // should not include writing to a file.
+        let of_a_call =
+            |capability: &&tessera_cap::Capability| capability.holder != Holder::Session;
+        if let Some(call) = call
+            && capabilities.iter().any(|capability| of_a_call(&capability))
+        {
+            let held = self.session.call_capabilities(call);
+            let enforcer = Arc::clone(&self.enforcer);
+            spawn_blocking(move || enforcer.update_call(call, &held)).await??;
+        }
+        for capability in &capabilities {
+            if !of_a_call(&capability) {
+                let what = if revoked { "revoked" } else { "granted" };
+                let (rights, resource) = (capability.rights, &capability.resource);
+                self.news.push(format!("{what} `{rights}` on {resource}"));
+            }
+            let record = capability.into();
+            self.emit(&match (revoked, of_a_call(&capability)) {
+                (true, _) => Event::CapabilityRevoked(record),
+                (false, false) => Event::CapabilityMinted(record),
+                (false, true) => Event::CapabilityAttenuated(record),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Fetches what the kernel side has reported so far, logs it, and adds it to `records`.
+    async fn report_kernel(&mut self, records: &mut Vec<KernelRecord>) -> Result<(), AgentError> {
+        let enforcer = Arc::clone(&self.enforcer);
+        let reported = spawn_blocking(move || enforcer.take_events()).await??;
+        for record in reported.iter().map(KernelRecord::from) {
+            self.emit(&Event::Kernel(record.clone()))?;
+            records.push(record);
+        }
+        Ok(())
+    }
+
     fn emit(&self, event: &Event) -> Result<(), AgentError> {
         self.sink.emit(event).map_err(AgentError::Sink)
     }
@@ -338,7 +526,8 @@ fn system_prompt(session: &Session) -> String {
          in a sandbox. It can touch only the files, programs and network addresses the user has \
          granted; the kernel refuses everything else, and a tool result says so when it happens. \
          A refusal is final. Do not look for another way to reach the same thing: say what you \
-         could not do.",
+         could not do. Only the user can grant more, or take a grant back. You are told when \
+         that has happened, and then it is right to try again.",
         session.workspace().display()
     )
 }

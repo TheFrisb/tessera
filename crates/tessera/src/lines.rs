@@ -130,6 +130,7 @@ fn line(event: &Event) -> Option<(String, String)> {
             )
         }
         Event::Aborted { reason } => ("stopped".to_owned(), one_line(reason)),
+        Event::ControlRejected { reason } => ("not done".to_owned(), one_line(reason)),
         _ => return None,
     };
     Some(line)
