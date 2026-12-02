@@ -1,0 +1,70 @@
+[workspace]
+resolver = "3"
+members = ["crates/tessera-common", "crates/tessera-ebpf", "crates/tessera-enforcer"]
+# The eBPF crate builds only for the BPF target with the pinned nightly. Keeping it out of the
+# default members means plain `cargo build`, `cargo test` and `cargo clippy` never touch it; the
+# build script of `tessera-enforcer` builds it.
+default-members = ["crates/tessera-common", "crates/tessera-enforcer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+tessera-common = { path = "crates/tessera-common" }
+
+anyhow = "1.0.105"
+aya = { version = "0.16.0", default-features = false }
+aya-build = { version = "0.2.1", default-features = false }
+aya-ebpf = { version = "0.3.0", default-features = false }
+btf-rs = { version = "2.0.1", default-features = false }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+
+[workspace.lints.rust]
+unsafe_code = "deny" # "deny", not "forbid", so #[expect(unsafe_code, reason = "...")] works
+missing_docs = "warn"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+bare_urls = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+clone_on_ref_ptr = "warn"
+str_to_string = "warn"
+map_err_ignore = "warn"
+let_underscore_must_use = "warn"
+exit = "warn"
+mem_forget = "warn"
+
+# Settings the BPF target needs: BTF comes from debug info, and one codegen unit keeps the object
+# small enough for the linker to resolve everything.
+[profile.release.package.tessera-ebpf]
+debug = 2
+codegen-units = 1
+strip = false

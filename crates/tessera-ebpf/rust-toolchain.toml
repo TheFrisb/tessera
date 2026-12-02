@@ -1,0 +1,6 @@
+# The one place the nightly date lives. The build script of `tessera-enforcer` and the `justfile`
+# both read the channel from this file.
+[toolchain]
+channel = "nightly-2026-12-02"
+components = ["rust-src", "rustfmt"]
+profile = "minimal"

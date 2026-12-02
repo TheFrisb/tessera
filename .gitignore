@@ -1,3 +1,9 @@
+# Build output
+target/
+
+# Run logs. Results chosen for the thesis are copied to results/ and committed.
+runs/
+
 # Editor lock files (LibreOffice)
 .~lock.*#
 

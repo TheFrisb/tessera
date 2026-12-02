@@ -1,0 +1,3 @@
+# Words the spell checker should accept as they are.
+[default.extend-words]
+ratatui = "ratatui" # the terminal UI library

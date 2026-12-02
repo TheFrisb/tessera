@@ -1,0 +1,24 @@
+[package]
+name = "tessera-ebpf"
+description = "The Tessera eBPF programs. Built for the BPF target by the build script of tessera-enforcer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tessera-common = { workspace = true }
+
+aya-ebpf = { workspace = true }
+
+# This crate cannot inherit the workspace lint table: it needs `unsafe`, and it is checked with a
+# different toolchain and target.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[[bin]]
+name = "tessera-ebpf"
+path = "src/main.rs"

@@ -1,0 +1,46 @@
+# Runs `just check`: formatting, clippy, unprivileged tests, doc tests, spelling.
+#
+# Not yet exercised: this file was written before the repository had a remote. The kernel tests
+# (`just test-kernel`) are not part of CI; they need root and a BPF LSM kernel.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      # Stable for the workspace. Keep in step with rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      # Nightly for the eBPF crate and rustfmt. Keep in step with
+      # crates/tessera-ebpf/rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-02
+          components: rust-src, rustfmt, clippy
+
+      - run: rustup default 1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: bpf-linker,just,cargo-nextest,typos-cli
+
+      - run: just check

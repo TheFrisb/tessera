@@ -1,0 +1,5 @@
+# The build script of `tessera-enforcer` runs a second cargo to build the eBPF object, and cargo
+# shows everything that second cargo prints as a warning, again on every later build. This keeps
+# the nested cargo to compiler diagnostics only. It does not affect the cargo you run yourself.
+[env]
+CARGO_TERM_QUIET = "true"
