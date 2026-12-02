@@ -111,27 +111,37 @@ sequence of mint, attenuate and revoke operations and then asserts the invariant
 
 ### From session to tool call
 
-The session holds what the policy file and the user have granted. Each tool declares what it
-needs from its arguments, and the harness derives the call's capabilities:
+The session holds what the policy file and the user have granted. Each tool says what its call
+needs, from its arguments, and the harness derives the call's capabilities (`Session::begin_call`):
 
 | Tool | Capability derived for the call |
 |---|---|
 | `read_file(path)` | `File { path, Exact }`, `READ`, if a session capability covers it |
 | `write_file(path)` | `File { path, Exact }`, `WRITE`, if covered |
-| `http_fetch(url)` | The harness resolves the host name itself, then `Net { addr, port }`, `CONNECT`, if covered |
+| `http_fetch(url)` | The harness resolves the host name itself, then `Net { addr, port }`, `CONNECT`, if covered (Should tier) |
 | `run_shell(command)` | The whole session set. The harness cannot know what a command needs |
 
 If the session does not cover a request, nothing is derived and the kernel refuses the access.
-Every call also receives the runtime profile from the policy file (read and execute under `/usr`,
-a few files in `/etc` and `/dev`), without which no program can start.
+Every call also receives the session's capabilities that the policy file marks `runtime`: what a
+process needs before its first own instruction (read and execute under `/usr`, the loader's
+cache). When the call ends, its capabilities are revoked.
 
-Changes at session level during a running shell call are pushed to that call's cgroup at once.
-This is the behaviour static sandboxes cannot offer, and experiment E2 measures it.
+A capability names a real path, because the kernel side compares the path it resolved itself.
+So the harness resolves the path the model wrote before deriving anything: relative to the
+workspace, every `..` and symbolic link followed (`path::resolve`). A link inside the workspace
+that points out of it therefore resolves to a file the session does not cover. The answer is
+true when it is given; a link can change afterwards. For the kernel side that does not matter,
+because the call holds a capability for one exact file and the hook sees the file actually
+opened. For a check made only in the harness it is a race.
+
+Changes at session level during a running shell call are pushed to that call's cgroup at once
+(`update_call`; the command that triggers it comes with the UI). This is the behaviour static
+sandboxes cannot offer, and experiment E2 measures it.
 
 ### Policy file
 
 ```toml
-workspace = "./demo-workspace"
+workspace = "./demo-workspace"  # relative to this file
 
 [[grant]]                       # the project
 path = "${workspace}/**"
@@ -140,17 +150,23 @@ rights = ["read", "write"]
 [[grant]]                       # programs and libraries
 path = "/usr/**"
 rights = ["read", "exec"]
+runtime = true                  # every tool call gets this one
 
 [[grant]]
 path = "/etc/ld.so.cache"
 rights = ["read"]
+runtime = true
 
 [[grant]]
 host = "example.com:443"        # resolved to addresses when the capability is minted
 rights = ["connect"]
 ```
 
-No policy language. A list of grants is the whole format.
+No policy language. A list of grants is the whole format: a path is one file or, with a final
+`/**`, a directory tree; a host is an address or a name with a port, or `:*` for every port. A
+key the format does not know is an error, so that a misspelt `rights` cannot quietly grant
+nothing. Parsing is in `tessera-cap` and does no I/O: the binary reads the file, resolves the
+workspace, and passes in the function that looks host names up.
 
 ## 5. Kernel side
 
@@ -385,29 +401,101 @@ kernel would be checking the harness, not the tool.
 
 ```text
 repeat up to max_turns:
-    response = provider.complete(transcript, tool definitions)
+    response = provider.complete(conversation, tool definitions)
     no tool calls?  finish with the text
     for each tool call, in order:
-        validate arguments against the tool's JSON schema   (error goes back to the model)
-        guard.check(call)                                   (refusal goes back to the model)
-        caps    = derive capabilities for this call
+        plan    = tool.plan(arguments)          (error goes back to the model)
+        guard.check(plan, session)              (refusal goes back to the model)
+        caps    = session.begin_call(id, plan.needs)
         sandbox = enforcer.begin_call(id, caps)
-        result  = run the tool in the sandbox, with a timeout
-        enforcer.end_call(sandbox)
-        append the result, cut to head and tail if long, with any kernel denials attached
+        output  = run plan.program in the sandbox, with a timeout
+        enforcer.end_call(sandbox); events = enforcer.take_events()
+        session.end_call(id)                    (the call's capabilities are revoked)
+        append the result: how it ended, what it printed, what the kernel refused
 ```
 
-Kernel denials are returned to the model as part of the tool result, so it learns why a command
-failed and does not simply retry.
+A tool that fails, a call the guard refuses and an operation the kernel denies are results, not
+errors: the model is told and decides what to do. An error (`AgentError`) means the harness
+could not do its own work, and the run stops.
+
+### Tools
+
+A `Tool` does nothing itself. It reads the model's arguments and returns a `Plan`: the program
+to start, its arguments and input, and what the call needs from the session (`Needs::File` with
+a resolved path and a right, or `Needs::Session` for a shell command).
+
+| Tool | Program started in the sandbox |
+|---|---|
+| `read_file` | `cat -- <path>` |
+| `write_file` | `dd of=<path>`, the content on standard input |
+| `run_shell` | `sh -c <command>` |
+
+So the file tools go through the same door as a shell command, and no code in the harness
+opens a file the model named. The arguments are parsed with `serde` into a struct per
+tool; an unknown or missing field is reported to the model. The JSON Schema each tool sends to
+the model is written by hand: three tools do not justify a schema generator and a validator.
+
+A tool process starts in the workspace with a fresh environment (`PATH`, `HOME`, `LANG`,
+`SHELL`). The harness's own environment may hold an API key. Output is read as it comes; of each
+stream only the beginning and the end are kept, up to `tool_output_limit` bytes, so a program
+that prints without end costs fixed memory. A process left in the background does not hold the
+call up: once the tool's own process has exited, output is collected for 200 ms more, and
+ending the call kills the rest.
+
+The kernel kills a tool process when the thread that started it ends (section 6). Tools are
+started on the thread that runs the agent, and the binary runs the agent on a single-threaded
+runtime on the main thread, which ends only with the harness. Calls into the enforcer block and
+go to a blocking thread; they start no process.
+
+### Guard
+
+```rust
+pub trait Guard: Send + Sync {
+    fn check(&self, plan: &Plan, session: &Session) -> Result<(), String>;
+}
+```
+
+`CapabilityGuard` is the check a careful harness makes without kernel support. It uses the same
+capabilities as the kernel side and asks the same question, at a different place: before the
+process exists, on the text of the request.
+
+- File tools: the resolved path must be covered by the session with the right asked for. This
+  is exact.
+- `run_shell`: the command line is split the way a shell would split it (`shell.rs`: quoting,
+  `|`, `&&`, `;`, redirections). Every command name must resolve to a program the session may
+  execute; a few built-ins such as `cd` and `echo` pass. Every word that is a path, including
+  the value in `--file=/x`, the target of `>` and the directory in front of a `*`, is resolved
+  and must be covered: with write for `>`, read for `<`, any right as an argument. What cannot be
+  read off the text is refused: `` `...` ``, `$(...)`, here-documents, `eval`, `source`, a path
+  or command name containing a variable.
+
+What the guard cannot see is what a program does once it runs. `python3 -c 'open("/etc" +
+"/shadow")'` names an allowed program and no path. That is not a weakness of this
+implementation but of the place where the check is made, and it is what attack family C shows.
+`NoGuard` lets every call start.
+
+### What the model is told
+
+The result of a tool call is text: exit code (or signal, timeout, failure to start), standard
+output, standard error, and a list of what the kernel refused, so that the model learns why a
+command failed and does not simply try again. The list is attached only when the call failed.
+Programs probe for things they can do without, and a call that succeeded has coped: every `sh`
+tries to open `/dev/tty` when it starts. Telling the model would send it after something that
+did not matter. The log records every refusal either way, and the event of a finished call
+carries the result word for word.
 
 ### Model providers
 
 ```rust
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
-    async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError>;
+    async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, AgentError>;
 }
 ```
+
+A `ChatResponse` is text, tool requests, or both. It is also the line format of a recording:
+one response per line, as JSON, written by a recorded session or by hand. `ReplayProvider`
+returns the lines in order, whatever the request says.
 
 | Backend | Talks to | Tier |
 |---|---|---|
@@ -427,9 +515,14 @@ Notes that affect the design:
 
 ### Configuration
 
-`tessera.toml`, with API keys taken from environment variables named in the file:
+`tessera.toml`, with API keys taken from environment variables named in the file. Every key is
+optional, paths are relative to the file, and an unknown key is an error. `provider = "replay"`
+with `replay = "<file>"` is what exists so far; the keys for a live model come with its
+provider.
 
 ```toml
+policy = "policy.toml"
+
 [model]
 provider = "openai-compat"            # or "anthropic", "replay"
 base_url = "http://127.0.0.1:8080/v1"
@@ -454,7 +547,7 @@ tool_output_limit = 10000
 | Command | Purpose |
 |---|---|
 | `tessera run` | Terminal UI |
-| `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it |
+| `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
 | `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
 | `tessera attack`, `tessera bench` | Run the evaluation |
 
@@ -484,12 +577,18 @@ Every session writes `runs/<UTC timestamp>-<id>/`:
 
 | File | Content |
 |---|---|
-| `meta.json` | Configuration snapshot, git commit, model, kernel version, start and end time |
-| `events.jsonl` | The source of truth. One typed event per line: prompt, model request and response, tool call start and end, capability minted, attenuated or revoked, kernel decision |
-| `harness.log` | Diagnostics from `tracing`, as JSON lines |
+| `meta.json` | Configuration snapshot, git commit of the build, model, kernel version, start and end time |
+| `events.jsonl` | The source of truth. One typed event per line, numbered and timestamped: prompt, model request and response, tool call started, refused or ended, capability minted, attenuated or revoked, kernel decision, finished |
+| `harness.log` | Diagnostics from `tracing`, as JSON lines. Not written yet |
 | `transcript.md` | Human-readable transcript, written at the end |
 
-The UI and the log consume the same event stream through the `EventSink` trait. `runs/` sits in
+Each event is one write, made before the agent goes on, so the file is complete up to the moment
+of a crash. Events are records for a file: numbers and text, not the types of the capability
+model, so a script reads them without knowing Rust. A failure to write an event stops the run.
+The directory is handed to the invoking user, so that root's files do not pile up in a project.
+
+The UI and the log consume the same event stream through the `EventSink` trait (`RunLog`, the
+line printer of `exec`, an in-memory sink for tests; `Fanout` feeds several). `runs/` sits in
 the repository folder and is ignored by git. Results chosen for the thesis are copied to
 `results/` and committed.
 
@@ -517,6 +616,8 @@ the repository folder and is ignored by git. Results chosen for the thesis are c
 | `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right | `mmap_file` hook, stretch |
 | Unconnected UDP, DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default; `socket_sendmsg` hook, stretch |
 | Signals to the user's other processes | Disruption, not disclosure | `task_kill` hook, stretch |
+| The guard judges a path before the file is opened | With the guard alone, a link changed in between is followed | Not a gap of the kernel side, which sees the file actually opened. Part of the comparison |
+| Without the kernel side nothing collects a call's processes | Under `NoEnforcer` a process left in the background outlives its call and a timeout | It is the baseline. With the kernel side, ending the call kills the cgroup |
 | Kernel vulnerabilities, resource exhaustion | Out of scope | Stated as assumptions |
 
 ## 10. Where it runs
@@ -537,8 +638,7 @@ built, 6.12 (Debian 13). Not supported: macOS, Windows, WSL, rootless containers
 
 ## 11. Assumptions and their status
 
-"Confirmed" means a test in `crates/tessera-enforcer/tests/kernel.rs` passes on kernel 7.3.4
-inside the test VM. Nothing has been loaded on the host itself yet.
+"Confirmed" means a kernel test (`just test-kernel`) passes on kernel 7.3.4 inside the test VM. Nothing has been loaded on the host itself yet.
 
 | # | Assumption | Status | If it does not hold |
 |---|---|---|---|

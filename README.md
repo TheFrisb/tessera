@@ -8,10 +8,19 @@ write or execute, which hosts it may connect to). eBPF programs on Linux Securit
 enforce them in the kernel, and the harness can grant or revoke a capability while the tool is
 still running.
 
-**Status:** early prototype. The kernel side and the enforcer work: a tool call gets a cgroup,
-its capabilities are written into eBPF maps, and file opens and network connections of its
-processes are allowed or refused accordingly, also when the capabilities change while a process
-runs. There is no agent, model client or user interface yet.
+**Status:** early prototype. `tessera exec` runs a task end to end: the agent loop asks a model
+for tool calls, each call gets a cgroup and capabilities derived from the policy file, and eBPF
+programs allow or refuse what its processes open and connect to. So far the model is a
+recording; a live model and the terminal UI come next.
+
+## Try it
+
+```bash
+just demo-vm          # the scripted demo, in a throwaway virtual machine
+```
+
+[`demo/`](demo/README.md) explains what it shows and how to switch the guard and the kernel side
+on and off. Nothing is loaded on your machine: the eBPF programs run in the VM.
 
 ## Where to start
 
