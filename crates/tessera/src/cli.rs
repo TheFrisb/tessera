@@ -36,9 +36,18 @@ pub(crate) struct ExecArguments {
     #[arg(long, value_name = "FILE")]
     pub(crate) policy: Option<PathBuf>,
 
-    /// Play back recorded model responses from this file.
+    /// Play back recorded model responses from this file, whatever model the configuration
+    /// names.
     #[arg(long, value_name = "FILE")]
     pub(crate) replay: Option<PathBuf>,
+
+    /// The address of the model server, as in `http://127.0.0.1:8080/v1`.
+    #[arg(long, value_name = "URL", conflicts_with = "replay")]
+    pub(crate) base_url: Option<String>,
+
+    /// The model's name, as the server knows it.
+    #[arg(long, value_name = "NAME", conflicts_with = "replay")]
+    pub(crate) model: Option<String>,
 
     /// What confines tool processes.
     #[arg(long, value_enum)]

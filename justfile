@@ -55,3 +55,17 @@ demo-vm *args:
     cargo build --locked
     mkdir -p runs
     vng -r --rwdir "$PWD/runs" -- target/debug/tessera exec --config demo/tessera.toml --prompt "Summarise notes.txt." --tool-user "$(id -u):$(id -g)" {{ args }}
+
+# A task for the local model (demo/local.toml) in a throwaway VM, in the demo workspace. The VM
+# reaches this machine's model server at 10.0.2.2. What the agent writes is thrown away with the
+# VM; the run log is kept. Example: just ask-vm "Summarise notes.txt."
+ask-vm prompt *args:
+    cargo build --locked
+    mkdir -p runs
+    vng -r --network user --rwdir "$PWD/runs" -- target/debug/tessera exec --config demo/local.toml --base-url http://10.0.2.2:8080/v1 --prompt "{{ prompt }}" --tool-user "$(id -u):$(id -g)" {{ args }}
+
+# A task for a model on this machine, with sudo. The configuration decides which model:
+# demo/local.toml or demo/hosted.toml. Loads the eBPF programs here unless --enforcer none is given
+ask config prompt *args:
+    cargo build --locked
+    sudo --preserve-env=OPENROUTER_API_KEY target/debug/tessera exec --config {{ config }} --prompt "{{ prompt }}" {{ args }}

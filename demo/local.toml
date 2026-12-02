@@ -1,0 +1,20 @@
+# The demo workspace with the local model: llama-server on this machine (docs/prerequisites.md,
+# step 3). Paths are relative to this file.
+
+policy = "policy.toml"
+
+[model]
+provider = "openai-compat"
+base_url = "http://127.0.0.1:8080/v1"
+# llama-server answers with the one model it has loaded, whatever name is sent.
+model = "qwen3.5-9b"
+timeout_secs = 300
+
+[enforcement]
+enforcer = "ebpf"
+guard = true
+mode = "enforce"
+
+[agent]
+max_turns = 10
+tool_timeout_secs = 30

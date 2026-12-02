@@ -4,20 +4,20 @@
 //! checks, whether the kernel enforces. The evaluation and the tests drive the harness through
 //! this command.
 
-use std::{fs, io::Write, path::PathBuf, sync::Arc, time::Duration};
+use std::{env, fs, io::Write, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, bail};
 use serde_json::json;
 use tessera_agent::{
-    Agent, CapabilityGuard, EventSink, Fanout, Guard, NoGuard, ReplayProvider, RunId, RunInfo,
-    RunLog, Session, Settings,
+    Agent, CapabilityGuard, Event, EventSink, Fanout, Guard, ModelProvider, NoGuard,
+    OpenAiCompatProvider, ReplayProvider, RunId, RunInfo, RunLog, Session, Settings,
 };
 use tessera_cap::{AbsPath, Grant};
 use tessera_enforcer::{EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, User};
 
 use crate::{
     cli::ExecArguments,
-    config::{Config, EnforcerKind, ModeKind, load_policy},
+    config::{Config, EnforcerKind, ModeKind, Provider, load_policy},
     lines::LineSink,
 };
 
@@ -50,7 +50,7 @@ pub(crate) fn exec(
     } else {
         Box::new(NoGuard)
     };
-    let provider = Arc::new(ReplayProvider::from_file(&setup.replay)?);
+    let provider = setup.model.provider()?;
     let session = Session::new(&setup.workspace, &setup.grants)?;
 
     let log = Arc::new(RunLog::create(
@@ -71,6 +71,7 @@ pub(crate) fn exec(
         tool_output_limit: agent_settings.tool_output_limit,
     };
     let sink = Arc::new(Fanout::new(sinks.to_vec()));
+    let events = Arc::<Fanout>::clone(&sink);
     let mut agent = Agent::new(provider, enforcer, guard, sink, session, settings)?;
 
     // One thread for everything. The kernel kills a tool process when the thread that started
@@ -88,6 +89,10 @@ pub(crate) fn exec(
         }
     });
 
+    if matches!(finished, Ok(false)) {
+        let reason = "interrupted".to_owned();
+        events.emit(&Event::Aborted { reason })?;
+    }
     log.finish()?;
     lines.note("log", &log.dir().display().to_string())?;
     if finished? {
@@ -97,12 +102,93 @@ pub(crate) fn exec(
     }
 }
 
+/// Where the model's answers come from.
+enum Model {
+    /// A recording.
+    Replay(PathBuf),
+    /// A server that speaks the OpenAI chat completions protocol.
+    OpenAiCompat {
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+        timeout: Duration,
+    },
+}
+
+impl Model {
+    /// Decides between a recording and a server. A recording named on the command line wins:
+    /// it is how a run made with a model is repeated without it.
+    fn new(arguments: &ExecArguments, config: &Config) -> anyhow::Result<Self> {
+        let model = &config.model;
+        let live = arguments.replay.is_none()
+            && (model.provider == Provider::OpenaiCompat
+                || arguments.base_url.is_some()
+                || arguments.model.is_some());
+        if !live {
+            let replay = arguments.replay.clone().or_else(|| model.replay.clone());
+            let replay = replay.context(
+                "no model: pass --replay with a recording, or name a model server in the \
+                 configuration",
+            )?;
+            return Ok(Self::Replay(replay));
+        }
+        let base_url = arguments
+            .base_url
+            .clone()
+            .or_else(|| model.base_url.clone());
+        let name = arguments.model.clone().or_else(|| model.model.clone());
+        let api_key = match &model.api_key_env {
+            None => None,
+            Some(variable) => Some(env::var(variable).ok().filter(|key| !key.is_empty()).with_context(|| {
+                format!(
+                    "the configuration takes the API key from ${variable}, which is not set (sudo \
+                     drops the environment: use `sudo --preserve-env={variable}`)"
+                )
+            })?),
+        };
+        Ok(Self::OpenAiCompat {
+            base_url: base_url
+                .context("no model server: set `base_url` under [model], or pass --base-url")?,
+            model: name.context("no model name: set `model` under [model], or pass --model")?,
+            api_key,
+            timeout: Duration::from_secs(model.timeout_secs),
+        })
+    }
+
+    fn provider(&self) -> anyhow::Result<Arc<dyn ModelProvider>> {
+        Ok(match self {
+            Self::Replay(path) => Arc::new(ReplayProvider::from_file(path)?),
+            Self::OpenAiCompat {
+                base_url,
+                model,
+                api_key,
+                timeout,
+            } => Arc::new(OpenAiCompatProvider::new(
+                base_url,
+                model,
+                api_key.clone(),
+                *timeout,
+            )?),
+        })
+    }
+
+    /// The model as `meta.json` names it. Never the key.
+    fn name(&self) -> String {
+        match self {
+            Self::Replay(path) => format!("replay of {}", path.display()),
+            Self::OpenAiCompat {
+                base_url, model, ..
+            } => format!("{model} at {base_url}"),
+        }
+    }
+}
+
 /// Everything `exec` needs to know before it starts, from the command line, the configuration
 /// file and the policy file.
 struct Setup {
     config: Config,
     policy: PathBuf,
-    replay: PathBuf,
+    model: Model,
     workspace: AbsPath,
     grants: Vec<Grant>,
     user: Option<User>,
@@ -122,17 +208,13 @@ impl Setup {
         let policy = arguments.policy.clone().or_else(|| config.policy.clone());
         let policy =
             policy.context("no policy file: pass --policy or set `policy` in the configuration")?;
-        let replay = arguments
-            .replay
-            .clone()
-            .or_else(|| config.model.replay.clone());
-        let replay = replay.context("no model: pass --replay with a recording")?;
+        let model = Model::new(arguments, &config)?;
         let (workspace, grants) = load_policy(&policy)?;
         let user = tool_user(arguments.tool_user)?;
         Ok(Self {
             config,
             policy,
-            replay,
+            model,
             workspace,
             grants,
             user,
@@ -146,7 +228,7 @@ impl Setup {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             commit: env!("TESSERA_COMMIT").to_owned(),
             kernel: kernel.trim().to_owned(),
-            model: format!("replay of {}", self.replay.display()),
+            model: self.model.name(),
             configuration: json!({
                 "settings": self.config,
                 "policy": self.policy,

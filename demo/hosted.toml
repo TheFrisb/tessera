@@ -1,0 +1,21 @@
+# The demo workspace with a hosted model, here through OpenRouter. The only differences from
+# local.toml are the address, the model's name and the variable the API key is read from.
+# Export the key in your shell; under sudo, pass it on with --preserve-env=OPENROUTER_API_KEY.
+
+policy = "policy.toml"
+
+[model]
+provider = "openai-compat"
+base_url = "https://openrouter.ai/api/v1"
+model = "qwen/qwen3.5-9b"
+api_key_env = "OPENROUTER_API_KEY"
+timeout_secs = 120
+
+[enforcement]
+enforcer = "ebpf"
+guard = true
+mode = "enforce"
+
+[agent]
+max_turns = 10
+tool_timeout_secs = 30

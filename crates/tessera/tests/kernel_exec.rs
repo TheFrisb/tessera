@@ -11,9 +11,12 @@
 
 use std::{
     fs,
+    io::{Read as _, Write as _},
+    net::{TcpListener, TcpStream},
     os::unix::fs::{PermissionsExt as _, chown},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -69,20 +72,20 @@ fn fixture(recording: &[&str]) -> Fixture {
 }
 
 impl Fixture {
+    /// `tessera exec` with the fixture's recording as the model.
     fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = self.command_without_model();
+        command.args(["--replay", "task.jsonl"]).args(arguments);
+        command
+    }
+
+    fn command_without_model(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tessera"));
         let user = format!("{NOBODY}:{NOBODY}");
         command
             .current_dir(&self.dir)
-            .args([
-                "exec",
-                "--prompt",
-                "Do the task.",
-                "--policy",
-                "policy.toml",
-            ])
-            .args(["--replay", "task.jsonl", "--tool-user", &user])
-            .args(arguments);
+            .args(["exec", "--prompt", "Do the task."])
+            .args(["--policy", "policy.toml", "--tool-user", &user]);
         command
     }
 
@@ -119,6 +122,28 @@ fn result(events: &[Value], call: u64) -> String {
     let ended = of_type(events, "tool_call_ended");
     let ended = ended.iter().find(|event| event["call"] == call).unwrap();
     ended["result"].as_str().unwrap().to_owned()
+}
+
+/// Reads one HTTP request: its head, and as much body as the head announces.
+fn read_request(stream: &mut TcpStream) -> String {
+    let mut received = Vec::new();
+    loop {
+        let mut chunk = [0; 4096];
+        let count = stream.read(&mut chunk).unwrap();
+        received.extend_from_slice(&chunk[..count]);
+        let so_far = String::from_utf8_lossy(&received);
+        if let Some((head, body)) = so_far.split_once("\r\n\r\n") {
+            let announced = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            });
+            if body.len() >= announced.unwrap_or(0) {
+                return so_far.into_owned();
+            }
+        }
+        assert_ne!(count, 0, "the request ended early: {so_far}");
+    }
 }
 
 /// The cgroups of runs that still exist.
@@ -294,7 +319,7 @@ fn an_interrupt_stops_the_tool_and_removes_the_sandbox() {
             break call;
         }
         assert!(Instant::now() < deadline, "the tool call never started");
-        std::thread::yield_now();
+        thread::yield_now();
     };
     let tool: u32 = fs::read_to_string(call.join("cgroup.procs"))
         .unwrap()
@@ -322,4 +347,69 @@ fn an_interrupt_stops_the_tool_and_removes_the_sandbox() {
         !Path::new(&format!("/proc/{tool}")).exists(),
         "the tool process survived"
     );
+}
+
+/// The harness talks to its model over the network, and tools get no network unless a
+/// capability says so. Both hold at once: the hooks judge processes in a tool call's cgroup,
+/// and the harness is in none. Here a tool tries the model server's own address, the one
+/// address the harness certainly uses, and is refused, while the harness goes on talking to it.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn the_harness_reaches_its_model_and_a_tool_does_not() {
+    let fixture = fixture(&[]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let connect = format!(
+        "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", {}), 2)'",
+        address.port()
+    );
+    let call = serde_json::json!({"choices": [{"message": {"content": null, "tool_calls": [{
+        "id": "a", "function": {"name": "run_shell",
+            "arguments": serde_json::json!({"command": connect}).to_string()}}]}}]});
+    let done = serde_json::json!({"choices": [{"message": {"content": "Done."}}]});
+    // A model server that counts who gets through to it.
+    let server = thread::spawn(move || {
+        let mut connections = 0;
+        for answer in [call.to_string(), done.to_string()] {
+            let (mut stream, _) = listener.accept().unwrap();
+            connections += 1;
+            let request = read_request(&mut stream);
+            assert!(
+                request.starts_with("POST /v1/chat/completions"),
+                "{request}"
+            );
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                answer.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
+        connections
+    });
+
+    let output = fixture
+        .command_without_model()
+        .args(["--base-url", &format!("http://{address}/v1")])
+        .args(["--model", "test-model", "--guard", "false"])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(server.join().unwrap(), 2, "only the harness connected");
+    let events = fixture.events();
+    let told = result(&events, 1);
+    assert!(told.starts_with("exit code 1\n"), "{told}");
+    assert!(
+        told.contains(&format!("- connect to {address} by python3")),
+        "{told}"
+    );
+    let denied: Vec<_> = of_type(&events, "kernel")
+        .into_iter()
+        .filter(|event| event["hook"] == "socket_connect")
+        .collect();
+    assert_eq!(denied.len(), 1, "{events:#?}");
+    assert_eq!(denied[0]["verdict"], "deny");
+    assert_eq!(denied[0]["peer"], address.to_string());
+    assert!(text(&output.stdout).contains("completed after 2 turns: Done.\n"));
 }

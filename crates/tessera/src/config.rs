@@ -4,8 +4,12 @@
 //! policy = "policy.toml"           # relative to this file
 //!
 //! [model]
-//! provider = "replay"
-//! replay = "task.jsonl"
+//! provider = "openai-compat"       # or "replay"
+//! base_url = "http://127.0.0.1:8080/v1"
+//! model = "qwen3.5-9b"
+//! api_key_env = "OPENROUTER_API_KEY"   # the name of a variable, never the key
+//! timeout_secs = 300
+//! replay = "task.jsonl"            # for provider = "replay"
 //!
 //! [enforcement]
 //! enforcer = "ebpf"                # or "none"
@@ -43,12 +47,34 @@ pub(crate) struct Config {
     pub(crate) agent: AgentConfig,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ModelConfig {
     pub(crate) provider: Provider,
     /// The recording to play back.
     pub(crate) replay: Option<PathBuf>,
+    /// The server's address up to and including the version, as in `http://127.0.0.1:8080/v1`.
+    pub(crate) base_url: Option<String>,
+    /// The model's name, as the server knows it.
+    pub(crate) model: Option<String>,
+    /// The name of the environment variable that holds the API key. The key itself has no
+    /// place in a file that is committed and copied into every run directory.
+    pub(crate) api_key_env: Option<String>,
+    /// How long the model may take over one answer.
+    pub(crate) timeout_secs: u64,
+}
+
+impl Default for ModelConfig {
+    fn default() -> Self {
+        Self {
+            provider: Provider::default(),
+            replay: None,
+            base_url: None,
+            model: None,
+            api_key_env: None,
+            timeout_secs: 300,
+        }
+    }
 }
 
 /// Where model responses come from.
@@ -58,6 +84,8 @@ pub(crate) enum Provider {
     /// A recording.
     #[default]
     Replay,
+    /// A server that speaks the OpenAI chat completions protocol, local or hosted.
+    OpenaiCompat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -191,6 +219,23 @@ mod tests {
         assert!(config.enforcement.guard);
         assert_eq!(config.enforcement.mode, ModeKind::Enforce);
         assert_eq!(config.agent.max_turns, 20);
+        assert_eq!(config.model.provider, Provider::Replay);
+    }
+
+    #[test]
+    fn a_live_model_is_three_settings() {
+        let text = "[model]\nprovider = \"openai-compat\"\nbase_url = \
+                    \"https://openrouter.ai/api/v1\"\nmodel = \"qwen/qwen3.5-9b\"\napi_key_env = \
+                    \"OPENROUTER_API_KEY\"\n";
+        let model = toml::from_str::<Config>(text).unwrap().model;
+        assert_eq!(model.provider, Provider::OpenaiCompat);
+        assert_eq!(
+            model.base_url.as_deref(),
+            Some("https://openrouter.ai/api/v1")
+        );
+        assert_eq!(model.model.as_deref(), Some("qwen/qwen3.5-9b"));
+        assert_eq!(model.api_key_env.as_deref(), Some("OPENROUTER_API_KEY"));
+        assert_eq!(model.timeout_secs, 300);
     }
 
     #[test]
