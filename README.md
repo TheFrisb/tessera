@@ -8,7 +8,8 @@ write or execute, which hosts it may connect to). eBPF programs on Linux Securit
 enforce them in the kernel, and the harness can grant or revoke a capability while the tool is
 still running.
 
-**Status:** planning complete, no code yet.
+**Status:** early prototype. A first eBPF program reports file opens made by processes in a
+managed cgroup. Nothing is enforced yet.
 
 ## Where to start
 

@@ -33,7 +33,7 @@ adversary has no root access and no kernel exploit. Full threat model: section 9
 
 ## 3. Components
 
-One Cargo workspace. Dependencies point downward only.
+One Cargo workspace; the crates live under `crates/`. Dependencies point downward only.
 
 ```text
 tessera            binary: command line, terminal UI, wiring
@@ -190,14 +190,27 @@ when minted.
 Without the `path_*` hooks a tool could delete or rename files it cannot open, so they are the
 first thing to add once the Must tier is complete.
 
-Two details for whoever writes these programs:
+Details for whoever writes these programs:
 
 - **Do not mark the programs sleepable.** `bpf_d_path` needs the hook to be on the kernel's
   sleepable list, not the program to be sleepable, and a sleepable program may be refused the
-  LPM trie. Confirm in the spike.
+  LPM trie. The non-sleepable `file_open` program is accepted (confirmed on kernel 7.3).
+- **Files on a mount that belongs to no mount namespace are skipped.** Such a file has no path:
+  a process reaches it only through a descriptor it already holds (a pipe or memory file reopened
+  through `/proc/self/fd`), or the kernel is opening it for itself. The second case is overlayfs,
+  which containers and the test VM use: every open of a file makes overlayfs open the hidden file
+  underneath through the same hook, in the same process, with a path that is meaningless outside
+  overlayfs. Without this rule every open on an overlay would be judged twice and denied the
+  second time. The test is the kernel's own `is_mounted()`: `mount.mnt_ns` is null or an error
+  pointer. Found on day 1.
 - **`bpf_d_path` does not always return a plain path.** A deleted file gets the suffix
-  ` (deleted)`, and objects that are not files have names such as `pipe:[1234]`. Neither can
-  match a grant, so both are denied; decide in the spike whether that breaks any benign task.
+  ` (deleted)`. That cannot match a grant, so it is denied; decide when the deny path exists
+  whether that breaks any benign task.
+- **The per-CPU scratch buffer is not protected against preemption.** The kernel does not skip an
+  LSM program that is re-entered on the same CPU, so if a managed task is preempted inside the
+  hook and another managed task enters it, the second overwrites the first one's path. Harmless
+  while the hook only reports; to be closed before it enforces (a busy flag in the buffer that
+  makes the second entry fail closed).
 
 ### Decision logic, the same in every hook
 
@@ -214,14 +227,23 @@ Two details for whoever writes these programs:
 ### Reading kernel structures without CO-RE
 
 Rust cannot yet emit CO-RE relocations, so an eBPF program written in Rust has no portable way to
-read a field of a kernel structure. This design needs exactly two fields, both in `struct file`:
-`f_path` (passed to `bpf_d_path`) and `f_flags`.
+read a field of a kernel structure. This design needs five fields:
+
+| Field | Used for |
+|---|---|
+| `file.f_path` | Passed to `bpf_d_path` to resolve the path |
+| `file.f_flags` | Which rights the open needs |
+| `path.mnt`, `mount.mnt`, `mount.mnt_ns` | The "mount belongs to no namespace" test above |
 
 The harness reads their offsets from the running kernel's type information
 (`/sys/kernel/btf/vmlinux`) at startup and passes them to the eBPF object as read-only globals
-(`EbpfLoader::override_global`, read with `aya_ebpf::Global<T>` on the kernel side). The same
-binary then works on any kernel that has the hooks. Everything else the programs read is either
-a hook argument or a stable user-space layout (`sockaddr_in`).
+(`EbpfLoader::override_global`, read with `aya_ebpf::Global<T>` on the kernel side). The kernel
+freezes read-only data before verification, so the verifier sees each offset as a constant and
+can check `file + offset` against the kernel's own type information. The same binary then works
+on any kernel that has the hooks. Everything else the programs read is either a hook argument or
+a stable user-space layout (`sockaddr_in`).
+
+The lookup has to search anonymous unions: on current kernels `f_path` sits inside one.
 
 ### Event record
 
@@ -262,7 +284,7 @@ implementations each, the four evaluation configurations are a matter of wiring:
 ### Lifecycle of `EbpfEnforcer`
 
 Startup: check prerequisites (`bpf` in `/sys/kernel/security/lsm`, BTF present, cgroup v2, root),
-resolve the two structure offsets, load and attach the programs, create
+resolve the structure offsets, load and attach the programs, create
 `/sys/fs/cgroup/tessera/<run-id>/`, start the event reader.
 
 Per call: create `call-<n>/`, read its id, write `MANAGED` and the capability entries, hand back a
@@ -443,18 +465,20 @@ over HTTP.
 Supported target: x86-64 Linux, kernel 6.12 or newer. Tested on 7.3 (Arch) and, if the VM is
 built, 6.12 (Debian 13). Not supported: macOS, Windows, WSL, rootless containers.
 
-## 11. To confirm first
+## 11. Assumptions and their status
 
-| # | Assumption | If it does not hold |
-|---|---|---|
-| S1 | The Aya template builds with the pinned nightly and `bpf-linker`, and a trivial LSM program attaches on kernel 7.3 | Move the nightly date; check the bpf-linker and LLVM versions |
-| S2 | The verifier accepts `file + offset` as the argument to `bpf_d_path` when the offset is a read-only global | Generate the offsets at build time from the build machine's BTF. Last resort: a small C shim compiled with clang, as the Bombini project does |
-| S3 | Opens made by the kernel for `execve` carry `__FMODE_EXEC` in `f_flags` | Use `bprm_check_security` for execution |
-| S4 | An LPM trie with a 256-byte key works through Aya on both sides | Shorten the path part of the key |
-| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
-| S6 | `bpf_d_path` is accepted in the `path_*` hooks used | Drop the hooks where it is not; note the gap |
+"Confirmed" means a test in `crates/tessera-enforcer/tests/kernel.rs` passes on kernel 7.3.4
+inside the test VM. Nothing has been loaded on the host itself yet.
 
-S1 and S2 decide whether the plan holds. They come first, before any other code is written.
+| # | Assumption | Status | If it does not hold |
+|---|---|---|---|
+| S1 | The pinned nightly and `bpf-linker` build an LSM program, and it attaches on kernel 7.3 | Confirmed, day 1 | Move the nightly date; check the bpf-linker and LLVM versions |
+| S2 | The verifier accepts `file + offset` as the argument to `bpf_d_path` when the offset is a read-only global | Confirmed, day 1 | Generate the offsets at build time from the build machine's BTF. Last resort: a small C shim compiled with clang, as the Bombini project does |
+| S3 | Opens made by the kernel for `execve` carry `__FMODE_EXEC` in `f_flags` | Confirmed, day 1: the program and its ELF interpreter are both reported with the execute right only | Use `bprm_check_security` for execution |
+| S4 | An LPM trie with a 256-byte key works through Aya on both sides | Open, day 2 | Shorten the path part of the key |
+| S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Open, day 3. A cgroup directly under the root works in the VM, which runs no systemd | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
+| S6 | `bpf_d_path` is accepted in the `path_*` hooks used | Open, Should tier | Drop the hooks where it is not; note the gap |
+| S7 | A busy flag in the per-CPU scratch buffer closes the preemption race without spurious denials in normal use | Open, day 2 | Resolve the path into ring-buffer memory reserved per event |
 
 ## 12. Room to grow
 

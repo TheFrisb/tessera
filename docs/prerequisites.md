@@ -41,7 +41,7 @@ rustup default 1.100.1
 
 # One dated nightly, for the eBPF crate and for rustfmt
 rustup toolchain install nightly-2026-12-02 --profile minimal \
-    --component rust-src --component rustfmt
+    --component rust-src --component rustfmt --component clippy
 
 # The eBPF linker, as a prebuilt binary
 cargo binstall bpf-linker
