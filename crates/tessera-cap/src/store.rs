@@ -1,18 +1,14 @@
 //! The store: every capability that exists, and the only operations that change the set.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+};
 
-use crate::{Access, CapError, Capability, CapabilityId, Holder, Resource, Rights};
-
-/// What the kernel side stores for one path pattern of one holder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PathEntry {
-    /// The rights the holder has on every path the pattern is the longest match for.
-    pub rights: Rights,
-    /// The capability the pattern comes from; the lowest id if several name the same pattern.
-    /// Reported in events. Some of the rights may come from broader capabilities.
-    pub capability: CapabilityId,
-}
+use crate::{
+    Access, CapError, Capability, CapabilityId, Holder, PathEntry, Resource, Rights,
+    compile::{net_entries, path_entries},
+};
 
 /// Every capability that currently exists.
 #[derive(Debug, Default)]
@@ -36,7 +32,8 @@ impl CapabilityStore {
     ///
     /// # Errors
     ///
-    /// Fails if `rights` is empty or contains a right that does not apply to the resource.
+    /// Fails if `rights` is empty or contains a right that does not apply to the resource, or if
+    /// the resource is a network endpoint with port zero.
     pub fn mint(
         &mut self,
         holder: Holder,
@@ -55,7 +52,8 @@ impl CapabilityStore {
     /// # Errors
     ///
     /// Fails if `parent` does not exist, if `resource` is not inside the parent's resource, or if
-    /// `rights` is empty or contains a right the parent lacks.
+    /// `rights` is empty or contains a right the parent lacks. Also fails for what
+    /// [`mint`](Self::mint) rejects.
     pub fn attenuate(
         &mut self,
         parent: CapabilityId,
@@ -135,42 +133,14 @@ impl CapabilityStore {
         held.contains(access.rights())
     }
 
-    /// Compiles the file capabilities of `holder` into the entries the kernel side matches.
-    ///
-    /// The result maps each byte pattern to what the kernel stores for it. It depends on nothing
-    /// but the capabilities `holder` has right now, so the caller can compute it again after any
-    /// change and write the difference.
-    ///
-    /// The kernel finds the entry with the longest pattern that matches a path and lets that
-    /// entry decide alone. Authority, however, adds up: a holder with read access to `/work` and
-    /// write access to `/work/out` may read and write `/work/out`. So each entry carries the
-    /// rights of every capability that covers all of the entry's pattern, not just those of the
-    /// capability the pattern comes from. All patterns matching one path are prefixes of each
-    /// other, so the longest one has collected the rights of all of them.
+    /// The path entries the kernel side needs for `holder`. See [`path_entries`].
     pub fn path_entries(&self, holder: Holder) -> BTreeMap<Vec<u8>, PathEntry> {
-        let held: Vec<(&Capability, Vec<Vec<u8>>)> = self
-            .held_by(holder)
-            .map(|capability| (capability, capability.resource.path_patterns()))
-            .collect();
+        path_entries(self.held_by(holder))
+    }
 
-        let mut entries = BTreeMap::new();
-        for (capability, patterns) in &held {
-            for pattern in patterns {
-                // Oldest first, so the first capability to name a pattern has the lowest id.
-                entries.entry(pattern.clone()).or_insert(PathEntry {
-                    rights: Rights::NONE,
-                    capability: capability.id,
-                });
-            }
-        }
-        for (pattern, entry) in &mut entries {
-            for (capability, patterns) in &held {
-                if patterns.iter().any(|broader| pattern.starts_with(broader)) {
-                    entry.rights = entry.rights | capability.rights;
-                }
-            }
-        }
-        entries
+    /// The network endpoints the kernel side needs for `holder`. See [`net_entries`].
+    pub fn net_entries(&self, holder: Holder) -> BTreeMap<(Ipv4Addr, Option<u16>), CapabilityId> {
+        net_entries(self.held_by(holder))
     }
 
     fn insert(
@@ -196,8 +166,12 @@ impl CapabilityStore {
     }
 }
 
-/// Rejects rights that are empty or make no sense for the resource.
+/// Rejects rights that are empty or make no sense for the resource, and resources the kernel side
+/// cannot represent.
 fn check_rights(resource: &Resource, rights: Rights) -> Result<(), CapError> {
+    if matches!(resource, Resource::Net { port: Some(0), .. }) {
+        return Err(CapError::PortZero);
+    }
     if rights.is_empty() {
         return Err(CapError::NoRights);
     }
@@ -209,7 +183,7 @@ fn check_rights(resource: &Resource, rights: Rights) -> Result<(), CapError> {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::Ipv4Addr, path::Path};
+    use std::path::Path;
 
     use super::*;
     use crate::{AbsPath, ToolCallId};
@@ -431,6 +405,38 @@ mod tests {
         ));
         assert!(!store.check(Holder::Session, &Access::Connect { addr, port: 443 }));
         // Network capabilities have no path patterns.
-        assert!(store.path_entries(CALL).is_empty());
+        assert_eq!(store.path_entries(CALL), BTreeMap::new());
+    }
+
+    #[test]
+    fn network_capabilities_compile_to_their_endpoints() {
+        let mut store = CapabilityStore::new();
+        let addr = Ipv4Addr::new(192, 0, 2, 1);
+        let https = Resource::Net {
+            addr,
+            port: Some(443),
+        };
+        let first = store.mint(CALL, https.clone(), Rights::CONNECT).unwrap();
+        store.mint(CALL, https, Rights::CONNECT).unwrap();
+        let any = store
+            .mint(CALL, Resource::Net { addr, port: None }, Rights::CONNECT)
+            .unwrap();
+        store.mint(CALL, subtree("/work"), Rights::READ).unwrap();
+
+        let expected = BTreeMap::from([((addr, Some(443)), first), ((addr, None), any)]);
+        assert_eq!(store.net_entries(CALL), expected);
+    }
+
+    /// The kernel side uses port zero for "any port", so a capability for port zero would be
+    /// stored as one for every port.
+    #[test]
+    fn port_zero_cannot_be_named() {
+        let mut store = CapabilityStore::new();
+        let endpoint = Resource::Net {
+            addr: Ipv4Addr::LOCALHOST,
+            port: Some(0),
+        };
+        let result = store.mint(CALL, endpoint, Rights::CONNECT);
+        assert!(matches!(result, Err(CapError::PortZero)));
     }
 }

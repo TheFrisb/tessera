@@ -318,6 +318,24 @@ proptest! {
         }
     }
 
+    /// Invariant 4 for the network: the kernel looks for the exact endpoint, then for the address
+    /// with any port.
+    #[test]
+    fn check_agrees_with_the_two_endpoint_lookups(
+        ops in ops(),
+        holder in holder(),
+        targets in vec((addr(), select(vec![80_u16, 443, 8080])), 1..10),
+    ) {
+        let store = build(&ops);
+        let entries = store.net_entries(holder);
+        for (addr, port) in targets {
+            let found = entries.contains_key(&(addr, Some(port)))
+                || entries.contains_key(&(addr, None));
+            let access = Access::Connect { addr, port };
+            prop_assert_eq!(found, store.check(holder, &access));
+        }
+    }
+
     /// Every pattern handed to the kernel fits its key, and belongs to a capability of the holder.
     #[test]
     fn compiled_entries_are_well_formed(ops in ops(), holder in holder()) {

@@ -41,6 +41,10 @@ pub enum CapError {
         rights: Rights,
     },
 
+    /// A network capability named port zero, which the kernel side uses for "any port".
+    #[error("a capability cannot name port 0")]
+    PortZero,
+
     /// No capability with this id exists. It may have been revoked.
     #[error("capability {0} does not exist")]
     Unknown(CapabilityId),

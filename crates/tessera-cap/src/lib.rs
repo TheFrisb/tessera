@@ -20,6 +20,7 @@
 //! shares.
 
 mod capability;
+mod compile;
 mod error;
 mod path;
 mod resource;
@@ -28,9 +29,10 @@ mod store;
 
 pub use self::{
     capability::{Capability, CapabilityId, Holder, ToolCallId},
+    compile::{PathEntry, net_entries, path_entries},
     error::CapError,
     path::{AbsPath, PathScope},
     resource::{Access, Resource},
     rights::Rights,
-    store::{CapabilityStore, PathEntry},
+    store::CapabilityStore,
 };
