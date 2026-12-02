@@ -8,8 +8,9 @@ write or execute, which hosts it may connect to). eBPF programs on Linux Securit
 enforce them in the kernel, and the harness can grant or revoke a capability while the tool is
 still running.
 
-**Status:** early prototype. A first eBPF program reports file opens made by processes in a
-managed cgroup. Nothing is enforced yet.
+**Status:** early prototype. An eBPF program on the `file_open` hook allows or denies file opens
+made by processes in a managed cgroup according to path capabilities, and the capability model
+exists as a library. The two are not connected yet, and there is no agent.
 
 ## Where to start
 

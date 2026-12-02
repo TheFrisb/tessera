@@ -93,12 +93,21 @@ Program execution is the `EXEC` right on a `File` resource, not a third kind of 
 | `revoke(id)` | The user (`/revoke`) and the harness (end of a call) | Removes the capability and every descendant. Returns the removed ids so the kernel can be updated |
 | `check(holder, access)` | The userspace guard and tests | Same answer the kernel would give |
 
+Authority only adds up. What a holder may do to a resource is the union of the rights of all its
+capabilities that cover the resource. No capability takes anything away, so there are no deny
+rules and no order of evaluation to reason about.
+
 ### Invariants, each with a property test
 
 1. A derived capability never grants more than its parent.
 2. After `revoke(c)`, no descendant of `c` exists.
 3. The kernel entries for a holder depend only on that holder's capabilities.
-4. `check` in userspace and the kernel lookup agree on allow or deny (integration test).
+4. `check` in userspace and the kernel lookup agree on allow or deny. The property test runs
+   `check` against a model of the kernel's lookup (longest prefix over the compiled entries); the
+   kernel tests confirm that the real lookup behaves like the model.
+
+The tests are in `crates/tessera-cap/tests/properties.rs`. Each builds a store from a random
+sequence of mint, attenuate and revoke operations and then asserts the invariant.
 
 ### From session to tool call
 
@@ -153,7 +162,8 @@ No policy language. A list of grants is the whole format.
 | `PATH_CAPS` | LPM trie | cgroup id (8 bytes) followed by path bytes (up to 248) | rights, capability id |
 | `NET_CAPS` | Hash | cgroup id, IPv4 address, port | rights, capability id |
 | `SETTINGS` | Array, 1 entry | | global mode: audit or enforce; whether to report allows |
-| `SCRATCH` | Per-CPU array, 1 entry | | 4 KiB buffer for path strings |
+| `SCRATCH` | Hash, 256 entries | thread id | Working memory for one hook invocation: the lookup key with a 4 KiB path buffer, and an event being built. An entry exists only while its invocation runs |
+| `BLANK_SCRATCH` | Array, 1 entry | | Zeroes, never written. A new `SCRATCH` entry is a copy of it |
 | `EVENTS` | Ring buffer | | fixed-size decision records |
 
 A cgroup's id is the inode number of its directory under `/sys/fs/cgroup`, so userspace gets it
@@ -171,9 +181,18 @@ matched in full; the path part is matched as a prefix.
 
 The lookup key is the resolved path including its terminating NUL. Storing the NUL in exact
 entries and a trailing slash in subtree entries means `/work` can never match `/work-evil`.
-Longest match wins, so a more specific grant can reduce rights inside a broader one. Paths longer
-than 248 bytes can only be matched by their first 248 bytes; grants longer than that are rejected
-when minted.
+The kernel lets the longest matching entry decide alone. Authority adds up, however, so the
+harness writes into each entry the rights of every capability of that cgroup that covers the
+whole of the entry's pattern, not only those of the capability the pattern comes from. All
+patterns that match one path are prefixes of one another, so the longest has collected the rights
+of all of them, and one lookup gives the union. Without this step, write access to `/work/out`
+would silently take away the read access the same holder has to `/work`; with a rule that a
+narrower entry simply wins, a tool call could also be handed more than the session effectively
+has. `CapabilityStore::path_entries` does the compilation.
+
+A capability may name a path of at most 247 bytes, so that its pattern, one byte longer, fits the
+key. A file whose path is longer than 248 bytes is matched by its first 248 bytes: subtree
+entries still apply to it, exact entries cannot.
 
 ### Hooks
 
@@ -206,11 +225,20 @@ Details for whoever writes these programs:
 - **`bpf_d_path` does not always return a plain path.** A deleted file gets the suffix
   ` (deleted)`. That cannot match a grant, so it is denied; decide when the deny path exists
   whether that breaks any benign task.
-- **The per-CPU scratch buffer is not protected against preemption.** The kernel does not skip an
-  LSM program that is re-entered on the same CPU, so if a managed task is preempted inside the
-  hook and another managed task enters it, the second overwrites the first one's path. Harmless
-  while the hook only reports; to be closed before it enforces (a busy flag in the buffer that
-  makes the second entry fail closed).
+- **Working memory is per thread, not per CPU.** Per-CPU scratch memory is the usual choice, and
+  it is wrong here. The kernel may take the CPU from a task in the middle of an LSM program and
+  give it to another task, and it does not keep that task out of the same program (it does for
+  tracing programs, by skipping them, which a security hook cannot afford). With one buffer per
+  CPU the second invocation overwrites the path the first is about to judge. A busy flag in the
+  buffer does not help: it has to be tested and set in one step, which the BPF target of Rust
+  cannot express, and even then the second invocation could only be denied, which a stress test
+  showed happening to ordinary reads within seconds. So each invocation gets an entry of its own
+  in a hash map keyed by thread id, created on entry and removed on exit. A thread is inside a
+  hook at most once at a time, so the memory is never shared. Found on day 2.
+- **`file_open` sees opens and nothing else.** Changing a file's timestamps, mode or owner,
+  deleting or renaming it are not opens. `touch` on a file that may only be read succeeds: its
+  open is refused, and it then sets the timestamps by path. This is what the `path_*` hooks of
+  the Should tier are for.
 
 ### Decision logic, the same in every hook
 
@@ -443,6 +471,7 @@ the repository folder and is ignored by git. Results chosen for the thesis are c
 | Programs are not pinned | If the harness dies, enforcement stops | Tools are killed with it (`PDEATHSIG`, `cgroup.kill`). Pinning for fail-closed behaviour is future work |
 | Checks happen when a file is opened or a connection made | An open file descriptor or an established connection survives revocation | Offer "revoke and kill". Discuss: a descriptor is itself a capability |
 | Files are named by path | Hardlinks and altered mount layouts could alias a path | `path_link` and `userns_create` are denied in the sandbox; the host keeps `fs.protected_hardlinks=1` |
+| Only opens are checked until the `path_*` hooks exist | A tool can delete or rename a file it cannot open, and change its timestamps and mode where ordinary permissions allow | Should tier. If it is cut, state the gap |
 | File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths) |
 | `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right | `mmap_file` hook, stretch |
 | Unconnected UDP, DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default; `socket_sendmsg` hook, stretch |
@@ -475,10 +504,10 @@ inside the test VM. Nothing has been loaded on the host itself yet.
 | S1 | The pinned nightly and `bpf-linker` build an LSM program, and it attaches on kernel 7.3 | Confirmed, day 1 | Move the nightly date; check the bpf-linker and LLVM versions |
 | S2 | The verifier accepts `file + offset` as the argument to `bpf_d_path` when the offset is a read-only global | Confirmed, day 1 | Generate the offsets at build time from the build machine's BTF. Last resort: a small C shim compiled with clang, as the Bombini project does |
 | S3 | Opens made by the kernel for `execve` carry `__FMODE_EXEC` in `f_flags` | Confirmed, day 1: the program and its ELF interpreter are both reported with the execute right only | Use `bprm_check_security` for execution |
-| S4 | An LPM trie with a 256-byte key works through Aya on both sides | Open, day 2 | Shorten the path part of the key |
+| S4 | An LPM trie with a 256-byte key works through Aya on both sides | Confirmed, day 2. The key is built in place: the key's head and the path buffer are adjacent in the working memory, so the resolved path is never copied | Shorten the path part of the key |
 | S5 | A cgroup created under `/sys/fs/cgroup/tessera/` is left alone by systemd | Open, day 3. A cgroup directly under the root works in the VM, which runs no systemd | Create it inside a delegated scope (`systemd-run --scope -p Delegate=yes`) |
 | S6 | `bpf_d_path` is accepted in the `path_*` hooks used | Open, Should tier | Drop the hooks where it is not; note the gap |
-| S7 | A busy flag in the per-CPU scratch buffer closes the preemption race without spurious denials in normal use | Open, day 2 | Resolve the path into ring-buffer memory reserved per event |
+| S7 | An invocation that is interrupted half way is never judged by another invocation's path, and is not denied for being interrupted | The planned busy flag was refuted on day 2: under 16 processes on one CPU it denied ordinary reads in every run. Replaced by working memory per thread, which passes the same test | Resolve the path into ring-buffer memory reserved per event |
 
 ## 12. Room to grow
 
@@ -497,7 +526,8 @@ The design leaves these open without committing to them:
 ## 13. Reading before writing kernel-side code
 
 - [Bombini](https://github.com/bombinisecurity/bombini): Rust and Aya 0.16 with about 25 LSM
-  hooks. The closest living example of path prefixes in an LPM trie and a per-CPU path buffer.
+  hooks. The closest living example of path prefixes in an LPM trie and a per-CPU path buffer
+  (which this project had to move away from, see section 5).
 - [aya-template](https://github.com/aya-rs/aya-template): project layout. It pins older Aya
   versions; raise them by hand.
 - [Aya integration tests](https://github.com/aya-rs/aya/blob/aya-v0.16.0/test/integration-test/src/tests/lsm.rs): a minimal LSM program and loader.
