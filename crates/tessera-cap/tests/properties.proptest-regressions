@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d1bd8222639c295051743fd04f5df0b6308c49f0638a5c292a5a241026be350d # shrinks to ops = [Mint(Session, File { path: AbsPath("/"), scope: Exact }, READ), Mint(Session, File { path: AbsPath("/"), scope: Exact }, READ), Mint(Session, File { path: AbsPath("/"), scope: Subtree }, READ | WRITE), Mint(Session, File { path: AbsPath("/a"), scope: Subtree }, READ), Mint(Session, File { path: AbsPath("/"), scope: Exact }, READ), Mint(Session, File { path: AbsPath("/"), scope: Exact }, READ)], holder = Session, targets = [("/a", WRITE)]
+cc 23d0e76e04d4982cb853f7b159dfefceace396728683ca2bd0b3538718d6d4c4 # shrinks to ops = [Mint(Session, File { path: AbsPath("/b"), scope: Exact }, READ | WRITE), AttenuateAnyhow(Index(0), Session, File { path: AbsPath("/"), scope: Exact }, READ)], attempts = [Open("/", READ)]
+cc 628ff798aa0dfa13a0622db09cc498b046de6b941ee4ed700d04cb61fc962f3e # shrinks to ops = [Mint(Session, File { path: AbsPath("/"), scope: Exact }, READ), Mint(Session, File { path: AbsPath("/"), scope: Subtree }, READ), AttenuateInside(Index(9223372036854775808), Session, [], Exact, READ), AttenuateInside(Index(6148914691236517206), Session, [], Subtree, READ), AttenuateInside(Index(13835058055282163712), Session, [], Exact, READ), Mint(Session, File { path: AbsPath("/"), scope: Exact }, READ), Mint(Session, File { path: AbsPath("/"), scope: Exact }, READ), Revoke(Index(2635249153387078803))], attempts = [Open("/", READ)]
