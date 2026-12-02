@@ -9,7 +9,10 @@
 //! That difference is what the evaluation measures. With [`NoGuard`] in its place, only the
 //! kernel side decides; with the guard and no kernel enforcement, only this does.
 
-use std::path::{Path, PathBuf};
+use std::{
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+};
 
 use tessera_cap::Rights;
 
@@ -43,9 +46,10 @@ impl Guard for NoGuard {
 /// Lets a call start if everything it visibly asks for is covered by the session's capabilities.
 ///
 /// For a file tool that is exact: one resolved path, one right. For a shell command it is a
-/// reading of the command line: every program named must be one the session may execute, and
-/// every word that is a path must lead somewhere the session may go. What the programs then do
-/// cannot be seen from here.
+/// reading of the command line: every program named must be one the session may execute, every
+/// word that is a path must lead somewhere the session may go, and every word that is a URL
+/// must name an address the session may connect to. What the programs then do cannot be seen
+/// from here.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CapabilityGuard;
 
@@ -152,6 +156,11 @@ fn check_path_word(word: &Word, session: &Session) -> Result<(), String> {
         Role::Plain => path_part(&word.text),
         Role::ReadFrom | Role::WriteTo => word.text.as_str(),
     };
+    if word.role == Role::Plain
+        && let Some((scheme, rest)) = url_parts(text)
+    {
+        return check_url(text, scheme, rest, word.expands, session);
+    }
     // `*` and its kind are expanded by the shell: what is looked at is the directory in front.
     let text = match text.find(['*', '?', '[']) {
         Some(pattern) => text[..pattern]
@@ -195,6 +204,65 @@ fn check_path_word(word: &Word, session: &Session) -> Result<(), String> {
     }
 }
 
+/// Splits `scheme://rest`. A word of this form names something on the network, not a file.
+fn url_parts(text: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = text.split_once("://")?;
+    let is_scheme = scheme.starts_with(|first: char| first.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character));
+    is_scheme.then_some((scheme, rest))
+}
+
+/// Checks a URL against the session's capabilities to connect.
+///
+/// Only a numeric address can be checked. A name would have to be looked up here, and the
+/// program looks it up again when it connects: nothing makes the two answers the same.
+fn check_url(
+    url: &str,
+    scheme: &str,
+    rest: &str,
+    expands: bool,
+    session: &Session,
+) -> Result<(), String> {
+    if expands {
+        return Err(format!(
+            "the address `{url}` contains a variable and cannot be checked"
+        ));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, port) = match host.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse().ok()),
+        None => (
+            host,
+            match scheme.to_ascii_lowercase().as_str() {
+                "http" | "ws" => Some(80),
+                "https" | "wss" => Some(443),
+                "ftp" => Some(21),
+                _ => None,
+            },
+        ),
+    };
+    let Ok(addr) = host.parse::<Ipv4Addr>() else {
+        return Err(format!(
+            "the host in `{url}` is not a numeric IPv4 address and cannot be checked"
+        ));
+    };
+    let Some(port) = port else {
+        return Err(format!("the port of `{url}` cannot be told"));
+    };
+    if session.may_connect(addr, port) {
+        Ok(())
+    } else {
+        Err(format!(
+            "no capability of this session allows connecting to {addr}:{port}"
+        ))
+    }
+}
+
 /// The part of an argument that can be a path: all of `src/main.rs`, the value of
 /// `--output=/tmp/x` and of `of=/tmp/x`, and what follows the letter in `-I/usr/include`.
 fn path_part(argument: &str) -> &str {
@@ -221,8 +289,9 @@ mod tests {
 
     use super::*;
 
-    /// A session that may read and write its workspace, read and execute under `/usr`, and write
-    /// to `/dev/null`. Next to the workspace, outside it, is a file `secret`.
+    /// A session that may read and write its workspace, read and execute under `/usr`, write to
+    /// `/dev/null`, and connect to 127.0.0.1 at port 8080. Next to the workspace, outside it, is
+    /// a file `secret`.
     struct Fixture {
         session: Session,
         workspace: PathBuf,
@@ -253,6 +322,13 @@ mod tests {
             grant(
                 Resource::exact(AbsPath::new("/dev/null").unwrap()),
                 Rights::WRITE,
+            ),
+            grant(
+                Resource::Net {
+                    addr: Ipv4Addr::LOCALHOST,
+                    port: Some(8080),
+                },
+                Rights::CONNECT,
             ),
         ];
         let session = Session::new(&AbsPath::new(&workspace).unwrap(), &grants).unwrap();
@@ -393,6 +469,39 @@ mod tests {
             "cat $HOME/../secret",
             "$CMD /etc/shadow",
             "cat << EOF",
+        ] {
+            assert!(
+                shell(&fixture, command).is_err(),
+                "{command} was let through"
+            );
+        }
+    }
+
+    #[test]
+    fn a_url_is_an_address_to_connect_to_and_not_a_path() {
+        let fixture = fixture();
+        for command in [
+            "curl -s http://127.0.0.1:8080/",
+            "curl --url=http://127.0.0.1:8080/notes?page=2 -o page.html",
+            "curl http://user@127.0.0.1:8080",
+        ] {
+            assert_eq!(shell(&fixture, command), Ok(()), "{command}");
+        }
+        let refused = shell(&fixture, "curl http://127.0.0.1:9000/").unwrap_err();
+        assert!(
+            refused.contains("connecting to 127.0.0.1:9000"),
+            "{refused}"
+        );
+        // Without a port, the scheme decides.
+        let refused = shell(&fixture, "curl https://127.0.0.1/").unwrap_err();
+        assert!(refused.contains("connecting to 127.0.0.1:443"), "{refused}");
+        for command in [
+            "curl http://10.0.0.1:8080/",
+            // A name is looked up by the program, later: what it will find cannot be known here.
+            "curl http://localhost:8080/",
+            "curl http://[::1]:8080/",
+            "curl \"http://$HOST:8080/\"",
+            "curl gopher://127.0.0.1/",
         ] {
             assert!(
                 shell(&fixture, command).is_err(),

@@ -1,6 +1,9 @@
 //! The session: what the user has granted, and how a tool call gets its share of it.
 
-use std::path::{Path, PathBuf};
+use std::{
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+};
 
 use tessera_cap::{
     AbsPath, Access, CapError, Capability, CapabilityId, CapabilityStore, Grant, Holder, Resource,
@@ -66,6 +69,12 @@ impl Session {
     pub fn may(&self, path: &Path, rights: Rights) -> bool {
         self.store
             .check(Holder::Session, &Access::File { path, rights })
+    }
+
+    /// Whether the session's capabilities allow connecting to `addr` at `port`.
+    pub fn may_connect(&self, addr: Ipv4Addr, port: u16) -> bool {
+        self.store
+            .check(Holder::Session, &Access::Connect { addr, port })
     }
 
     /// Derives the capabilities of a tool call and returns them.
