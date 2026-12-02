@@ -3,7 +3,7 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
-doc-valid-idents = ["eBPF", "LSM", "cgroup", ".."]
+doc-valid-idents = ["eBPF", "LSM", "cgroup", "OpenAI", "OpenRouter", ".."]
 disallowed-methods = [
   { path = "std::thread::sleep", reason = "blocks the async runtime; use tokio::time::sleep" },
 ]

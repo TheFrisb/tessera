@@ -21,6 +21,7 @@ mod event;
 mod guard;
 mod log;
 mod model;
+mod openai;
 mod path;
 mod replay;
 mod run;
@@ -37,6 +38,7 @@ pub use self::{
     guard::{CapabilityGuard, Guard, NoGuard},
     log::{RunId, RunInfo, RunLog},
     model::{ChatRequest, ChatResponse, Message, ModelProvider, ToolDefinition, ToolRequest},
+    openai::OpenAiCompatProvider,
     path::resolve,
     replay::ReplayProvider,
     session::Session,

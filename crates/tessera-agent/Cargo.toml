@@ -12,6 +12,7 @@ tessera-enforcer = { workspace = true }
 
 async-trait = { workspace = true }
 jiff = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -22,6 +23,7 @@ uuid = { workspace = true }
 tessera-common = { workspace = true }
 
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true
