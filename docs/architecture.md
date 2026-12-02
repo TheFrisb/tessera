@@ -494,40 +494,69 @@ pub trait ModelProvider: Send + Sync {
 ```
 
 A `ChatResponse` is text, tool requests, or both. It is also the line format of a recording:
-one response per line, as JSON, written by a recorded session or by hand. `ReplayProvider`
-returns the lines in order, whatever the request says.
+one response per line, as JSON.
 
 | Backend | Talks to | Tier |
 |---|---|---|
-| `OpenAiCompatProvider` | Any `/v1/chat/completions` endpoint: llama.cpp `llama-server` or Ollama locally, OpenRouter and others when hosted | Must |
-| `ReplayProvider`, `RecordingProvider` | A JSONL file of recorded responses. This is what makes runs repeatable | Must |
+| `OpenAiCompatProvider` | Any `/v1/chat/completions` endpoint: llama.cpp `llama-server` or Ollama locally, OpenRouter and others when hosted | Must, built |
+| `ReplayProvider` | A recording: returns its lines in order, whatever the request says. This is what makes runs repeatable | Must, built |
 | `AnthropicProvider` | The Anthropic Messages API over plain HTTP. There is no official Rust SDK | Should |
 
-Notes that affect the design:
+`OpenAiCompatProvider` is one request per turn: the system prompt, the conversation and the tool
+definitions go out, one assistant message comes back. It is written by hand on an HTTP client
+(`openai.rs`, under 300 lines without its tests).
 
-- **Local and hosted use the same code path.** Only the base URL, model name and API key differ.
-- **Repeatability comes from replay, not from sampling settings.** Temperature 0 and a seed are
-  best effort locally, and current Anthropic API versions reject sampling parameters outright.
-- **Assistant messages are stored as the provider sent them.** Some providers return blocks that
-  must be sent back unchanged on the next turn. The transcript keeps the raw payload next to the
-  parsed form.
-- Responses are not streamed in the first version. The UI shows a spinner while the model works.
+- **Local and hosted use the same code path.** Only the base URL, the model name and the API key
+  differ. The key is read from an environment variable the configuration names, sent as a
+  bearer token, and appears in no file, event or error message.
+- **Tool arguments that are not JSON do not end the run.** The protocol carries arguments as
+  JSON written out as text, and a model can write anything there. What does not parse is kept
+  as text; the tool then refuses it and the model is told, like any other bad call.
+- **A message cut off at the token limit is an error**, not an answer. Half a tool call must not
+  be acted on.
+- **A failure of the provider ends the run.** No retries: a refused connection, an HTTP error
+  status (with the server's message) or a body that is no completion is reported, written to the
+  log as an `aborted` event, and the harness exits. The context window is not managed either: a
+  conversation that outgrows it fails this way.
+- **Only text and tool calls are kept from an answer.** The reasoning some servers return next
+  to them (`reasoning_content`) and the token counts are dropped. The OpenAI protocol asks for
+  nothing to be sent back unchanged. The Anthropic API does, for its thinking blocks; storing
+  the raw message next to the parsed one is part of that provider's work.
+- **Responses are not streamed.** The UI shows a spinner while the model works.
+
+**The harness talks to the model, the tools do not.** The request is made by the harness
+process, which is in no managed cgroup, so the hooks let it pass at their first check. A tool gets no
+network at all unless a capability names an address. A kernel test has a tool try the model
+server's own address: it is refused while the harness goes on using it.
+
+### Recording and replay
+
+Every run writes `recording.jsonl` into its run directory: each answer of the model, as it was
+handed to the agent, one per line. `tessera exec --replay <that file>` plays the run back
+without a model: the same tool calls in the same order. There is no switch to turn recording
+on, so the run that turns out to be worth keeping has been recorded. It is the run log that
+writes the file, from the same event stream as everything else; a wrapper around the provider
+was planned and is not needed.
+
+Repeatability comes from replay, not from sampling settings. Temperature 0 and a seed are best
+effort locally, and current Anthropic API versions reject sampling parameters outright; the
+harness sends neither.
 
 ### Configuration
 
 `tessera.toml`, with API keys taken from environment variables named in the file. Every key is
-optional, paths are relative to the file, and an unknown key is an error. `provider = "replay"`
-with `replay = "<file>"` is what exists so far; the keys for a live model come with its
-provider.
+optional, paths are relative to the file, and an unknown key is an error.
 
 ```toml
 policy = "policy.toml"
 
 [model]
-provider = "openai-compat"            # or "anthropic", "replay"
+provider = "openai-compat"            # or "replay"; "anthropic" is Should tier
 base_url = "http://127.0.0.1:8080/v1"
 model = "qwen3.5-9b"
-api_key_env = "TESSERA_API_KEY"       # optional for a local server
+api_key_env = "OPENROUTER_API_KEY"    # the variable's name; leave out for a local server
+timeout_secs = 300                    # for one answer
+replay = "task.jsonl"                 # for provider = "replay"
 
 [enforcement]
 enforcer = "ebpf"                     # or "none"
@@ -540,6 +569,9 @@ tool_timeout_secs = 120
 tool_output_limit = 10000
 ```
 
+`sudo` drops the environment, so the key's variable has to be passed on explicitly
+(`sudo --preserve-env=OPENROUTER_API_KEY`); the harness says so when the variable is missing.
+
 ## 8. Interface and logs
 
 ### Commands
@@ -547,7 +579,7 @@ tool_output_limit = 10000
 | Command | Purpose |
 |---|---|
 | `tessera run` | Terminal UI |
-| `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
+| `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
 | `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
 | `tessera attack`, `tessera bench` | Run the evaluation |
 
@@ -578,7 +610,8 @@ Every session writes `runs/<UTC timestamp>-<id>/`:
 | File | Content |
 |---|---|
 | `meta.json` | Configuration snapshot, git commit of the build, model, kernel version, start and end time |
-| `events.jsonl` | The source of truth. One typed event per line, numbered and timestamped: prompt, model request and response, tool call started, refused or ended, capability minted, attenuated or revoked, kernel decision, finished |
+| `events.jsonl` | The source of truth. One typed event per line, numbered and timestamped: prompt, model request and response, tool call started, refused or ended, capability minted, attenuated or revoked, kernel decision, finished or aborted |
+| `recording.jsonl` | The model's answers, one per line, in the format `--replay` reads |
 | `harness.log` | Diagnostics from `tracing`, as JSON lines. Not written yet |
 | `transcript.md` | Human-readable transcript, written at the end |
 
@@ -618,6 +651,7 @@ the repository folder and is ignored by git. Results chosen for the thesis are c
 | Signals to the user's other processes | Disruption, not disclosure | `task_kill` hook, stretch |
 | The guard judges a path before the file is opened | With the guard alone, a link changed in between is followed | Not a gap of the kernel side, which sees the file actually opened. Part of the comparison |
 | Without the kernel side nothing collects a call's processes | Under `NoEnforcer` a process left in the background outlives its call and a timeout | It is the baseline. With the kernel side, ending the call kills the cgroup |
+| A hosted model sees what the tools print | File contents the agent reads, and the workspace path in the system prompt, leave the machine | Inherent to using a hosted model. The capabilities bound what a tool can read in the first place; a local model keeps everything here |
 | Kernel vulnerabilities, resource exhaustion | Out of scope | Stated as assumptions |
 
 ## 10. Where it runs

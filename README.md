@@ -10,17 +10,21 @@ still running.
 
 **Status:** early prototype. `tessera exec` runs a task end to end: the agent loop asks a model
 for tool calls, each call gets a cgroup and capabilities derived from the policy file, and eBPF
-programs allow or refuse what its processes open and connect to. So far the model is a
-recording; a live model and the terminal UI come next.
+programs allow or refuse what its processes open and connect to. The model is a local or
+hosted server that speaks the OpenAI chat completions protocol, or a recording of an earlier
+run. The terminal UI comes next.
 
 ## Try it
 
 ```bash
-just demo-vm          # the scripted demo, in a throwaway virtual machine
+just demo-vm                          # a scripted demo, no model needed
+just ask-vm "Summarise notes.txt."    # the same workspace, with a local model
 ```
 
-[`demo/`](demo/README.md) explains what it shows and how to switch the guard and the kernel side
-on and off. Nothing is loaded on your machine: the eBPF programs run in the VM.
+Both run in a throwaway virtual machine: nothing is loaded on your machine. The second needs
+`llama-server` running ([`docs/prerequisites.md`](docs/prerequisites.md), step 3).
+[`demo/`](demo/README.md) explains what the demo shows, how to switch the guard and the kernel
+side on and off, and how to use a hosted model.
 
 ## Where to start
 
