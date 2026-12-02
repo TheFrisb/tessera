@@ -128,6 +128,17 @@ impl Agent {
     /// Fails if the harness itself cannot go on: the model provider gives no answer, the
     /// enforcer fails, or an event cannot be recorded.
     pub async fn run(&mut self, prompt: &str) -> Result<Outcome, AgentError> {
+        let outcome = self.work(prompt).await;
+        if let Err(error) = &outcome {
+            // So that the log says why it ends here. If the log itself is what failed, this
+            // fails too, and the error that is returned says so.
+            let reason = with_causes(error);
+            self.emit(&Event::Aborted { reason }).ok();
+        }
+        outcome
+    }
+
+    async fn work(&mut self, prompt: &str) -> Result<Outcome, AgentError> {
         self.emit(&Event::Prompt {
             text: prompt.to_owned(),
         })?;
@@ -306,6 +317,18 @@ impl Agent {
     fn emit(&self, event: &Event) -> Result<(), AgentError> {
         self.sink.emit(event).map_err(AgentError::Sink)
     }
+}
+
+/// An error and what caused it, in one line.
+fn with_causes(error: &AgentError) -> String {
+    let mut text = error.to_string();
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        // Writing to a `String` cannot fail.
+        write!(text, ": {error}").ok();
+        cause = error.source();
+    }
+    text
 }
 
 fn system_prompt(session: &Session) -> String {

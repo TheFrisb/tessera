@@ -384,6 +384,12 @@ async fn a_recording_that_runs_out_is_an_error_of_the_harness() {
     let error = fixture.agent.run("Go on.").await.unwrap_err();
 
     assert!(matches!(error, AgentError::ReplayExhausted { recorded: 1 }));
+    // The log says why it ends here.
+    let events = fixture.sink.events();
+    let Some(Event::Aborted { reason }) = events.last() else {
+        panic!("the last event is {:?}", events.last());
+    };
+    assert_eq!(reason, "the recording holds no further response (it has 1)");
 }
 
 #[tokio::test]

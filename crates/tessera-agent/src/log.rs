@@ -4,11 +4,17 @@
 //! |---|---|
 //! | `meta.json` | What ran: configuration, versions, start and end time |
 //! | `events.jsonl` | Every [`Event`], one JSON object per line, numbered and timestamped |
+//! | `recording.jsonl` | What the model answered, one response per line |
 //! | `transcript.md` | The same run for people to read, written when the run ends |
 //!
 //! `events.jsonl` is the source of truth. Each event is written and flushed before the agent
 //! goes on, so the file is complete up to the moment of a crash. The evaluation reads its
 //! numbers from here.
+//!
+//! `recording.jsonl` is what makes a run with a live model repeatable. It is in the format
+//! [`ReplayProvider`](crate::ReplayProvider) reads, so the run can be played back without the
+//! model: same tool calls, in the same order, whatever the model would say today. Every run
+//! leaves one; nothing has to be switched on before the run that turns out to be worth keeping.
 
 use std::{
     fmt::{self, Write as _},
@@ -25,7 +31,7 @@ use serde_json::Value;
 use tessera_enforcer::User;
 use uuid::Uuid;
 
-use crate::{AgentError, Event, EventSink};
+use crate::{AgentError, ChatResponse, Event, EventSink};
 
 /// Names one run: a UTC timestamp, so that runs sort by time, and a few random digits, so that
 /// two runs started in the same second differ.
@@ -105,12 +111,14 @@ pub struct RunLog {
 #[derive(Debug)]
 struct State {
     events: File,
+    recording: File,
     written: u64,
     transcript: String,
 }
 
 impl RunLog {
-    /// Creates `runs_dir/<id>/` with `meta.json` and an empty `events.jsonl`.
+    /// Creates `runs_dir/<id>/` with `meta.json` and empty `events.jsonl` and
+    /// `recording.jsonl`.
     ///
     /// The harness runs as root, and a directory full of root's files inside someone's project
     /// is a nuisance, so everything is handed to `owner` if there is one.
@@ -131,9 +139,14 @@ impl RunLog {
             hand_over(runs_dir, owner)?;
         }
         hand_over(&dir, owner)?;
-        let events_path = dir.join("events.jsonl");
-        let events = File::create(&events_path).map_err(at(&events_path))?;
-        hand_over(&events_path, owner)?;
+        let create = |name: &str| {
+            let path = dir.join(name);
+            let file = File::create(&path).map_err(at(&path))?;
+            hand_over(&path, owner)?;
+            Ok::<File, AgentError>(file)
+        };
+        let events = create("events.jsonl")?;
+        let recording = create("recording.jsonl")?;
 
         let log = Self {
             dir,
@@ -143,6 +156,7 @@ impl RunLog {
             owner,
             state: Mutex::new(State {
                 events,
+                recording,
                 written: 0,
                 transcript: format!("# Tessera run {id}\n"),
             }),
@@ -202,6 +216,18 @@ impl EventSink for RunLog {
         // not buffer: when this returns, the kernel has the line.
         state.events.write_all(text.as_bytes())?;
         state.written += 1;
+        if let Event::ModelResponded {
+            text, tool_calls, ..
+        } = event
+        {
+            let response = ChatResponse {
+                text: text.clone(),
+                tool_calls: tool_calls.clone(),
+            };
+            let mut line = serde_json::to_string(&response).map_err(io::Error::other)?;
+            line.push('\n');
+            state.recording.write_all(line.as_bytes())?;
+        }
         transcribe(event, &mut state.transcript);
         Ok(())
     }
@@ -291,6 +317,7 @@ fn transcribe(event: &Event, transcript: &mut String) {
         } => {
             write!(transcript, "\n*Stopped after {turns} turns, the limit.*\n")
         }
+        Event::Aborted { reason } => write!(transcript, "\n*Ended early: {reason}*\n"),
         _ => Ok(()),
     };
     debug_assert!(written.is_ok(), "writing to a string failed");
@@ -341,6 +368,52 @@ mod tests {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-')
         );
+    }
+
+    #[tokio::test]
+    async fn what_the_model_answered_can_be_played_back() {
+        use crate::{ChatRequest, ModelProvider as _, ReplayProvider, ToolRequest};
+
+        let runs = tempfile::tempdir().unwrap();
+        let log = RunLog::create(runs.path(), &RunId::new(), info(), None).unwrap();
+        let asked = ToolRequest {
+            id: "call-1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: json!({"path": "a.txt"}),
+        };
+        let responses = [
+            ChatResponse {
+                text: Some("I will look.".to_owned()),
+                tool_calls: vec![asked],
+            },
+            ChatResponse {
+                text: Some("It says hello.".to_owned()),
+                tool_calls: Vec::new(),
+            },
+        ];
+        for (turn, response) in (1..).zip(&responses) {
+            log.emit(&Event::ModelRequested { turn, messages: 1 })
+                .unwrap();
+            log.emit(&Event::ModelResponded {
+                turn,
+                text: response.text.clone(),
+                tool_calls: response.tool_calls.clone(),
+                duration_ms: 5,
+            })
+            .unwrap();
+        }
+
+        // Before the run is closed: a run that crashes still leaves what was answered so far.
+        let recording = ReplayProvider::from_file(&log.dir().join("recording.jsonl")).unwrap();
+        let request = ChatRequest {
+            system: String::new(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+        };
+        for response in &responses {
+            assert_eq!(&recording.complete(&request).await.unwrap(), response);
+        }
+        assert!(recording.complete(&request).await.is_err());
     }
 
     #[test]

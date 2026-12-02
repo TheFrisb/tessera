@@ -109,6 +109,12 @@ pub enum Event {
         /// The model's last words.
         text: Option<String>,
     },
+    /// Work on the prompt ended without the agent finishing it: the harness could not go on,
+    /// or the user stopped it.
+    Aborted {
+        /// Why, for a person.
+        reason: String,
+    },
 }
 
 /// Who turned a tool call down.

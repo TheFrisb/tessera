@@ -123,12 +123,13 @@ fn line(event: &Event) -> Option<(String, String)> {
             };
             let said = text
                 .as_deref()
-                .map_or_else(String::new, |text| format!(": {text}"));
+                .map_or_else(String::new, |text| format!(": {}", one_line(text)));
             (
                 "done".to_owned(),
                 format!("{how} after {}{said}", counted(*turns, "turn")),
             )
         }
+        Event::Aborted { reason } => ("stopped".to_owned(), one_line(reason)),
         _ => return None,
     };
     Some(line)
@@ -204,11 +205,16 @@ mod tests {
         })
         .unwrap();
 
+        sink.emit(&Event::Aborted {
+            reason: "the model provider failed: no answer".to_owned(),
+        })
+        .unwrap();
+
         let written = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
         assert_eq!(
             written,
             "prompt    Read the notes. [...]\nresult 2  exit code 0 [...] (3 ms)\ndone      \
-             completed after 2 turns: Done.\n"
+             completed after 2 turns: Done.\nstopped   the model provider failed: no answer\n"
         );
     }
 }
