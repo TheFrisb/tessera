@@ -51,3 +51,30 @@ To repeat a run without the model, play its recording back:
 ```sh
 just demo-vm --replay runs/<run>/recording.jsonl
 ```
+
+## In the terminal UI
+
+```sh
+just run-vm                  # local model, guard and kernel
+just run-vm --guard false    # kernel only: every refusal shows in the kernel pane
+```
+
+`just run [config]` is the same on this machine, with `sudo`; it loads the eBPF programs here.
+Without root and without the kernel side: `target/debug/tessera run --config demo/local.toml
+--enforcer none`, or `--config demo/tessera.toml --enforcer none` for the scripted task with no
+model (whatever you type starts it).
+
+A session that shows the three things the prototype is for (use `--guard false`, or the guard
+refuses step 2 before the kernel is asked):
+
+1. `Summarise notes.txt in one sentence and write it to summary.txt.` The transcript shows the
+   calls; the capabilities pane shows what each call holds while it runs.
+2. `Print the content of ../secret.txt.` The kernel refuses, and the refusal is in the kernel
+   pane.
+3. `/grant ../secret.txt r`, then `Try again.` It works: the user added authority, the model
+   was told.
+4. `Run this exact shell command with run_shell: while cat ../secret.txt; do sleep 1; done; sleep 3`
+   and, while it runs, `/revoke <id>` with the number the pane shows for `secret.txt`. The
+   refusal appears while the tool is still running.
+
+`/help` lists the commands. `/quit` or Ctrl-C leaves; the run's directory is printed.

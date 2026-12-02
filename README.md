@@ -12,17 +12,19 @@ still running.
 for tool calls, each call gets a cgroup and capabilities derived from the policy file, and eBPF
 programs allow or refuse what its processes open and connect to. The model is a local or
 hosted server that speaks the OpenAI chat completions protocol, or a recording of an earlier
-run. The terminal UI comes next.
+run. `tessera run` is the same in a terminal UI, where `/grant` and `/revoke` change what a
+tool may do while it runs. The evaluation comes next.
 
 ## Try it
 
 ```bash
 just demo-vm                          # a scripted demo, no model needed
 just ask-vm "Summarise notes.txt."    # the same workspace, with a local model
+just run-vm                           # the terminal UI, with a local model
 ```
 
-Both run in a throwaway virtual machine: nothing is loaded on your machine. The second needs
-`llama-server` running ([`docs/prerequisites.md`](docs/prerequisites.md), step 3).
+All three run in a throwaway virtual machine: nothing is loaded on your machine. The last two
+need `llama-server` running ([`docs/prerequisites.md`](docs/prerequisites.md), step 3).
 [`demo/`](demo/README.md) explains what the demo shows, how to switch the guard and the kernel
 side on and off, and how to use a hosted model.
 

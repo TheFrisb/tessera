@@ -135,8 +135,8 @@ because the call holds a capability for one exact file and the hook sees the fil
 opened. For a check made only in the harness it is a race.
 
 Changes at session level during a running shell call are pushed to that call's cgroup at once
-(`update_call`; the command that triggers it comes with the UI). This is the behaviour static
-sandboxes cannot offer, and experiment E2 measures it.
+(`update_call`, called by the agent when the user types `/grant` or `/revoke`; section 7). This
+is the behaviour static sandboxes cannot offer, and experiment E2 measures it.
 
 ### Policy file
 
@@ -418,6 +418,47 @@ A tool that fails, a call the guard refuses and an operation the kernel denies a
 errors: the model is told and decides what to do. An error (`AgentError`) means the harness
 could not do its own work, and the run stops.
 
+### Commands while the agent works
+
+`Agent::run(prompt)` does one task and is what `tessera exec` calls. A user interface calls
+`Agent::serve(commands)` instead and sends `Command`s over a channel:
+
+```rust
+pub enum Command {
+    Prompt(String),
+    Grant { resource: Resource, rights: Rights },
+    Revoke(CapabilityId),
+}
+```
+
+The agent stays the only owner of the session: the UI holds no lock on it and no copy of it.
+The agent waits in two places, for the model's answer and for a tool's process, and in both it
+also waits for a command (`tokio::select!`). So a grant or a revocation is carried out the
+moment it arrives:
+
+| Command | Session | A call in progress |
+|---|---|---|
+| `Grant` | A capability is minted for the session | A shell call holds the whole session, so a capability is derived for it and pushed to its cgroup (`update_call`). A file-tool call holds one file and is not widened |
+| `Revoke(id)` | The capability and everything derived from it are removed. Only a capability of the session can be named | If the call held something derived from it, the call's cgroup is updated: the tool loses the access at its next open or connect |
+| `Prompt` | | Waits until the work in progress has ended |
+
+The kernel is updated first and the event is written second, so the time between the user's
+word and its effect does not include a write to the log. A change that cannot be made (an
+unknown id, rights that do not fit the resource) is the user's mistake, not a failure: it
+becomes a `control_rejected` event and nothing changes.
+
+While a tool runs, the agent asks the enforcer for the kernel's reports every 200 ms and emits
+them. A refusal caused by a revocation is therefore on the screen while the tool is still
+running. A tool that ends sooner is never asked in between.
+
+The model is told what the user changed: the next prompt it receives starts with one sentence
+listing the grants and revocations since its last answer. Without it the model keeps to the
+system prompt's "a refusal is final" and does not try again after a grant. The log has the
+prompt as the user typed it.
+
+If the model gives no answer, the work on that prompt ends (`aborted`) and `serve` goes on to
+the next command: the conversation is still well-formed. Any other error ends `serve`.
+
 ### Tools
 
 A `Tool` does nothing itself. It reads the model's arguments and returns a `Plan`: the program
@@ -578,7 +619,7 @@ tool_output_limit = 10000
 
 | Command | Purpose |
 |---|---|
-| `tessera run` | Terminal UI |
+| `tessera run` | Terminal UI. Takes the options of `exec` except `--prompt`. Needs a terminal |
 | `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
 | `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
 | `tessera attack`, `tessera bench` | Run the evaluation |
@@ -598,10 +639,42 @@ tool_output_limit = 10000
 └ both · enforce · qwen3.5-9b · turn 3/20 ─┘└─────────────────────────────┘
 ```
 
-Slash commands: `/grant <spec>`, `/revoke <id>`, `/caps`, `/mode audit|enforce`, `/help`, `/quit`.
+As built, the status line is a line of its own under the panes and starts with what the agent
+is doing (`⠋ call 3 is running · both · enforce · qwen3.5-9b · turn 3/20`); the capabilities
+pane lists the session's capabilities and, while a call runs, the call's own under `Call N`;
+a kernel event is one entry, `DENY call 3: open /path (r) by cat`, coloured by its verdict.
+A line that does not start with a slash is a task for the agent.
 
-Structure: one application state, one `Action` enum, one `update` function. A single
-`tokio::select!` loop reads terminal input, agent events, kernel events and a render tick.
+| Command | Does |
+|---|---|
+| `/grant <path> <rights>` | Rights are the letters the pane shows: `r`, `w`, `x`. The path is relative to the workspace and is resolved like a tool's path (`path::resolve`); ending in `/**` it means a folder and all below it |
+| `/grant <host[:port]> c` | One capability per IPv4 address of the host, as in the policy file |
+| `/revoke <id>` | The number in the capabilities pane |
+| `/help`, `/quit` | Ctrl-C quits too; PageUp and PageDown scroll the transcript |
+
+`/caps` and `/mode` are not built: the pane shows the capabilities, and changing the mode of a
+running enforcer would need a new enforcer method that nothing else uses.
+
+Structure (`crates/tessera/src/tui/`):
+
+| File | Content |
+|---|---|
+| `state.rs` | `State`: what the screen shows that comes from events, and `apply(&Event)`. No terminal types |
+| `sink.rs` | `UiSink`, an `EventSink`: applies the event to the state under a lock and asks for a redraw. No queue between the agent and the screen |
+| `command.rs` | Reads a line of input |
+| `view.rs` | `draw(frame, state, input, view)`, and the hand-written `wrap` |
+| `mod.rs` | The loop: one `tokio::select!` over a key, a change to the state, the spinner's tick (only while the agent is busy), and the signals that mean "go away" |
+
+The agent and the UI are two futures on the one thread everything runs on (`run.rs`,
+`select!`): the UI ends when the user quits, the agent only when the harness cannot go on, and
+either ends both. Nothing is spawned, because tools must be started from a thread that outlives
+them (section 6). Everything that can fail for a reason the user should read (configuration,
+policy, loading the eBPF programs) happens before the terminal is taken over. Quitting while
+the agent works leaves `aborted: interrupted` as the log's last event; dropping the enforcer
+kills the tool and removes the cgroups.
+
+`exec` and `run` share `setup.rs`, which reads the command line, the configuration and the
+policy and puts the parts of a run together.
 
 ### Run directory
 
