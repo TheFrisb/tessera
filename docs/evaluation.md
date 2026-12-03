@@ -488,7 +488,8 @@ One extra row: **call setup cost**, the time to create the per-call cgroup, writ
 capabilities and start the process, against a plain process start.
 
 Published figures to set the results beside: ActPlane 1.9% to 8.4%; Tetragon 1.68% on a kernel
-build; BPFContain 0.1% to 1.2% on a kernel build and up to 16.8% on file creation; bpfbox up to
+build (reportedly the vendor's own figure, and for *observing* program starts, not for
+enforcing anything: the cost of watching, not of enforcement); BPFContain 0.1% to 1.2% on a kernel build and up to 16.8% on file creation; bpfbox up to
 3.8% without logging and up to 15% with it.
 
 ### As built (day 9)

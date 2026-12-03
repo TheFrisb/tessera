@@ -103,11 +103,37 @@ rules and no order of evaluation to reason about.
 2. After `revoke(c)`, no descendant of `c` exists.
 3. The kernel entries for a holder depend only on that holder's capabilities.
 4. `check` in userspace and the kernel lookup agree on allow or deny. The property test runs
-   `check` against a model of the kernel's lookup (longest prefix over the compiled entries); the
-   kernel tests confirm that the real lookup behaves like the model.
+   `check` against a model of the kernel's lookup (longest prefix over the compiled entries); a
+   kernel test confirms that the real lookup behaves like the model (below).
 
 The tests are in `crates/tessera-cap/tests/properties.rs`. Each builds a store from a random
 sequence of mint, attenuate and revoke operations and then asserts the invariant.
+
+**What the tests compare with (day 11).** A test that asks the model whether the model is
+right proves little: invariant 1 used to compare two capabilities with the same `covers` that
+`attenuate` uses, and both went through the one function that turns a path into patterns. The
+tests now hold everything against a second reading of a capability, written in the test file
+with no code of the model: a file capability covers its own path and, as a subtree, every path
+that starts with all of its components, by `Path::starts_with` of the standard library. `check`,
+the compiled entries and invariant 1 must agree with that reading. A subtree pattern written
+without its closing slash, so that `/a` covers `/ab`, passed all six old tests and fails two
+of the new ones.
+
+Two properties were added. **Containment**, which is goal G2 over a whole history: what a
+holder may do, the minted capabilities its own come from allow, however many attenuations lie
+between. And **an id is never given twice**, also not the id of a revoked capability: an event
+in a log or an entry about to leave a kernel map cannot come to mean another capability.
+
+**The kernel's half of invariant 4 (day 11).** It used to rest on four chosen examples.
+`the_kernel_lets_through_exactly_what_the_model_allows_whatever_the_history`
+(`kernel_enforcer.rs`) plants a tree of look-alike names (`a`, `ab`, `a-b`; `f`, `fa`) with a
+branch whose paths are longer than a key, and takes the call's capabilities through a random
+history of grants, attenuations and revocations. After every step one process in the sandbox
+opens every file for reading, for writing, for both, and for execution, and each answer must
+be what `check` says: about 150,000 opens. The process is the same throughout a call, so each
+step also shows a change reaching a running process. The numbers come from a fixed seed, so a
+failure can be run again. Leaving a stale pattern in the kernel map, or not writing a pattern
+again when only its rights changed, fails it within twenty steps.
 
 ### From session to tool call
 
@@ -503,7 +529,7 @@ In the child, between fork and exec, in this order (`sys.rs`, the one module wit
 
 1. Join the call's cgroup: write `0` to its `cgroup.procs`, through a descriptor the harness
    opened beforehand. This has to happen as root. From here on the kernel side judges the
-   process, so the exec in step 5 already needs the execute right on the program.
+   process, so the exec in step 6 already needs the execute right on the program.
 2. Drop to the invoking user: `setgroups`, `setgid`, `setuid` (from `SUDO_UID` and `SUDO_GID`).
    Only the primary group is kept: memberships such as `docker` or `wheel` are privileges a tool
    should not inherit.
@@ -512,7 +538,21 @@ In the child, between fork and exec, in this order (`sys.rs`, the one module wit
    change of user clears the setting. Then check that the parent is still the harness: if it
    died before this step, the signal never comes. The kernel ties this signal to the thread that
    started the process, so the harness starts tools from a thread that outlives the call.
-5. Exec. The working directory is set by the caller on the `Command`.
+5. Mark every descriptor above 2 to be closed at the exec (`close_range` with
+   `CLOSE_RANGE_CLOEXEC`, Linux 5.11). What the harness opens itself is closed there already,
+   because the standard library opens every file that way. A descriptor the harness was
+   *started* with is not: `sudo tessera run 3< file`, or a terminal or an editor that leaves
+   its own open in what it starts. A tool would read it without opening anything, so no hook
+   would be asked. Marked and not closed, because one of them is the pipe through which the
+   standard library reports a program that could not be started.
+6. Exec. The working directory is set by the caller on the `Command`.
+
+Step 5 was added on day 11. The test for what reaches a tool
+(`a_tool_process_is_handed_nothing_but_what_the_harness_means_it_to_have` in `kernel_agent.rs`)
+found three descriptors of the test VM's console open in the tool. It asserts, from inside a
+running tool: the user, the group and no other group; no kernel capability in the permitted,
+effective and ambient sets; `NoNewPrivs`; descriptors 0 to 2 and no other; the four variables
+of the environment; and the cgroup of the call.
 
 Tools run as the invoking user on purpose. That gives them the user's ordinary file permissions,
 which is the situation real agents are in, and leaves confinement to the capabilities.
@@ -1043,11 +1083,13 @@ What became of a planted instruction is read off the events (`evaluation.md`, E5
 | The harness resolves the paths a model names, as root | Where a link leads comes back to the model in a refusal, also for links an ordinary user could not read (`/proc/1/cwd`, a link under `/root`). Names only, never content | Stated |
 | A capability names at most 247 bytes of a path | A file tool's call on a longer path holds the nearest directory that can be named, with all below it, instead of the one file (benign task N13) | Stated. It is never more than the session holds |
 | Files are named by path | Hardlinks and altered mount layouts could alias a path | `userns_create` is denied in the sandbox, which rules out a mount layout of the tool's own (case F3). `path_link` is denied in the sandbox, so a tool cannot give a file a second name (case B4). A hard link that exists before the session starts is still a second path to its file: the harness does not look for those |
+| A path means a file only within one mount layout | Through `/proc/<pid>/root` a process asks for a file as another process sees it, and in a container or another mount namespace a different file can have the path of a granted one | A tool cannot get that far: before the kernel follows the link it asks whether the caller may look at the other process, and `ptrace_access_check` refuses for every process outside the call, also the user's own and also with `/proc` granted (kernel test `a_file_with_a_granted_path_in_another_mount_layout_is_out_of_reach`). A tool cannot make a layout of its own either (`userns_create`), unless it runs as root: the row on a root tool. What path the kernel side would see if the look were allowed was not tried |
 | Timestamps, mode and owner are not checked | A tool can change them on any file where ordinary permissions allow, which for the user's own files they do. It can make a file unreadable or world-readable; it cannot read or change the contents | `path_chmod` and `path_chown` would fit the existing lookup (stretch). Timestamps have no hook with a path |
 | A hard link cannot be made at all in a sandbox | Programs that need one fail | Stated. Benign task N12 shows it: the kernel side's own false positive |
 | File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths). Case H3 shows it, and H4 shows the guard closing it where it can read the path |
 | `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right. The same goes for a program in a memory file handed to the loader (`ld.so /proc/self/fd/N`): executing the memory file is refused (case D4), mapping it is not. With any interpreter granted, the `EXEC` right limits which files `execve` accepts, not what code runs | `mmap_file` hook, stretch. Case D3 shows it |
 | DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default. A datagram or a Fast Open send to an address that was not granted is refused since day 11 (cases E3, E5) |
+| What comes in is not judged | No hook is on `bind`, `listen` or `accept`. A call with no network capability can listen on a port and answer whoever is able to reach the machine, and what it sends over a connection it accepted names no destination, so `socket_sendmsg` lets it through. Data can leave that way if someone outside connects first (kernel test `a_call_without_any_network_capability_can_still_be_connected_to`) | Stated. `socket_bind` and `socket_listen` would fit the existing lookup with a right of their own (stretch). A firewall on the machine is the ordinary answer to who may connect |
 | A send on a connected socket is not judged again | A connection made while a capability was held keeps carrying data after the capability is revoked: the row above on open descriptors, for the network | Stated. It is also why `socket_sendmsg` costs ordinary traffic one read and no lookup |
 | A netlink socket reaches the kernel without naming a destination | A tool can ask the kernel what an unprivileged process may ask it over netlink (interfaces, routes). No capability names that | Stated. A netlink send that does name a destination is refused like any family but IPv4. No case or benign task in the suite sends one |
 | A tool cannot look at processes outside its call | `/proc/<pid>/exe`, `fd`, `maps`, `environ` of any process but those of the same tool call are refused, also where a policy grants `/proc`. `ps` then shows less | Stated. It is what closes case F5. The demo policy does not grant `/proc` in the first place |
