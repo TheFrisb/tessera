@@ -11,7 +11,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tessera_eval::bench::{self, Counts, Flip, Options};
+use tessera_eval::bench::{self, Counts, Flip, Options, Part};
 
 const PROBE: &str = env!("CARGO_BIN_EXE_tessera-probe");
 
@@ -23,8 +23,7 @@ fn options() -> Options {
         run: "unprivileged".to_owned(),
         cpu: 0,
         counts: Counts::QUICK,
-        micro: true,
-        revocation: true,
+        parts: Part::ALL.to_vec(),
     }
 }
 
@@ -108,7 +107,23 @@ fn a_run_without_the_kernel_side_measures_the_baseline_and_writes_its_files() {
             refused: false,
         }]
     );
-    assert_eq!(said.len(), 4, "{said:?}");
+    // Scaling needs the kernel side. The whole programs and the call around nothing do not.
+    assert_eq!(results.scaling, []);
+    let programs: Vec<&str> = results.workloads.iter().map(|w| w.workload).collect();
+    assert_eq!(programs, ["unpack", "search", "run-per-file"]);
+    assert!(results.workloads.iter().all(|workload| {
+        workload.condition == "unloaded"
+            && workload.seconds.len() == 3
+            && workload.seconds.iter().all(|seconds| *seconds > 0.0)
+    }));
+    assert_eq!(results.setups.len(), 5);
+    assert!(
+        results
+            .setups
+            .iter()
+            .all(|setup| setup.condition == "unloaded" && setup.run_ns > 0)
+    );
+    assert_eq!(said.len(), 8, "{said:?}");
     assert!(results.machine["cpu_model"].is_string());
 
     let dir = tempfile::tempdir().unwrap();
@@ -123,6 +138,9 @@ fn a_run_without_the_kernel_side_measures_the_baseline_and_writes_its_files() {
     };
     assert_eq!(lines("micro.jsonl"), 9);
     assert_eq!(lines("revocation.jsonl"), 1);
+    assert_eq!(lines("macro.jsonl"), 3);
+    assert_eq!(lines("setup.jsonl"), 5);
+    assert!(!run.join("scaling.jsonl").exists());
     assert!(run.join("meta.json").is_file());
     plot(&run);
 }
@@ -140,7 +158,13 @@ fn plot(run: &Path) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    for name in ["micro.md", "micro.png", "revocation.md"] {
+    for name in [
+        "micro.md",
+        "micro.png",
+        "revocation.md",
+        "macro.md",
+        "macro.png",
+    ] {
         assert!(run.join(name).is_file(), "{name} is missing");
     }
 }

@@ -15,8 +15,9 @@ hosted server that speaks the OpenAI chat completions protocol, or a recording o
 run. `tessera run` is the same in a terminal UI, where `/grant` and `/revoke` change what a
 tool may do while it runs. `tessera attack` runs the attack suite of the evaluation: scripted
 attempts to get out of the workspace, each with and without the check in the harness and the
-check in the kernel. `tessera bench` measures what the kernel side costs per operation and how
-fast a revocation reaches a running process.
+check in the kernel. `tessera bench` measures what the kernel side costs per operation, with
+few and with many capabilities held, and for whole programs, and how fast a revocation
+reaches a running process.
 
 ## Try it
 

@@ -3,11 +3,14 @@
 
     python3 scripts/plot.py runs/<id>
 
-Reads `meta.json`, `micro.jsonl` and `revocation.jsonl` from the run directory, as
-`tessera bench` wrote them, and writes into the same directory:
+Reads `meta.json` and the measurements (`micro.jsonl`, `revocation.jsonl`, `scaling.jsonl`,
+`macro.jsonl`, `setup.jsonl`) from the run directory, as `tessera bench` wrote them, and writes
+into the same directory:
 
     micro.md, micro.png, micro.svg              what each operation costs under each condition
     revocation.md, revocation.png, revocation.svg   how long a revocation and a grant take
+    scaling.md, scaling.png, scaling.svg        an open with more and more capabilities held
+    macro.md, macro.png, macro.svg              whole programs, and a tool call around nothing
 
 Every number in the thesis that comes from a benchmark is copied from these files, never typed.
 The intervals are 95% bootstrap intervals of the median, with a fixed seed, so the same run
@@ -36,6 +39,12 @@ OPERATION_NAMES = {
     "open-denied": "open, refused",
     "connect": "connect to a local listener",
     "spawn": "start /usr/bin/true and wait",
+}
+WORKLOADS = ["unpack", "search", "run-per-file"]
+WORKLOAD_NAMES = {
+    "unpack": "unpack an archive",
+    "search": "search a tree (grep -r)",
+    "run-per-file": "start a program per file",
 }
 CONDITION_NAMES = {
     "unloaded": "not loaded",
@@ -149,18 +158,12 @@ def micro(run, meta, samples):
             base_operation = "open" if operation == "open-denied" else operation
             baseline = cells.get((base_operation, "unloaded"))
             if baseline and (operation, condition) != (base_operation, "unloaded"):
-                delta, delta_low, delta_high = difference_interval(values, baseline, rng)
-                share = 100 * delta / float(np.median(baseline))
-                against = (
-                    f"{duration(delta, signed=True)} ({share:+.1f}%), "
-                    f"interval {duration(delta_low, signed=True)} to "
-                    f"{duration(delta_high, signed=True)}"
-                )
+                compared = against(values, baseline, rng)
             else:
-                against = "baseline"
+                compared = "baseline"
             rows.append(
                 f"| {OPERATION_NAMES[operation]} | `{condition}` | {duration(median)} | "
-                f"{duration(low)} to {duration(high)} | {against} | {len(values)} |"
+                f"{duration(low)} to {duration(high)} | {compared} | {len(values)} |"
             )
 
     table = [
@@ -186,25 +189,38 @@ def micro(run, meta, samples):
 
     # One panel per operation: their times differ a thousandfold, and no single axis shows
     # them all. A refused open sits beside the allowed ones, hatched.
-    panels = [operation for operation in ("open", "connect", "spawn") if (operation, "unloaded") in stats]
-    if not panels:
-        return
-    figure, axes = plt.subplots(1, len(panels), figsize=(3.4 * len(panels), 3.6), squeeze=False)
-    for axis, operation in zip(axes[0], panels):
+    panels = []
+    for operation in ("open", "connect", "spawn"):
+        if (operation, "unloaded") not in stats:
+            continue
         bars = [(operation, condition) for condition in CONDITIONS if (operation, condition) in stats]
         if operation == "open" and ("open-denied", "inside") in stats:
             bars.append(("open-denied", "inside"))
-        top = max(stats[bar][2] for bar in bars)
+        drawn = [
+            (condition, stats[(operation_, condition)], operation_ == "open-denied")
+            for operation_, condition in bars
+        ]
+        panels.append((OPERATION_NAMES[operation], "operation", drawn))
+    bar_panels(run / "micro", panels)
+
+
+def bar_panels(stem, panels):
+    """One panel of bars per entry of `panels`: a title, what one bar's time is "per", and
+    the bars as (condition, (median, low, high) in nanoseconds, whether hatched)."""
+    if not panels:
+        return
+    figure, axes = plt.subplots(1, len(panels), figsize=(3.4 * len(panels), 3.6), squeeze=False)
+    for axis, (title, per, bars) in zip(axes[0], panels):
+        top = max(high for _, (_, _, high), _ in bars)
         unit, scale = ("ms", 1e6) if top >= 1e6 else ("µs", 1e3) if top >= 1e4 else ("ns", 1.0)
-        for position, bar in enumerate(bars):
-            median, low, high = (value / scale for value in stats[bar])
-            refused = bar[0] == "open-denied"
+        for position, (condition, values, hatched) in enumerate(bars):
+            median, low, high = (value / scale for value in values)
             axis.bar(
                 position,
                 median,
                 width=0.56,
-                color=COLOURS[bar[1]],
-                hatch="///" if refused else None,
+                color=COLOURS[condition],
+                hatch="///" if hatched else None,
                 edgecolor="white",
                 linewidth=0.8,
             )
@@ -212,24 +228,194 @@ def micro(run, meta, samples):
                 position, median, yerr=[[median - low], [high - median]],
                 color=TEXT, linewidth=1, capsize=3,
             )
-            label = f"{median:.0f}" if median >= 100 else f"{median:.1f}" if median >= 10 else f"{median:.2f}"
             axis.annotate(
-                label, (position, high), xytext=(0, 4), textcoords="offset points",
+                three_digits(median), (position, high), xytext=(0, 4), textcoords="offset points",
                 ha="center", va="bottom", fontsize=9, color=TEXT,
             )
         names = [
-            CONDITION_NAMES[condition] + ("\n(refused)" if operation_ == "open-denied" else "")
-            for operation_, condition in bars
+            CONDITION_NAMES[condition] + ("\n(refused)" if hatched else "")
+            for condition, _, hatched in bars
         ]
         axis.set_xticks(range(len(bars)), names, fontsize=8.5)
+        # Two bars get the room of three, in the middle of it, so that bars are equally wide
+        # in every panel.
+        spare = max(3 - len(bars), 0) / 2
+        axis.set_xlim(-0.6 - spare, len(bars) - 0.4 + spare)
         axis.set_ylim(0, top / scale * 1.18)
-        axis.set_ylabel(f"{unit} per operation", color=QUIET, fontsize=9)
-        axis.set_title(OPERATION_NAMES[operation], fontsize=10, color=TEXT, loc="left")
+        axis.set_ylabel(f"{unit} per {per}", color=QUIET, fontsize=9)
+        axis.set_title(title, fontsize=10, color=TEXT, loc="left")
         clean(axis)
     figure.tight_layout()
-    figure.savefig(run / "micro.png", dpi=200)
-    figure.savefig(run / "micro.svg")
+    figure.savefig(f"{stem}.png", dpi=200)
+    figure.savefig(f"{stem}.svg")
     plt.close(figure)
+
+
+def three_digits(value):
+    return f"{value:.0f}" if value >= 100 else f"{value:.1f}" if value >= 10 else f"{value:.2f}"
+
+
+def against(values, baseline, rng):
+    """The difference of the medians of `values` and `baseline`, as a table cell."""
+    delta, low, high = difference_interval(values, baseline, rng)
+    share = 100 * delta / float(np.median(baseline))
+    return (
+        f"{duration(delta, signed=True)} ({share:+.1f}%), "
+        f"interval {duration(low, signed=True)} to {duration(high, signed=True)}"
+    )
+
+
+def scaling(run, meta, samples):
+    rng = np.random.default_rng(SEED)
+    cells = {}
+    for sample in samples:
+        per_open = sample["nanoseconds"] / sample["iterations"]
+        cells.setdefault(sample["capabilities"], []).append(per_open)
+    sizes = sorted(cells)
+    stats = {size: median_interval(cells[size], rng) for size in sizes}
+    rows = []
+    for size in sizes:
+        median, low, high = stats[size]
+        compared = "baseline" if size == sizes[0] else against(cells[size], cells[sizes[0]], rng)
+        rows.append(
+            f"| {size} | {duration(median)} | {duration(low)} to {duration(high)} | "
+            f"{compared} | {len(cells[size])} |"
+        )
+    table = [
+        machine_line(meta),
+        "",
+        "Time to open and close one allowed file, in a tool call's cgroup in enforce mode, by "
+        "the number of capabilities the call holds. The capabilities beyond the first "
+        f"{sizes[0]} are for files in the same directory as the one that is opened. The "
+        "median over the timed runs, with a 95% bootstrap interval of the median.",
+        "",
+        f"| Capabilities held | Median | 95% interval | Against {sizes[0]} held | Runs |",
+        "|---|---|---|---|---|",
+        *rows,
+    ]
+    (run / "scaling.md").write_text("\n".join(table) + "\n")
+
+    # A line from zero: the question is whether it rises, and a cut axis would make any
+    # wobble look like a slope. The sizes are a decade apart, so the size axis is logarithmic.
+    medians = [stats[size][0] for size in sizes]
+    lows = [stats[size][0] - stats[size][1] for size in sizes]
+    highs = [stats[size][2] - stats[size][0] for size in sizes]
+    figure, axis = plt.subplots(figsize=(5.2, 3.4))
+    axis.errorbar(
+        sizes, medians, yerr=[lows, highs], color=COLOURS["inside"], ecolor=TEXT,
+        linewidth=2, elinewidth=1, capsize=3, marker="o", markersize=6,
+    )
+    for size, median, high in zip(sizes, medians, highs):
+        axis.annotate(
+            three_digits(median), (size, median + high), xytext=(0, 5),
+            textcoords="offset points", ha="center", va="bottom", fontsize=9, color=TEXT,
+        )
+    axis.set_xscale("log")
+    axis.set_xticks(sizes, [f"{size:,}" for size in sizes])
+    axis.minorticks_off()
+    axis.set_xlim(sizes[0] / 1.6, sizes[-1] * 1.6)
+    axis.set_ylim(0, max(stats[size][2] for size in sizes) * 1.25)
+    axis.set_xlabel("capabilities held by the call", color=QUIET, fontsize=9)
+    axis.set_ylabel("ns per open and close", color=QUIET, fontsize=9)
+    axis.set_title("An allowed open, by capabilities held", fontsize=10, color=TEXT, loc="left")
+    clean(axis)
+    figure.tight_layout()
+    figure.savefig(run / "scaling.png", dpi=200)
+    figure.savefig(run / "scaling.svg")
+    plt.close(figure)
+
+
+def whole_programs(run, meta, rows, setups):
+    rng = np.random.default_rng(SEED)
+    cells = {}
+    commands = {}
+    for row in rows:
+        key = (row["workload"], row["condition"])
+        cells.setdefault(key, []).extend(seconds * 1e9 for seconds in row["seconds"])
+        commands[row["workload"]] = row["command"]
+
+    table = [machine_line(meta), ""]
+    panels = []
+    if cells:
+        table += [
+            "Whole programs on a tree of small text files, each run timed by `hyperfine`, "
+            "which itself runs as a tool does. `unloaded`: no eBPF program is loaded. "
+            "`inside`: in a tool call's cgroup, in enforce mode, holding what the program "
+            "needs. The median over the timed runs, with a 95% bootstrap interval of the "
+            "median.",
+            "",
+            "| Program | Condition | Median | 95% interval | Against `unloaded` | Runs |",
+            "|---|---|---|---|---|---|",
+        ]
+        for workload in WORKLOADS:
+            bars = []
+            for condition in CONDITIONS:
+                values = cells.get((workload, condition))
+                if not values:
+                    continue
+                stats = median_interval(values, rng)
+                baseline = cells.get((workload, "unloaded"))
+                compared = (
+                    against(values, baseline, rng)
+                    if baseline and condition != "unloaded"
+                    else "baseline"
+                )
+                table.append(
+                    f"| {WORKLOAD_NAMES[workload]} | `{condition}` | {duration(stats[0])} | "
+                    f"{duration(stats[1])} to {duration(stats[2])} | {compared} | {len(values)} |"
+                )
+                bars.append((condition, stats, False))
+            if bars:
+                panels.append((WORKLOAD_NAMES[workload], "run", bars))
+        table.append("")
+        for workload in WORKLOADS:
+            if workload in commands:
+                table.append(f"- {WORKLOAD_NAMES[workload]}: `{commands[workload]}`")
+        table.append("")
+
+    steps = [
+        ("begin_ns", "Begin the call"),
+        ("run_ns", "Run `/usr/bin/true`"),
+        ("end_ns", "End the call"),
+    ]
+    by_condition = {}
+    for setup in setups:
+        by_condition.setdefault(setup["condition"], []).append(setup)
+    if by_condition:
+        table += [
+            "A tool call around a program that does nothing. Under `unloaded` beginning and "
+            "ending a call do nothing, and what is left is the start of a program. Under "
+            "`inside` the call gets a cgroup and its capabilities are written before the "
+            "program starts, and both are removed after it.",
+            "",
+            "| Condition | " + " | ".join(name for _, name in steps) + " | Whole call | "
+            "Against `unloaded` | Calls |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        whole = {
+            condition: [sum(setup[key] for key, _ in steps) for setup in calls]
+            for condition, calls in by_condition.items()
+        }
+        bars = []
+        for condition in CONDITIONS:
+            calls = by_condition.get(condition)
+            if not calls:
+                continue
+            medians = [duration(np.median([setup[key] for setup in calls])) for key, _ in steps]
+            stats = median_interval(whole[condition], rng)
+            compared = (
+                against(whole[condition], whole["unloaded"], rng)
+                if "unloaded" in whole and condition != "unloaded"
+                else "baseline"
+            )
+            table.append(
+                f"| `{condition}` | " + " | ".join(medians) + f" | {duration(stats[0])} "
+                f"({duration(stats[1])} to {duration(stats[2])}) | {compared} | {len(calls)} |"
+            )
+            bars.append((condition, stats, False))
+        panels.append(("a tool call around `true`", "call", bars))
+    (run / "macro.md").write_text("\n".join(table).rstrip() + "\n")
+    bar_panels(run / "macro", panels)
 
 
 def revocation(run, meta, flips):
@@ -320,11 +506,18 @@ def main():
         sys.exit(f"{run} is not a benchmark run")
     samples = read_lines(run / "micro.jsonl")
     flips = read_lines(run / "revocation.jsonl")
+    held = read_lines(run / "scaling.jsonl")
+    programs = read_lines(run / "macro.jsonl")
+    setups = read_lines(run / "setup.jsonl")
     if samples:
         micro(run, meta, samples)
     if flips:
         revocation(run, meta, flips)
-    if not samples and not flips:
+    if held:
+        scaling(run, meta, held)
+    if programs or setups:
+        whole_programs(run, meta, programs, setups)
+    if not (samples or flips or held or programs or setups):
         sys.exit(f"{run} holds no measurements")
 
 

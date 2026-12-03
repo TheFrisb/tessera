@@ -136,7 +136,7 @@ Have at least one key ready, exported in your shell and never committed:
 
 If you keep keys in a file, name it `.env`; that name is already in `.gitignore`.
 
-## Step 5. Evaluation tools (needed around day 7)
+## Step 5. Evaluation tools (needed around day 7; `hyperfine` also by `just check`)
 
 ```bash
 sudo pacman -S --needed hyperfine perf strace asciinema

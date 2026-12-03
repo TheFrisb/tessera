@@ -18,11 +18,11 @@ use jiff::Timestamp;
 use serde_json::json;
 use tessera_agent::RunId;
 use tessera_enforcer::User;
-use tessera_eval::bench::{self, Counts, Options};
+use tessera_eval::bench::{self, Counts, Options, Part};
 
 use crate::{
     attack::probe,
-    cli::{BenchArguments, Part},
+    cli::{self, BenchArguments},
     setup::tool_user,
 };
 
@@ -34,6 +34,13 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
     let cpu = arguments.cpu.unwrap_or(cpus - 1);
     ensure!(cpu < cpus, "there is no CPU {cpu}: this machine has {cpus}");
     let id = RunId::new();
+    let parts = match arguments.only {
+        None => Part::ALL.to_vec(),
+        Some(cli::Part::Micro) => vec![Part::Micro],
+        Some(cli::Part::Revocation) => vec![Part::Revocation],
+        Some(cli::Part::Scaling) => vec![Part::Scaling],
+        Some(cli::Part::Macro) => vec![Part::Workloads],
+    };
     let options = Options {
         probe: probe(arguments.probe.clone())?,
         user,
@@ -45,8 +52,7 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
         } else {
             Counts::FULL
         },
-        micro: arguments.only != Some(Part::Revocation),
-        revocation: arguments.only != Some(Part::Micro),
+        parts,
     };
     if !options.root {
         writeln!(

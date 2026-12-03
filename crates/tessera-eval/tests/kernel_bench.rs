@@ -1,13 +1,13 @@
 //! The benchmarks with the kernel side, with few repetitions: every condition is measured,
-//! every refused open is refused and reported, and every revocation and grant reaches the
-//! running probe.
+//! every refused open is refused and reported, every revocation and grant reaches the
+//! running probe, and the whole programs are refused nothing.
 //!
 //! These tests load eBPF programs and need root. `just test-kernel` runs them in a VM.
 
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 use tessera_enforcer::User;
-use tessera_eval::bench::{self, Counts, Flip, Options};
+use tessera_eval::bench::{self, Counts, Flip, Options, Part};
 
 /// The user the probe runs as: `nobody`, who owns nothing and may enter no home directory.
 const NOBODY: User = User::new(65534, 65534);
@@ -23,8 +23,7 @@ fn every_condition_is_measured_and_every_change_reaches_the_probe() {
         run: format!("test-{}", std::process::id()),
         cpu: 0,
         counts,
-        micro: true,
-        revocation: true,
+        parts: Part::ALL.to_vec(),
     };
     let stop = AtomicBool::new(false);
     let results = bench::run(&options, &stop, &mut |_| {}).unwrap();
@@ -83,4 +82,42 @@ fn every_condition_is_measured_and_every_change_reaches_the_probe() {
         );
     }
     assert_eq!(results.machine["pinned_cpu"], 0);
+
+    // An open is measured with each number of capabilities held, and none of them refuses it.
+    for size in bench::HELD {
+        let measured: Vec<_> = results
+            .scaling
+            .iter()
+            .filter(|sample| sample.capabilities == Some(size))
+            .collect();
+        assert_eq!(measured.len(), 3, "{size} capabilities");
+        assert!(
+            measured.iter().all(|sample| sample.reported == Some(0)),
+            "{measured:?}"
+        );
+    }
+    // Every whole program ran under both conditions: one that is refused anything inside a
+    // call stops the run with an error.
+    for condition in ["unloaded", "inside"] {
+        let programs: Vec<&str> = results
+            .workloads
+            .iter()
+            .filter(|workload| workload.condition == condition)
+            .map(|workload| workload.workload)
+            .collect();
+        assert_eq!(
+            programs,
+            ["unpack", "search", "run-per-file"],
+            "{condition}"
+        );
+        let calls = results
+            .setups
+            .iter()
+            .filter(|setup| setup.condition == condition);
+        assert_eq!(calls.count(), 5, "{condition}");
+    }
+    // Only the kernel side has anything to do when a call begins and ends.
+    assert!(results.setups.iter().all(|setup| {
+        setup.condition == "unloaded" || (setup.begin_ns > 1_000 && setup.end_ns > 1_000)
+    }));
 }

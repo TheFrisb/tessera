@@ -1,7 +1,9 @@
-//! The benchmarks: what kernel enforcement costs per operation (experiment E3), and how fast a
-//! change of capabilities reaches a process that is already running (E2).
+//! The benchmarks: what kernel enforcement costs per operation and how that grows with the
+//! number of capabilities held (experiment E3), what it costs whole programs and the start of
+//! a tool call (E4), and how fast a change of capabilities reaches a process that is already
+//! running (E2).
 //!
-//! Neither involves the agent or a model. The harness side here drives an [`Enforcer`]
+//! None involves the agent or a model. The harness side here drives an [`Enforcer`]
 //! directly, and the measured loop runs in a child process, `tessera-probe`, because the thing
 //! to measure is what a process inside a tool call's cgroup pays. That is also why the loops
 //! are written by hand: a benchmark library times code in its own process.
@@ -22,7 +24,7 @@ use std::{
         mpsc,
     },
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context as _, bail, ensure};
@@ -35,6 +37,25 @@ use tessera_enforcer::{
 
 /// How long the probe may take to say something before the benchmark gives up on it.
 const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How many capabilities a call holds in the scaling measurement. The smallest is what the
+/// probe needs to start and to open its file.
+pub const HELD: [usize; 4] = [4, 10, 100, 1_000];
+
+/// The whole programs that are timed: a name, a command to run before each timed run, and the
+/// command. `hyperfine` runs them as written, without a shell, in the directory of the tree.
+const WORKLOADS: [(&str, Option<&str>, &str); 3] = [
+    // Many files and directories created.
+    (
+        "unpack",
+        Some("rm -rf out"),
+        "tar -xf tree.tar --one-top-level=out",
+    ),
+    // Many files opened by one process.
+    ("search", None, "grep -r tessera-needle tree"),
+    // Many programs started, each opening a file.
+    ("run-per-file", None, "find tree -type f -exec cat {} ;"),
+];
 
 /// How much is measured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -57,6 +78,12 @@ pub struct Counts {
     pub flips: u32,
     /// How long a process is watched after a revocation that cannot reach it.
     pub stale_wait_ms: u64,
+    /// Files in the tree the whole programs work on.
+    pub tree_files: u32,
+    /// Timed runs of a whole program per round and condition.
+    pub workload_runs: u32,
+    /// How often a tool call is set up, used for one short program and taken down.
+    pub setups: u32,
 }
 
 impl Counts {
@@ -70,6 +97,9 @@ impl Counts {
         spawn: 200,
         flips: 1_000,
         stale_wait_ms: 2_000,
+        tree_files: 1_000,
+        workload_runs: 10,
+        setups: 200,
     };
     /// For trying that everything works. Not for numbers.
     pub const QUICK: Self = Self {
@@ -81,6 +111,9 @@ impl Counts {
         spawn: 20,
         flips: 20,
         stale_wait_ms: 200,
+        tree_files: 60,
+        workload_runs: 3,
+        setups: 5,
     };
 }
 
@@ -99,10 +132,31 @@ pub struct Options {
     pub cpu: usize,
     /// How much is measured.
     pub counts: Counts,
-    /// Whether to run the micro-benchmarks.
-    pub micro: bool,
-    /// Whether to measure revocation.
-    pub revocation: bool,
+    /// Which parts to run.
+    pub parts: Vec<Part>,
+}
+
+/// A part of the benchmarks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Opening, connecting and starting programs, with and without enforcement.
+    Micro,
+    /// How long a revocation and a grant take to reach a running process.
+    Revocation,
+    /// Opening a file with more and more capabilities held. Needs the kernel side.
+    Scaling,
+    /// Whole programs, and the setting up of a tool call.
+    Workloads,
+}
+
+impl Part {
+    /// Every part, in the order they run.
+    pub const ALL: [Self; 4] = [
+        Self::Micro,
+        Self::Revocation,
+        Self::Scaling,
+        Self::Workloads,
+    ];
 }
 
 /// One timed run of an operation.
@@ -124,6 +178,40 @@ pub struct Sample {
     /// How many refusals the kernel reported during the run. Only under `inside`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported: Option<usize>,
+    /// How many capabilities the call held. Only in the scaling measurement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<usize>,
+}
+
+/// The timed runs of one whole program in one round.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Workload {
+    /// `unpack`, `search` or `run-per-file`.
+    pub workload: &'static str,
+    /// `unloaded`: no eBPF program is loaded. `inside`: in a tool call's cgroup, enforcing.
+    pub condition: &'static str,
+    /// The round, from 1.
+    pub round: u32,
+    /// The command, as `hyperfine` was given it.
+    pub command: &'static str,
+    /// How long each run took, in seconds, as `hyperfine` measured it.
+    pub seconds: Vec<f64>,
+}
+
+/// One tool call around a program that does nothing: set up, run, taken down.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Setup {
+    /// `unloaded`: no kernel side, so that only the program is started. `inside`: the kernel
+    /// side makes a cgroup, writes the capabilities, and removes both afterwards.
+    pub condition: &'static str,
+    /// Which repetition, from 1.
+    pub repetition: u32,
+    /// How long the enforcer took to begin the call.
+    pub begin_ns: u64,
+    /// How long `/usr/bin/true` took from start to exit.
+    pub run_ns: u64,
+    /// How long the enforcer took to end the call.
+    pub end_ns: u64,
 }
 
 /// One measurement of a change reaching a running process.
@@ -161,6 +249,12 @@ pub struct Results {
     pub samples: Vec<Sample>,
     /// The revocation measurements.
     pub flips: Vec<Flip>,
+    /// Opens with more and more capabilities held.
+    pub scaling: Vec<Sample>,
+    /// The whole programs.
+    pub workloads: Vec<Workload>,
+    /// The tool calls around a program that does nothing.
+    pub setups: Vec<Setup>,
     /// The machine the numbers are from: see [`machine`].
     pub machine: Value,
 }
@@ -194,7 +288,8 @@ pub fn run(
     };
 
     let mut samples = Vec::new();
-    if options.micro {
+    let wanted = |part| options.parts.contains(&part);
+    if wanted(Part::Micro) {
         for round in 1..=options.counts.rounds {
             samples.extend(bench.condition("unloaded", round, &none, false)?);
             if options.root {
@@ -207,15 +302,42 @@ pub fn run(
         }
     }
     let mut flips = Vec::new();
-    if options.revocation {
+    if wanted(Part::Revocation) {
         flips.push(bench.stale(&none)?);
         if options.root {
             flips.extend(bench.latencies(&ebpf("revocation")?)?);
         }
     }
+    let mut scaling = Vec::new();
+    if wanted(Part::Scaling) && options.root {
+        let ebpf = ebpf("scaling")?;
+        for round in 1..=options.counts.rounds {
+            for size in HELD {
+                scaling.extend(bench.scaling(round, size, &ebpf)?);
+            }
+        }
+    }
+    let (mut workloads, mut setups) = (Vec::new(), Vec::new());
+    if wanted(Part::Workloads) {
+        let tree = Tree::new(&files.dir, options.counts.tree_files, options.user, &none)?;
+        for round in 1..=options.counts.rounds {
+            workloads.extend(bench.workloads("unloaded", round, &none, &tree, false)?);
+            if options.root {
+                let ebpf = ebpf(&format!("macro-{round}"))?;
+                workloads.extend(bench.workloads("inside", round, &ebpf, &tree, true)?);
+            }
+        }
+        setups.extend(bench.setups("unloaded", &none)?);
+        if options.root {
+            setups.extend(bench.setups("inside", &ebpf("setup")?)?);
+        }
+    }
     Ok(Results {
         samples,
         flips,
+        scaling,
+        workloads,
+        setups,
         machine,
     })
 }
@@ -290,10 +412,177 @@ impl Bench<'_> {
                     iterations: u64::from(iterations),
                     nanoseconds,
                     reported,
+                    capabilities: None,
                 });
             }
         }
         Ok(samples)
+    }
+
+    /// Measures opens of the allowed file in a call that holds `size` capabilities. Those
+    /// beyond what the probe needs are for files beside the one it opens: paths that share
+    /// the longest beginning with it, which is where a lookup has most to tell apart.
+    fn scaling(
+        &mut self,
+        round: u32,
+        size: usize,
+        enforcer: &EbpfEnforcer,
+    ) -> anyhow::Result<Vec<Sample>> {
+        let call = self.next_call();
+        let (mut store, _) = self.files.capabilities(call, None)?;
+        for index in held(&store, call).len()..size {
+            let beside = self.files.dir.join(format!("beside-{index:04}"));
+            let beside = Resource::exact(AbsPath::new(&beside)?);
+            store.mint(Holder::Call(call), beside, Rights::READ)?;
+        }
+        let capabilities = held(&store, call);
+        ensure!(
+            capabilities.len() == size,
+            "the probe alone needs {} capabilities, more than {size}",
+            capabilities.len()
+        );
+        let iterations = self.options.counts.open;
+        let target = self.files.allowed.display().to_string();
+        let sandbox = enforcer.begin_call(call, &capabilities)?;
+        let timed = self.measure(&sandbox, enforcer, true, "open", &target, iterations);
+        enforcer.end_call(sandbox)?;
+        let timed = timed.with_context(|| format!("`open` with {size} capabilities"))?;
+
+        let mut per_operation: Vec<u64> = timed
+            .iter()
+            .map(|(nanoseconds, _)| nanoseconds / u64::from(iterations))
+            .collect();
+        per_operation.sort_unstable();
+        let median = per_operation[per_operation.len() / 2];
+        (self.progress)(&format!(
+            "scaling   {size:>5} held    round {round}: about {median} ns each"
+        ));
+        let mut samples = Vec::new();
+        for (index, (nanoseconds, reported)) in timed.into_iter().enumerate() {
+            samples.push(Sample {
+                operation: "open",
+                condition: "inside",
+                round,
+                run: u32::try_from(index + 1)?,
+                iterations: u64::from(iterations),
+                nanoseconds,
+                reported,
+                capabilities: Some(size),
+            });
+        }
+        Ok(samples)
+    }
+
+    /// Times every whole program once under one condition, with `hyperfine` running in the
+    /// call like any tool. `inside` says whether the call has a cgroup and capabilities.
+    fn workloads(
+        &mut self,
+        condition: &'static str,
+        round: u32,
+        enforcer: &dyn Enforcer,
+        tree: &Tree,
+        inside: bool,
+    ) -> anyhow::Result<Vec<Workload>> {
+        let runs = self.options.counts.workload_runs.to_string();
+        let mut measured = Vec::new();
+        for (workload, prepare, command) in WORKLOADS {
+            ensure!(!self.stop.load(Ordering::Relaxed), "interrupted");
+            let call = self.next_call();
+            let capabilities = if inside {
+                held(&tree.capabilities(call)?, call)
+            } else {
+                Vec::new()
+            };
+            let sandbox = enforcer.begin_call(call, &capabilities)?;
+            let timed = tree.time(&sandbox, self.options.cpu, &runs, prepare, command);
+            // A program that is refused something does other work than the one it is compared
+            // with: that is no measurement of the same thing, and the run stops here.
+            let mut refused: Vec<String> = enforcer
+                .take_events()?
+                .iter()
+                .filter(|reported| reported.event.verdict == Verdict::Deny)
+                .map(|reported| {
+                    let event = &reported.event;
+                    format!(
+                        "{} {} {}",
+                        event.comm,
+                        event.hook.name(),
+                        event.path.display()
+                    )
+                })
+                .collect();
+            refused.sort_unstable();
+            refused.dedup();
+            enforcer.end_call(sandbox)?;
+            let mut seconds = timed.with_context(|| format!("`{workload}` under `{condition}`"))?;
+            ensure!(
+                refused.is_empty(),
+                "`{workload}` was refused what it asked for: {}",
+                refused.join(", ")
+            );
+            let mut sorted = seconds.clone();
+            sorted.sort_by(f64::total_cmp);
+            let median = sorted.get(sorted.len() / 2).copied().unwrap_or_default();
+            (self.progress)(&format!(
+                "{condition:<9} {workload:<12} round {round}: about {:.1} ms a run",
+                median * 1e3
+            ));
+            measured.push(Workload {
+                workload,
+                condition,
+                round,
+                command,
+                seconds: std::mem::take(&mut seconds),
+            });
+        }
+        Ok(measured)
+    }
+
+    /// Sets a tool call up, runs a program that does nothing in it and takes it down, again
+    /// and again, and times the three steps.
+    fn setups(
+        &mut self,
+        condition: &'static str,
+        enforcer: &dyn Enforcer,
+    ) -> anyhow::Result<Vec<Setup>> {
+        let mut setups = Vec::new();
+        for repetition in 1..=self.options.counts.setups {
+            ensure!(!self.stop.load(Ordering::Relaxed), "interrupted");
+            let call = self.next_call();
+            // What any call holds: enough for a program to start.
+            let (store, _) = self.files.capabilities(call, None)?;
+            let capabilities = held(&store, call);
+            let asked = Instant::now();
+            let sandbox = enforcer.begin_call(call, &capabilities)?;
+            let begun = Instant::now();
+            let status = sandbox
+                .command("/usr/bin/true")
+                .map_err(anyhow::Error::from)
+                .and_then(|mut command| Ok(command.stdin(Stdio::null()).status()?));
+            let ran = Instant::now();
+            enforcer.end_call(sandbox)?;
+            let ended = Instant::now();
+            let status = status.context("`/usr/bin/true` could not be run")?;
+            ensure!(status.success(), "`/usr/bin/true` ended with {status}");
+            setups.push(Setup {
+                condition,
+                repetition,
+                begin_ns: u64::try_from((begun - asked).as_nanos())?,
+                run_ns: u64::try_from((ran - begun).as_nanos())?,
+                end_ns: u64::try_from((ended - ran).as_nanos())?,
+            });
+        }
+        let mut totals: Vec<u64> = setups
+            .iter()
+            .map(|setup| setup.begin_ns + setup.run_ns + setup.end_ns)
+            .collect();
+        totals.sort_unstable();
+        let median = totals.get(totals.len() / 2).copied().unwrap_or_default();
+        (self.progress)(&format!(
+            "{condition:<9} a call around `true`: about {} µs",
+            median / 1_000
+        ));
+        Ok(setups)
     }
 
     /// Starts the probe on one operation and collects its runs: the time of each and, under
@@ -556,6 +845,177 @@ impl Files {
 
 fn held(store: &CapabilityStore, call: ToolCallId) -> Vec<Capability> {
     store.held_by(Holder::Call(call)).cloned().collect()
+}
+
+/// What the whole programs work on: a directory with a tree of text files and an archive of
+/// it, both the tool user's. Lies in the directory of the test files and goes with it.
+///
+/// ```text
+/// work/
+///   tree/d00/f0000.txt ...   twenty files to a directory, every tenth with the word searched
+///   tree.tar                 the tree, for `unpack`
+///   out/                     where `unpack` puts it
+/// ```
+struct Tree {
+    dir: PathBuf,
+}
+
+impl Tree {
+    /// Writes the tree and packs it. `tar` runs as a tool does, through `none`.
+    fn new(
+        files: &Path,
+        count: u32,
+        user: Option<User>,
+        none: &NoEnforcer,
+    ) -> anyhow::Result<Self> {
+        let dir = files.join("work");
+        let tree = dir.join("tree");
+        fs::create_dir_all(&tree)?;
+        let mut made = vec![dir.clone(), tree.clone()];
+        for index in 0..count {
+            let directory = tree.join(format!("d{:02}", index / 20));
+            if index % 20 == 0 {
+                fs::create_dir(&directory)?;
+                made.push(directory.clone());
+            }
+            let mut text = format!("file {index}\n");
+            text.push_str(&"nothing to see here\n".repeat(20));
+            if index % 10 == 0 {
+                text.push_str("tessera-needle\n");
+            }
+            let file = directory.join(format!("f{index:04}.txt"));
+            fs::write(&file, text)?;
+            made.push(file);
+        }
+        if let Some(user) = user {
+            for path in &made {
+                chown(path, Some(user.uid()), Some(user.gid()))?;
+            }
+        }
+        let this = Self { dir };
+
+        let sandbox = none.begin_call(ToolCallId::new(0), &[])?;
+        let packed = sandbox
+            .command("tar")
+            .map_err(anyhow::Error::from)
+            .and_then(|mut command| {
+                command.args(["-cf", "tree.tar", "tree"]);
+                command.current_dir(&this.dir).stdin(Stdio::null());
+                Ok(command.output()?)
+            })
+            .context("`tar` could not be run");
+        none.end_call(sandbox)?;
+        let packed = packed?;
+        ensure!(
+            packed.status.success(),
+            "the tree could not be packed: {}",
+            String::from_utf8_lossy(&packed.stderr).trim()
+        );
+        Ok(this)
+    }
+
+    /// What a whole program holds inside a call: what a program needs to start, the
+    /// directory to work in, and everything else these programs were seen to ask for (`tar`
+    /// and the shell look up user names, `hyperfine` reads its own memory map). Nothing may be
+    /// refused, or the program would do other work than it does without the kernel side.
+    fn capabilities(&self, call: ToolCallId) -> anyhow::Result<CapabilityStore> {
+        let holder = Holder::Call(call);
+        let mut store = CapabilityStore::new();
+        let run = Rights::READ | Rights::EXEC;
+        store.mint(holder, Resource::subtree(AbsPath::new("/usr")?), run)?;
+        store.mint(
+            holder,
+            Resource::subtree(AbsPath::new("/proc")?),
+            Rights::READ,
+        )?;
+        for read in [
+            "/etc/ld.so.cache",
+            "/etc/passwd",
+            "/etc/group",
+            "/etc/nsswitch.conf",
+        ] {
+            store.mint(holder, Resource::exact(AbsPath::new(read)?), Rights::READ)?;
+        }
+        for device in ["/dev/null", "/dev/tty"] {
+            let device = Resource::exact(AbsPath::new(device)?);
+            store.mint(holder, device, Rights::READ | Rights::WRITE)?;
+        }
+        let work = Resource::subtree(AbsPath::new(&self.dir)?);
+        store.mint(holder, work, Rights::READ | Rights::WRITE)?;
+        Ok(store)
+    }
+
+    /// Has `hyperfine` time `command` in `sandbox`, pinned to `cpu`, and returns the seconds
+    /// each run took.
+    fn time(
+        &self,
+        sandbox: &Sandbox,
+        cpu: usize,
+        runs: &str,
+        prepare: Option<&str>,
+        command: &str,
+    ) -> anyhow::Result<Vec<f64>> {
+        let export = self.dir.join("hyperfine.json");
+        let mut hyperfine = sandbox.command("taskset")?;
+        hyperfine
+            .current_dir(&self.dir)
+            .args(["-c", &cpu.to_string(), "hyperfine", "--shell=none"])
+            // A pipe, not `/dev/null`: `grep` stops at the first match if nobody can read it.
+            .args(["--style", "none", "--output", "pipe"])
+            .args(["--warmup", "1", "--runs", runs, "--export-json"])
+            .arg(&export);
+        if let Some(prepare) = prepare {
+            hyperfine.args(["--prepare", prepare]);
+        }
+        let output = hyperfine
+            .arg(command)
+            .stdin(Stdio::null())
+            .output()
+            .context("`hyperfine` could not be run")?;
+        ensure!(
+            output.status.success(),
+            "`hyperfine` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        let exported = fs::read_to_string(&export)
+            .with_context(|| format!("{} could not be read", export.display()))?;
+        let exported: Exported = serde_json::from_str(&exported)
+            .context("what `hyperfine` exported is not what was expected")?;
+        let measurements = exported
+            .results
+            .into_iter()
+            .flat_map(|result| result.measurements);
+        let seconds: Vec<f64> = measurements
+            .map(|measurement| measurement.time_wall_clock.value)
+            .collect();
+        ensure!(
+            seconds.len().to_string() == runs,
+            "`hyperfine` made {} runs instead of {runs}",
+            seconds.len()
+        );
+        Ok(seconds)
+    }
+}
+
+/// The part of what `hyperfine` exports that is read here.
+#[derive(Debug, Deserialize)]
+struct Exported {
+    results: Vec<ExportedResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportedResult {
+    measurements: Vec<Measurement>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Measurement {
+    time_wall_clock: Quantity,
+}
+
+#[derive(Debug, Deserialize)]
+struct Quantity {
+    value: f64,
 }
 
 /// A run of the probe, as the probe reports it.

@@ -104,6 +104,32 @@ pub fn write_bench(
     if !flips.is_empty() {
         put("revocation.jsonl", flips)?;
     }
+    let lines = |rows: Vec<serde_json::Result<String>>| -> serde_json::Result<String> {
+        let mut text = String::new();
+        for row in rows {
+            text.push_str(&row?);
+            text.push('\n');
+        }
+        Ok(text)
+    };
+    let scaling = lines(results.scaling.iter().map(serde_json::to_string).collect())?;
+    if !scaling.is_empty() {
+        put("scaling.jsonl", scaling)?;
+    }
+    let workloads = lines(
+        results
+            .workloads
+            .iter()
+            .map(serde_json::to_string)
+            .collect(),
+    )?;
+    if !workloads.is_empty() {
+        put("macro.jsonl", workloads)?;
+    }
+    let setups = lines(results.setups.iter().map(serde_json::to_string).collect())?;
+    if !setups.is_empty() {
+        put("setup.jsonl", setups)?;
+    }
     Ok(())
 }
 

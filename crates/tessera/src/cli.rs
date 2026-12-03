@@ -72,7 +72,7 @@ pub(crate) struct AttackArguments {
 
 #[derive(Debug, Args)]
 pub(crate) struct BenchArguments {
-    /// Run only one of the two parts.
+    /// Run only one of the parts.
     #[arg(long, value_enum)]
     pub(crate) only: Option<Part>,
 
@@ -104,6 +104,10 @@ pub(crate) enum Part {
     Micro,
     /// How long a revocation and a grant take to reach a running process.
     Revocation,
+    /// Opening a file with more and more capabilities held.
+    Scaling,
+    /// Whole programs, and the setting up of a tool call.
+    Macro,
 }
 
 /// What every command that starts an agent takes. Options given on the command line win over

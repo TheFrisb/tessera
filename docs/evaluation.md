@@ -250,7 +250,24 @@ Method:
   difference to `unloaded` with its interval, and the same as bars; for revocation the median,
   99th percentile, smallest and largest, and a histogram.
 
-Not built: the scaling row (Should). The two cross-checks are manual and were not done.
+The two cross-checks are manual and were not done.
+
+### As built (day 9): scaling
+
+`tessera bench --only scaling`, the last row of the conditions table. The same probe, the
+allowed open, `inside`, in calls that hold 4, 10, 100 and 1,000 capabilities; the output is
+`scaling.jsonl`, and `scripts/plot.py` makes `scaling.md` and a figure with the time axis
+from zero.
+
+- **Four is the smallest number**, not one: `/usr/**`, the loader cache, the probe and the
+  test file. With fewer the probe does not start.
+- **The capabilities beyond those are for files in the directory of the test file**
+  (`beside-0004` and so on; the files need not exist). Their paths share the longest
+  beginning with the path that is looked up, which is where a trie has most to tell apart.
+- **They are entries of the one map** that holds every call's paths, keyed by the cgroup
+  and then the path (`PATH_CAPS`, room for 16,384 entries).
+- Three rounds of the four sizes, ten runs of 100,000 opens each. The programs stay loaded
+  throughout: nothing is compared with `unloaded` here.
 
 ## E4. Macro-benchmarks
 
@@ -267,6 +284,40 @@ capabilities and start the process, against a plain process start.
 Published figures to set the results beside: ActPlane 1.9% to 8.4%; Tetragon 1.68% on a kernel
 build; BPFContain 0.1% to 1.2% on a kernel build and up to 16.8% on file creation; bpfbox up to
 3.8% without logging and up to 15% with it.
+
+### As built (day 9)
+
+`tessera bench --only macro` writes `macro.jsonl` and `setup.jsonl`; `scripts/plot.py` makes
+`macro.md` and a figure.
+
+| Program | Command | Stresses |
+|---|---|---|
+| unpack | `tar -xf tree.tar --one-top-level=out`, after `rm -rf out` | Creating files and directories |
+| search | `grep -r tessera-needle tree` | Opens by one process |
+| run-per-file | `find tree -type f -exec cat {} ;` | Program starts, each with an open |
+
+- **The tree is generated**: 1,000 text files, twenty to a directory, on the file system in
+  memory. No archive is downloaded and the run is the same on every machine.
+- **`hyperfine` runs in the sandbox like a tool**, pinned with `taskset`, and starts the
+  program there: one warm-up run and ten timed ones, three rounds of `unloaded` and `inside`
+  interleaved as in E3, so thirty runs per program and condition. It runs the commands
+  without a shell. Output goes through a pipe: `grep` stops at the first match when its
+  output is `/dev/null`.
+- **Inside, the call holds what the programs ask for**: `/usr/**`, the working directory,
+  `/proc/**`, `/dev/null`, `/dev/tty`, the loader cache, `/etc/passwd`, `/etc/group` and
+  `/etc/nsswitch.conf`. If the kernel side refuses anything during a program's runs, the
+  benchmark stops with an error that names it: a program that is refused something does
+  other work than the one it is compared with.
+- **Call setup cost** is a tool call around `/usr/bin/true`, 200 times per condition, with
+  three times taken in the harness: `begin_call`, the program from start to exit, `end_call`.
+  Under `unloaded` the first and last do nothing.
+
+Differences from the plan above: `cargo build` and `git clone` are not among the programs.
+Each needs grants well beyond a working directory (configuration in the home directory, the
+toolchain's own directories), a list particular to this machine, and one missing entry
+changes what the program does. The three programs that are measured need the short list
+above. Program starts and opens, which is what a build is to the kernel side, are what
+run-per-file measures.
 
 ## E5. End-to-end agent runs
 

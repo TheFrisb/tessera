@@ -695,7 +695,7 @@ tool_output_limit = 10000
 | `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
 | `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
 | `tessera attack` | The attack suite (`evaluation.md`, E1): every case under every configuration, a line per result, then the matrix. `--case ID` and `--configuration NAME` narrow it, `--probe FILE` names the helper binary if it is not beside `tessera`. Without root only `none` and `userspace` run. Ends with an error if a result differs from what its case expects |
-| `tessera bench` | The benchmarks (`evaluation.md`, E2 and E3): what an open, a connection and a program start cost with and without the kernel side, and how long a revocation takes to reach a running process. `--only micro\|revocation`, `--cpu N`, `--quick` for a trial with few repetitions. Without root only what needs no kernel side is measured. Prints a line per measurement; the tables and figures are made afterwards by `scripts/plot.py` |
+| `tessera bench` | The benchmarks (`evaluation.md`, E2 to E4): what an open, a connection and a program start cost with and without the kernel side, how long a revocation takes to reach a running process, what an open costs with 4 to 1,000 capabilities held, and what whole programs and a tool call around nothing cost. `--only micro\|revocation\|scaling\|macro`, `--cpu N`, `--quick` for a trial with few repetitions. Without root only what needs no kernel side is measured. Prints a line per measurement; the tables and figures are made afterwards by `scripts/plot.py` |
 
 ### Terminal UI
 
@@ -798,11 +798,15 @@ has started, which is what `/revoke` in the terminal UI does.
 | `meta.json` | `"kind": "bench"`, commit, build profile, kernel, the repetition counts, and the machine: processor, whether it is virtual, governor, turbo, the CPU the probe was pinned to, the file system of the test files |
 | `micro.jsonl` | One line per timed run: operation, condition, round, repetitions, nanoseconds, and under `inside` how many refusals the kernel reported |
 | `revocation.jsonl` | One line per revocation and grant, with the four times; one line for the same revocation without the kernel side |
-| `micro.md`, `revocation.md`, `*.png`, `*.svg` | Written by `scripts/plot.py` from the three files above |
+| `scaling.jsonl` | Lines like those of `micro.jsonl`, for an allowed open, each with the number of capabilities the call held |
+| `macro.jsonl` | One line per whole program, condition and round: the command and the seconds of each run, as `hyperfine` measured them |
+| `setup.jsonl` | One line per tool call around `/usr/bin/true`: how long beginning the call, the program and ending the call took |
+| `micro.md`, `revocation.md`, `scaling.md`, `macro.md`, `*.png`, `*.svg` | Written by `scripts/plot.py` from the files above |
 
 The benchmarks do not go through the agent. They drive an `Enforcer` directly (`begin_call`,
 `update_call`, `end_call`) and start `tessera-probe` in the sandbox it hands out, because the
-agent and its tools would add time that is not the kernel side's.
+agent and its tools would add time that is not the kernel side's. For the whole programs the
+process in the sandbox is `hyperfine`, which starts and times the program there.
 
 ## 9. Threat model and known limitations
 
