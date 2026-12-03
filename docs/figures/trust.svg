@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 400" font-family="Liberation Sans, Arial, sans-serif" font-size="14">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#222"/>
+    </marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b33"/>
+    </marker>
+  </defs>
+  <rect width="920" height="400" fill="#fff"/>
+  <rect x="20" y="44" width="380" height="336" rx="8" fill="#fbf1f1" stroke="#b33" stroke-dasharray="6 5"/>
+  <rect x="470" y="44" width="430" height="336" rx="8" fill="#f3f6fa" stroke="#222" stroke-dasharray="6 5"/>
+  <text x="36" y="30" font-weight="bold" fill="#b33">Not trusted: what the adversary controls</text>
+  <text x="486" y="30" font-weight="bold">Trusted</text>
+
+  <rect x="60" y="66" width="300" height="60" rx="6" fill="#fff" stroke="#b33" stroke-width="1.5"/>
+  <text x="210" y="91" text-anchor="middle" font-weight="bold">Content the agent reads</text>
+  <text x="210" y="111" text-anchor="middle" font-size="13" fill="#555">files, web pages, tool output</text>
+
+  <rect x="60" y="176" width="300" height="60" rx="6" fill="#fff" stroke="#b33" stroke-width="1.5"/>
+  <text x="210" y="201" text-anchor="middle" font-weight="bold">Model</text>
+  <text x="210" y="221" text-anchor="middle" font-size="13" fill="#555">everything it outputs</text>
+
+  <rect x="60" y="296" width="300" height="60" rx="6" fill="#fff" stroke="#b33" stroke-width="1.5"/>
+  <text x="210" y="321" text-anchor="middle" font-weight="bold">Tool process</text>
+  <text x="210" y="341" text-anchor="middle" font-size="13" fill="#555">and anything it starts; an ordinary user</text>
+
+  <rect x="500" y="176" width="200" height="60" rx="6" fill="#e3eaf3" stroke="#222" stroke-width="1.5"/>
+  <text x="600" y="201" text-anchor="middle" font-weight="bold">Harness</text>
+  <text x="600" y="221" text-anchor="middle" font-size="13" fill="#555">runs as root</text>
+
+  <rect x="740" y="140" width="140" height="50" rx="6" fill="#fff" stroke="#222"/>
+  <text x="810" y="170" text-anchor="middle">User at the terminal</text>
+  <rect x="740" y="222" width="140" height="50" rx="6" fill="#fff" stroke="#222"/>
+  <text x="810" y="252" text-anchor="middle">Policy file</text>
+
+  <rect x="500" y="296" width="380" height="60" rx="6" fill="#e3eaf3" stroke="#222" stroke-width="1.5"/>
+  <text x="690" y="321" text-anchor="middle" font-weight="bold">Linux kernel</text>
+  <text x="690" y="341" text-anchor="middle" font-size="13" fill="#555">with the eBPF programs the harness loaded</text>
+
+  <line x1="210" y1="126" x2="210" y2="174" stroke="#b33" stroke-width="1.5" marker-end="url(#r)"/>
+  <text x="222" y="155" font-size="13" fill="#555">read as part of the prompt</text>
+
+  <line x1="360" y1="206" x2="498" y2="206" stroke="#b33" stroke-width="1.5" marker-end="url(#r)"/>
+  <text x="435" y="197" text-anchor="middle" font-size="13">tool call</text>
+
+  <line x1="530" y1="236" x2="362" y2="312" stroke="#222" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="435" y="262" text-anchor="middle" font-size="13">starts</text>
+
+  <line x1="360" y1="334" x2="498" y2="334" stroke="#b33" stroke-width="1.5" marker-end="url(#r)"/>
+  <text x="435" y="326" text-anchor="middle" font-size="13">system calls</text>
+
+  <line x1="740" y1="172" x2="702" y2="194" stroke="#222" marker-end="url(#a)"/>
+  <line x1="740" y1="240" x2="702" y2="222" stroke="#222" marker-end="url(#a)"/>
+  <line x1="600" y1="236" x2="600" y2="294" stroke="#222" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="612" y="270" font-size="13" fill="#555">capabilities</text>
+</svg>
