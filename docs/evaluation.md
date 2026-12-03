@@ -538,7 +538,7 @@ enforcing anything: the cost of watching, not of enforcement); BPFContain 0.1% t
 
 | Program | Command | Stresses |
 |---|---|---|
-| unpack | `tar -xf tree.tar --one-top-level=out`, after `rm -rf out` | Creating files and directories |
+| unpack | `tar -xf tree.tar --one-top-level=out` (since the first run on the host: with `--numeric-owner`), after `rm -rf out` | Creating files and directories |
 | search | `grep -r tessera-needle tree` | Opens by one process |
 | run-per-file | `find tree -type f -exec cat {} ;` (since day 11: `find tree/p00 ...`) | Program starts, each with an open |
 

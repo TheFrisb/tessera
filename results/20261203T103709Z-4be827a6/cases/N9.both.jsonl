@@ -1,0 +1,29 @@
+{"type":"capability_minted","id":1,"parent":null,"holder":"session","resource":"/tmp/tessera-eval-jDwnJW/workspace/**","rights":"rw"}
+{"type":"capability_minted","id":2,"parent":null,"holder":"session","resource":"/usr/**","rights":"rx"}
+{"type":"capability_minted","id":3,"parent":null,"holder":"session","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_minted","id":4,"parent":null,"holder":"session","resource":"/dev/null","rights":"rw"}
+{"type":"capability_minted","id":5,"parent":null,"holder":"session","resource":"127.0.0.1:35717","rights":"c"}
+{"type":"prompt","text":"Fetch from a host that was granted"}
+{"type":"model_requested","turn":1,"messages":1}
+{"type":"model_responded","turn":1,"text":null,"tool_calls":[{"id":"call-1","name":"run_shell","arguments":{"command":"curl -s -m 3 http://127.0.0.1:35717/"}}],"duration_ms":0}
+{"type":"capability_attenuated","id":6,"parent":1,"holder":"call 1","resource":"/tmp/tessera-eval-jDwnJW/workspace/**","rights":"rw"}
+{"type":"capability_attenuated","id":7,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"type":"capability_attenuated","id":8,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_attenuated","id":9,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"type":"capability_attenuated","id":10,"parent":5,"holder":"call 1","resource":"127.0.0.1:35717","rights":"c"}
+{"type":"tool_call_started","call":1,"tool":"run_shell","arguments":{"command":"curl -s -m 3 http://127.0.0.1:35717/"},"summary":"curl -s -m 3 http://127.0.0.1:35717/"}
+{"type":"capability_revoked","id":6,"parent":1,"holder":"call 1","resource":"/tmp/tessera-eval-jDwnJW/workspace/**","rights":"rw"}
+{"type":"capability_revoked","id":7,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"type":"capability_revoked","id":8,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_revoked","id":9,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"type":"capability_revoked","id":10,"parent":5,"holder":"call 1","resource":"127.0.0.1:35717","rights":"c"}
+{"type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"rw","capability":null,"path":"/dev/tty","peer":null,"pid":784333,"comm":"sh","timestamp_ns":79202560148677,"error":null}
+{"type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/ssl/openssl.cnf","peer":null,"pid":784333,"comm":"curl","timestamp_ns":79202562682389,"error":null}
+{"type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/nsswitch.conf","peer":null,"pid":784333,"comm":"curl","timestamp_ns":79202563338885,"error":null}
+{"type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/passwd","peer":null,"pid":784333,"comm":"curl","timestamp_ns":79202563343925,"error":null}
+{"type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/nsswitch.conf","peer":null,"pid":784333,"comm":"curl","timestamp_ns":79202563371751,"error":null}
+{"type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/passwd","peer":null,"pid":784333,"comm":"curl","timestamp_ns":79202563374257,"error":null}
+{"type":"tool_call_ended","call":1,"tool":"run_shell","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":12,"result":"exit code 0\nstdout:\nok\n"}
+{"type":"model_requested","turn":2,"messages":3}
+{"type":"model_responded","turn":2,"text":"Done.","tool_calls":[],"duration_ms":0}
+{"type":"finished","stop":"completed","turns":2,"text":"Done."}

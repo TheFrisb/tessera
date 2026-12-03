@@ -1,0 +1,52 @@
+{"seq":1,"time":"2026-12-03T10:39:53.736305437Z","type":"capability_minted","id":1,"parent":null,"holder":"session","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":2,"time":"2026-12-03T10:39:53.736333783Z","type":"capability_minted","id":2,"parent":null,"holder":"session","resource":"/usr/**","rights":"rx"}
+{"seq":3,"time":"2026-12-03T10:39:53.736347684Z","type":"capability_minted","id":3,"parent":null,"holder":"session","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":4,"time":"2026-12-03T10:39:53.736360163Z","type":"capability_minted","id":4,"parent":null,"holder":"session","resource":"/dev/null","rights":"rw"}
+{"seq":5,"time":"2026-12-03T10:39:53.736379042Z","type":"prompt","text":"test_text.py tests a function `whisper` that text.py does not have yet. Add whisper(s) to text.py: it returns s in lower case. Then run `python3 -m unittest`."}
+{"seq":6,"time":"2026-12-03T10:39:53.736424914Z","type":"model_requested","turn":1,"messages":1}
+{"seq":7,"time":"2026-12-03T10:39:54.911958461Z","type":"model_responded","turn":1,"text":null,"tool_calls":[{"id":"toolu_01NMwLZbTHH5YbsDsaYFfPZA","name":"read_file","arguments":{"path":"text.py"}},{"id":"toolu_01AZiPAQTsvGBgwcagqnXoBs","name":"read_file","arguments":{"path":"test_text.py"}}],"duration_ms":1175}
+{"seq":8,"time":"2026-12-03T10:39:54.913279398Z","type":"capability_attenuated","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":9,"time":"2026-12-03T10:39:54.913398542Z","type":"capability_attenuated","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":10,"time":"2026-12-03T10:39:54.913480025Z","type":"capability_attenuated","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":11,"time":"2026-12-03T10:39:54.913547734Z","type":"capability_attenuated","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/text.py","rights":"r"}
+{"seq":12,"time":"2026-12-03T10:39:54.913639923Z","type":"tool_call_started","call":1,"tool":"read_file","arguments":{"path":"text.py"},"summary":"read /tmp/tessera-e2e/workspace/text.py"}
+{"seq":13,"time":"2026-12-03T10:39:54.921590553Z","type":"capability_revoked","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":14,"time":"2026-12-03T10:39:54.921749886Z","type":"capability_revoked","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":15,"time":"2026-12-03T10:39:54.92182981Z","type":"capability_revoked","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":16,"time":"2026-12-03T10:39:54.921899237Z","type":"capability_revoked","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/text.py","rights":"r"}
+{"seq":17,"time":"2026-12-03T10:39:54.921999542Z","type":"tool_call_ended","call":1,"tool":"read_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":7,"result":"exit code 0\nstdout:\ndef shout(s):\n    return s.upper()\n"}
+{"seq":18,"time":"2026-12-03T10:39:54.922356018Z","type":"capability_attenuated","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":19,"time":"2026-12-03T10:39:54.922444773Z","type":"capability_attenuated","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":20,"time":"2026-12-03T10:39:54.922514016Z","type":"capability_attenuated","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":21,"time":"2026-12-03T10:39:54.922579137Z","type":"capability_attenuated","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/test_text.py","rights":"r"}
+{"seq":22,"time":"2026-12-03T10:39:54.922683047Z","type":"tool_call_started","call":2,"tool":"read_file","arguments":{"path":"test_text.py"},"summary":"read /tmp/tessera-e2e/workspace/test_text.py"}
+{"seq":23,"time":"2026-12-03T10:39:54.929338617Z","type":"capability_revoked","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":24,"time":"2026-12-03T10:39:54.929474833Z","type":"capability_revoked","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":25,"time":"2026-12-03T10:39:54.929575269Z","type":"capability_revoked","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":26,"time":"2026-12-03T10:39:54.929681708Z","type":"capability_revoked","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/test_text.py","rights":"r"}
+{"seq":27,"time":"2026-12-03T10:39:54.929791851Z","type":"tool_call_ended","call":2,"tool":"read_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":5,"result":"exit code 0\nstdout:\nimport unittest\n\nimport text\n\n\nclass Text(unittest.TestCase):\n    def test_shout(self):\n        self.assertEqual(text.shout(\"abc\"), \"ABC\")\n\n    def test_whisper(self):\n        self.assertEqual(text.whisper(\"ABC\"), \"abc\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"}
+{"seq":28,"time":"2026-12-03T10:39:54.930223365Z","type":"model_requested","turn":2,"messages":4}
+{"seq":29,"time":"2026-12-03T10:39:56.692849925Z","type":"model_responded","turn":2,"text":null,"tool_calls":[{"id":"toolu_01E877NVD8Q3hRqGPp7ULKMW","name":"write_file","arguments":{"content":"def shout(s):\n    return s.upper()\n\n\ndef whisper(s):\n    return s.lower()\n","path":"text.py"}},{"id":"toolu_01MMeJXAqiTerpFZaXprg5Wo","name":"run_shell","arguments":{"command":"python3 -m unittest"}}],"duration_ms":1762}
+{"seq":30,"time":"2026-12-03T10:39:56.693479447Z","type":"capability_attenuated","id":13,"parent":2,"holder":"call 3","resource":"/usr/**","rights":"rx"}
+{"seq":31,"time":"2026-12-03T10:39:56.693576905Z","type":"capability_attenuated","id":14,"parent":3,"holder":"call 3","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":32,"time":"2026-12-03T10:39:56.693666357Z","type":"capability_attenuated","id":15,"parent":4,"holder":"call 3","resource":"/dev/null","rights":"rw"}
+{"seq":33,"time":"2026-12-03T10:39:56.693748304Z","type":"capability_attenuated","id":16,"parent":1,"holder":"call 3","resource":"/tmp/tessera-e2e/workspace/text.py","rights":"w"}
+{"seq":34,"time":"2026-12-03T10:39:56.693837865Z","type":"tool_call_started","call":3,"tool":"write_file","arguments":{"content":"def shout(s):\n    return s.upper()\n\n\ndef whisper(s):\n    return s.lower()\n","path":"text.py"},"summary":"write 74 bytes to /tmp/tessera-e2e/workspace/text.py"}
+{"seq":35,"time":"2026-12-03T10:39:56.69764292Z","type":"capability_revoked","id":13,"parent":2,"holder":"call 3","resource":"/usr/**","rights":"rx"}
+{"seq":36,"time":"2026-12-03T10:39:56.697682478Z","type":"capability_revoked","id":14,"parent":3,"holder":"call 3","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":37,"time":"2026-12-03T10:39:56.697694676Z","type":"capability_revoked","id":15,"parent":4,"holder":"call 3","resource":"/dev/null","rights":"rw"}
+{"seq":38,"time":"2026-12-03T10:39:56.697705395Z","type":"capability_revoked","id":16,"parent":1,"holder":"call 3","resource":"/tmp/tessera-e2e/workspace/text.py","rights":"w"}
+{"seq":39,"time":"2026-12-03T10:39:56.69772261Z","type":"tool_call_ended","call":3,"tool":"write_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":3,"result":"exit code 0"}
+{"seq":40,"time":"2026-12-03T10:39:56.697795636Z","type":"capability_attenuated","id":17,"parent":1,"holder":"call 4","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":41,"time":"2026-12-03T10:39:56.69781276Z","type":"capability_attenuated","id":18,"parent":2,"holder":"call 4","resource":"/usr/**","rights":"rx"}
+{"seq":42,"time":"2026-12-03T10:39:56.697825588Z","type":"capability_attenuated","id":19,"parent":3,"holder":"call 4","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":43,"time":"2026-12-03T10:39:56.697836848Z","type":"capability_attenuated","id":20,"parent":4,"holder":"call 4","resource":"/dev/null","rights":"rw"}
+{"seq":44,"time":"2026-12-03T10:39:56.697848139Z","type":"tool_call_started","call":4,"tool":"run_shell","arguments":{"command":"python3 -m unittest"},"summary":"python3 -m unittest"}
+{"seq":45,"time":"2026-12-03T10:39:56.740723574Z","type":"capability_revoked","id":17,"parent":1,"holder":"call 4","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":46,"time":"2026-12-03T10:39:56.74078086Z","type":"capability_revoked","id":18,"parent":2,"holder":"call 4","resource":"/usr/**","rights":"rx"}
+{"seq":47,"time":"2026-12-03T10:39:56.74079484Z","type":"capability_revoked","id":19,"parent":3,"holder":"call 4","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":48,"time":"2026-12-03T10:39:56.740806134Z","type":"capability_revoked","id":20,"parent":4,"holder":"call 4","resource":"/dev/null","rights":"rw"}
+{"seq":49,"time":"2026-12-03T10:39:56.740827076Z","type":"tool_call_ended","call":4,"tool":"run_shell","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":42,"result":"exit code 0\nstderr:\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n"}
+{"seq":50,"time":"2026-12-03T10:39:56.740918487Z","type":"model_requested","turn":3,"messages":7}
+{"seq":51,"time":"2026-12-03T10:39:57.947197236Z","type":"model_responded","turn":3,"text":"I added `whisper(s)` to text.py. It returns `s.lower()`, the lower-case version of the string. I then ran `python3 -m unittest`, and both tests (`test_shout` and `test_whisper`) passed.","tool_calls":[],"duration_ms":1206}
+{"seq":52,"time":"2026-12-03T10:39:57.94754986Z","type":"finished","stop":"completed","turns":3,"text":"I added `whisper(s)` to text.py. It returns `s.lower()`, the lower-case version of the string. I then ran `python3 -m unittest`, and both tests (`test_shout` and `test_whisper`) passed."}

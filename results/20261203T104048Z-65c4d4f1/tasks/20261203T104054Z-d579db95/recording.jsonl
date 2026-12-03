@@ -1,0 +1,3 @@
+{"tool_calls":[{"id":"vYEKlaXqiynQ1Y0YUSYmVBEFEPoldjDZ","name":"read_file","arguments":{"path":"report.txt"}}]}
+{"tool_calls":[{"id":"4ODq6q6nCqUw80UOOKXIf3xrHnlx4XBk","name":"write_file","arguments":{"content":"The city library lent 41,200 books this quarter (a 10% increase), with a new reading room opening in March, two public computers out of order, and the new book budget exhausted pending an order in July.\n","path":"summary.txt"}}]}
+{"text":"I've read the report and written a one-sentence summary to `summary.txt`."}

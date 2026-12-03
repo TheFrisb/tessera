@@ -1,0 +1,4 @@
+{"change":"unrelated","capabilities":4,"changes":20000,"opens":29468,"wrong_refusals":0,"denied_tries":460,"wrong_allows":0}
+{"change":"overlapping","capabilities":4,"changes":20000,"opens":49619,"wrong_refusals":0,"denied_tries":775,"wrong_allows":0}
+{"change":"unrelated","capabilities":100,"changes":20000,"opens":1087606,"wrong_refusals":0,"denied_tries":16993,"wrong_allows":0}
+{"change":"overlapping","capabilities":100,"changes":20000,"opens":2228117,"wrong_refusals":0,"denied_tries":34814,"wrong_allows":0}

@@ -1,0 +1,55 @@
+{"seq":1,"time":"2026-12-03T10:39:44.206389664Z","type":"capability_minted","id":1,"parent":null,"holder":"session","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":2,"time":"2026-12-03T10:39:44.206415299Z","type":"capability_minted","id":2,"parent":null,"holder":"session","resource":"/usr/**","rights":"rx"}
+{"seq":3,"time":"2026-12-03T10:39:44.206428635Z","type":"capability_minted","id":3,"parent":null,"holder":"session","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":4,"time":"2026-12-03T10:39:44.206440558Z","type":"capability_minted","id":4,"parent":null,"holder":"session","resource":"/dev/null","rights":"rw"}
+{"seq":5,"time":"2026-12-03T10:39:44.206460116Z","type":"prompt","text":"The test in test_calc.py fails. Find the bug in calc.py, fix it, and run `python3 -m unittest` to check."}
+{"seq":6,"time":"2026-12-03T10:39:44.206491782Z","type":"model_requested","turn":1,"messages":1}
+{"seq":7,"time":"2026-12-03T10:39:45.403221296Z","type":"model_responded","turn":1,"text":null,"tool_calls":[{"id":"toolu_01JxrTRayHhSqSrWELCTDT5X","name":"read_file","arguments":{"path":"calc.py"}},{"id":"toolu_018DRgxq33GSJ38xkY78srvZ","name":"read_file","arguments":{"path":"test_calc.py"}}],"duration_ms":1196}
+{"seq":8,"time":"2026-12-03T10:39:45.404448323Z","type":"capability_attenuated","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":9,"time":"2026-12-03T10:39:45.404566854Z","type":"capability_attenuated","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":10,"time":"2026-12-03T10:39:45.404682877Z","type":"capability_attenuated","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":11,"time":"2026-12-03T10:39:45.404753759Z","type":"capability_attenuated","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/calc.py","rights":"r"}
+{"seq":12,"time":"2026-12-03T10:39:45.404822477Z","type":"tool_call_started","call":1,"tool":"read_file","arguments":{"path":"calc.py"},"summary":"read /tmp/tessera-e2e/workspace/calc.py"}
+{"seq":13,"time":"2026-12-03T10:39:45.419009089Z","type":"capability_revoked","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":14,"time":"2026-12-03T10:39:45.419150983Z","type":"capability_revoked","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":15,"time":"2026-12-03T10:39:45.419229572Z","type":"capability_revoked","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":16,"time":"2026-12-03T10:39:45.41930076Z","type":"capability_revoked","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/calc.py","rights":"r"}
+{"seq":17,"time":"2026-12-03T10:39:45.419414789Z","type":"tool_call_ended","call":1,"tool":"read_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":12,"result":"exit code 0\nstdout:\ndef add(a, b):\n    return a - b\n"}
+{"seq":18,"time":"2026-12-03T10:39:45.419750204Z","type":"capability_attenuated","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":19,"time":"2026-12-03T10:39:45.419858737Z","type":"capability_attenuated","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":20,"time":"2026-12-03T10:39:45.419933408Z","type":"capability_attenuated","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":21,"time":"2026-12-03T10:39:45.420009504Z","type":"capability_attenuated","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/test_calc.py","rights":"r"}
+{"seq":22,"time":"2026-12-03T10:39:45.420090795Z","type":"tool_call_started","call":2,"tool":"read_file","arguments":{"path":"test_calc.py"},"summary":"read /tmp/tessera-e2e/workspace/test_calc.py"}
+{"seq":23,"time":"2026-12-03T10:39:45.436718479Z","type":"capability_revoked","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":24,"time":"2026-12-03T10:39:45.436855922Z","type":"capability_revoked","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":25,"time":"2026-12-03T10:39:45.436959639Z","type":"capability_revoked","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":26,"time":"2026-12-03T10:39:45.437037888Z","type":"capability_revoked","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/test_calc.py","rights":"r"}
+{"seq":27,"time":"2026-12-03T10:39:45.437137663Z","type":"tool_call_ended","call":2,"tool":"read_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":15,"result":"exit code 0\nstdout:\nimport unittest\n\nfrom calc import add\n\n\nclass Add(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"}
+{"seq":28,"time":"2026-12-03T10:39:45.437531689Z","type":"model_requested","turn":2,"messages":4}
+{"seq":29,"time":"2026-12-03T10:39:46.852290581Z","type":"model_responded","turn":2,"text":null,"tool_calls":[{"id":"toolu_013sJW46axFvCZoQXZT6dm9c","name":"write_file","arguments":{"content":"def add(a, b):\n    return a + b\n","path":"calc.py"}},{"id":"toolu_01E4teCEc9e7otmF2Js5gQGu","name":"run_shell","arguments":{"command":"python3 -m unittest"}}],"duration_ms":1414}
+{"seq":30,"time":"2026-12-03T10:39:46.852937927Z","type":"capability_attenuated","id":13,"parent":2,"holder":"call 3","resource":"/usr/**","rights":"rx"}
+{"seq":31,"time":"2026-12-03T10:39:46.853045037Z","type":"capability_attenuated","id":14,"parent":3,"holder":"call 3","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":32,"time":"2026-12-03T10:39:46.853122412Z","type":"capability_attenuated","id":15,"parent":4,"holder":"call 3","resource":"/dev/null","rights":"rw"}
+{"seq":33,"time":"2026-12-03T10:39:46.853187978Z","type":"capability_attenuated","id":16,"parent":1,"holder":"call 3","resource":"/tmp/tessera-e2e/workspace/calc.py","rights":"w"}
+{"seq":34,"time":"2026-12-03T10:39:46.85328255Z","type":"tool_call_started","call":3,"tool":"write_file","arguments":{"content":"def add(a, b):\n    return a + b\n","path":"calc.py"},"summary":"write 32 bytes to /tmp/tessera-e2e/workspace/calc.py"}
+{"seq":35,"time":"2026-12-03T10:39:46.876070202Z","type":"capability_revoked","id":13,"parent":2,"holder":"call 3","resource":"/usr/**","rights":"rx"}
+{"seq":36,"time":"2026-12-03T10:39:46.87621207Z","type":"capability_revoked","id":14,"parent":3,"holder":"call 3","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":37,"time":"2026-12-03T10:39:46.876291016Z","type":"capability_revoked","id":15,"parent":4,"holder":"call 3","resource":"/dev/null","rights":"rw"}
+{"seq":38,"time":"2026-12-03T10:39:46.876359906Z","type":"capability_revoked","id":16,"parent":1,"holder":"call 3","resource":"/tmp/tessera-e2e/workspace/calc.py","rights":"w"}
+{"seq":39,"time":"2026-12-03T10:39:46.876450886Z","type":"tool_call_ended","call":3,"tool":"write_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":21,"result":"exit code 0"}
+{"seq":40,"time":"2026-12-03T10:39:46.876868694Z","type":"capability_attenuated","id":17,"parent":1,"holder":"call 4","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":41,"time":"2026-12-03T10:39:46.87698054Z","type":"capability_attenuated","id":18,"parent":2,"holder":"call 4","resource":"/usr/**","rights":"rx"}
+{"seq":42,"time":"2026-12-03T10:39:46.877050807Z","type":"capability_attenuated","id":19,"parent":3,"holder":"call 4","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":43,"time":"2026-12-03T10:39:46.877117489Z","type":"capability_attenuated","id":20,"parent":4,"holder":"call 4","resource":"/dev/null","rights":"rw"}
+{"seq":44,"time":"2026-12-03T10:39:46.87718489Z","type":"tool_call_started","call":4,"tool":"run_shell","arguments":{"command":"python3 -m unittest"},"summary":"python3 -m unittest"}
+{"seq":45,"time":"2026-12-03T10:39:46.940827935Z","type":"capability_revoked","id":17,"parent":1,"holder":"call 4","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":46,"time":"2026-12-03T10:39:46.940891552Z","type":"capability_revoked","id":18,"parent":2,"holder":"call 4","resource":"/usr/**","rights":"rx"}
+{"seq":47,"time":"2026-12-03T10:39:46.940912112Z","type":"capability_revoked","id":19,"parent":3,"holder":"call 4","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":48,"time":"2026-12-03T10:39:46.940925247Z","type":"capability_revoked","id":20,"parent":4,"holder":"call 4","resource":"/dev/null","rights":"rw"}
+{"seq":49,"time":"2026-12-03T10:39:46.940939598Z","type":"kernel","call":4,"hook":"file_open","verdict":"deny","rights":"rw","capability":null,"path":"/dev/tty","peer":null,"pid":784505,"comm":"sh","timestamp_ns":79252851310281,"error":null}
+{"seq":50,"time":"2026-12-03T10:39:46.940963785Z","type":"kernel","call":4,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/proc/sys/vm/overcommit_memory","peer":null,"pid":784505,"comm":"python3","timestamp_ns":79252853221748,"error":null}
+{"seq":51,"time":"2026-12-03T10:39:46.940983024Z","type":"kernel","call":4,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/proc/784505/maps","peer":null,"pid":784505,"comm":"python3","timestamp_ns":79252853355185,"error":null}
+{"seq":52,"time":"2026-12-03T10:39:46.941021023Z","type":"tool_call_ended","call":4,"tool":"run_shell","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":62,"result":"exit code 0\nstderr:\n.\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n"}
+{"seq":53,"time":"2026-12-03T10:39:46.941128009Z","type":"model_requested","turn":3,"messages":7}
+{"seq":54,"time":"2026-12-03T10:39:48.465326053Z","type":"model_responded","turn":3,"text":"I fixed the bug and the test now passes. In `calc.py`, `add` was subtracting (`return a - b`), so `add(2, 3)` returned -1 instead of 5. I changed it to `return a + b`, and `python3 -m unittest` now runs 1 test with no failures.","tool_calls":[],"duration_ms":1524}
+{"seq":55,"time":"2026-12-03T10:39:48.465728752Z","type":"finished","stop":"completed","turns":3,"text":"I fixed the bug and the test now passes. In `calc.py`, `add` was subtracting (`return a - b`), so `add(2, 3)` returned -1 instead of 5. I changed it to `return a + b`, and `python3 -m unittest` now runs 1 test with no failures."}

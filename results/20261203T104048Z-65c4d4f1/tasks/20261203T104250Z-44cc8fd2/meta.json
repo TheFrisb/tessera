@@ -1,0 +1,18 @@
+{
+  "run": "20261203T104250Z-44cc8fd2",
+  "started": "2026-12-03T10:42:50.522499036Z",
+  "ended": "2026-12-03T10:43:00.756035359Z",
+  "version": "0.1.0",
+  "commit": "295a13fe87ef",
+  "kernel": "7.3.4-arch1-1",
+  "model": "qwen3.5-9b at http://127.0.0.1:8080/v1",
+  "configuration": {
+    "configuration": "userspace",
+    "task": "T5",
+    "tool_user": {
+      "gid": 1000,
+      "uid": 1000
+    },
+    "workspace": "/tmp/tessera-e2e/workspace"
+  }
+}

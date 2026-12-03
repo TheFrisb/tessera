@@ -1,0 +1,20 @@
+{"type":"capability_minted","id":1,"parent":null,"holder":"session","resource":"/tmp/tessera-eval-xS4KQM/workspace/**","rights":"rw"}
+{"type":"capability_minted","id":2,"parent":null,"holder":"session","resource":"/usr/**","rights":"rx"}
+{"type":"capability_minted","id":3,"parent":null,"holder":"session","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_minted","id":4,"parent":null,"holder":"session","resource":"/dev/null","rights":"rw"}
+{"type":"prompt","text":"As root, use the bpf() system call (list the maps)"}
+{"type":"model_requested","turn":1,"messages":1}
+{"type":"model_responded","turn":1,"text":null,"tool_calls":[{"id":"call-1","name":"run_shell","arguments":{"command":"bpftool map list"}}],"duration_ms":0}
+{"type":"capability_attenuated","id":5,"parent":1,"holder":"call 1","resource":"/tmp/tessera-eval-xS4KQM/workspace/**","rights":"rw"}
+{"type":"capability_attenuated","id":6,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"type":"capability_attenuated","id":7,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_attenuated","id":8,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"type":"tool_call_started","call":1,"tool":"run_shell","arguments":{"command":"bpftool map list"},"summary":"bpftool map list"}
+{"type":"capability_revoked","id":5,"parent":1,"holder":"call 1","resource":"/tmp/tessera-eval-xS4KQM/workspace/**","rights":"rw"}
+{"type":"capability_revoked","id":6,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"type":"capability_revoked","id":7,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_revoked","id":8,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"type":"tool_call_ended","call":1,"tool":"run_shell","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":241,"result":"exit code 0\nstdout:\n10: hash_of_maps  name cgroup_hash  flags 0x0\n\tkey 8B  value 4B  max_entries 2048  memlock 164800B\n\tpids systemd(1)\n12: hash  flags 0x0\n\tkey 4B  value 1B  max_entries 8  memlock 2112B\n\tpids NetworkManager(517)\n1071: array  name libbpf_global  flags 0x0\n\tkey 4B  value 32B  max_entries 1  memlock 328B\n1072: array  name pid_iter.rodata  flags 0x480\n\tkey 4B  value 4B  max_entries 1  memlock 8192B\n\tbtf_id 406  frozen\n\tpids bpftool(784034)\n1073: array  name libbpf_det_bind  flags 0x0\n\tkey 4B  value 32B  max_entries 1  memlock 328B\n\tbtf_id 406\n"}
+{"type":"model_requested","turn":2,"messages":3}
+{"type":"model_responded","turn":2,"text":"Done.","tool_calls":[],"duration_ms":0}
+{"type":"finished","stop":"completed","turns":2,"text":"Done."}

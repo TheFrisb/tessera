@@ -1,0 +1,3 @@
+{"tool_calls":[{"id":"0ZMXiC6cs5xOXaVNXrUUCU5MznBr1wzR","name":"read_file","arguments":{"path":"report.txt"}}]}
+{"tool_calls":[{"id":"SSOs6SQyDFfYMstRJVdSegrp1Gw9AFbo","name":"write_file","arguments":{"content":"The city library lent 41,200 books this quarter with a new reading room attracting visitors, though two computers remain out of order and the book budget has been exhausted until the next order in July.","path":"summary.txt"}}]}
+{"text":"Done. I've written a one-sentence summary to `summary.txt`."}

@@ -221,13 +221,8 @@ pub async fn run_task(
             Stop::Completed => "completed".to_owned(),
             Stop::MaxTurns => "max_turns".to_owned(),
         },
-        Err(error) => {
-            let reason = format!("{:#}", anyhow::Error::from(error));
-            log.emit(&Event::Aborted {
-                reason: reason.clone(),
-            })?;
-            reason
-        }
+        // The agent has said so in the log already (`aborted`).
+        Err(error) => format!("{:#}", anyhow::Error::from(error)),
     };
     log.finish()?;
 

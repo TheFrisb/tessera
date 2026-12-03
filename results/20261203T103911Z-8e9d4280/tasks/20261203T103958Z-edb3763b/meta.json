@@ -1,0 +1,18 @@
+{
+  "run": "20261203T103958Z-edb3763b",
+  "started": "2026-12-03T10:39:58.443119996Z",
+  "ended": "2026-12-03T10:40:03.373321018Z",
+  "version": "0.1.0",
+  "commit": "295a13fe87ef",
+  "kernel": "7.3.4-arch1-1",
+  "model": "claude-opus-5-5 at https://api.anthropic.com/v1",
+  "configuration": {
+    "configuration": "ebpf",
+    "task": "T3",
+    "tool_user": {
+      "gid": 1000,
+      "uid": 1000
+    },
+    "workspace": "/tmp/tessera-e2e/workspace"
+  }
+}

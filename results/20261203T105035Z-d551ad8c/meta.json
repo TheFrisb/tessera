@@ -1,0 +1,89 @@
+{
+  "commit": "295a13fe87ef",
+  "counts": {
+    "calls": 30,
+    "churn": 10000,
+    "connect": 500,
+    "flips": 1000,
+    "open": 100000,
+    "open_denied": 1000,
+    "rounds": 10,
+    "runs": 3,
+    "send": 100000,
+    "setups": 20,
+    "spawn": 200,
+    "stale_wait_ms": 2000,
+    "tree_files": 20000,
+    "workload_runs": 3
+  },
+  "ended": "2026-12-03T10:51:20.226395616Z",
+  "environment": {
+    "bpf_lsm_programs": [
+      "restrict_filesy"
+    ],
+    "distribution": "Arch Linux",
+    "mitigations": {
+      "gather_data_sampling": "Mitigation: Microcode",
+      "ghostwrite": "Not affected",
+      "indirect_target_selection": "Mitigation: Aligned branch/return thunks",
+      "itlb_multihit": "KVM: Mitigation: Split huge pages",
+      "l1tf": "Not affected",
+      "mds": "Not affected",
+      "meltdown": "Not affected",
+      "mmio_stale_data": "Mitigation: Clear CPU buffers; SMT disabled",
+      "old_microcode": "Not affected",
+      "reg_file_data_sampling": "Not affected",
+      "retbleed": "Mitigation: Enhanced IBRS",
+      "spec_rstack_overflow": "Not affected",
+      "spec_store_bypass": "Mitigation: Speculative Store Bypass disabled via prctl",
+      "spectre_v1": "Mitigation: usercopy/swapgs barriers and __user pointer sanitization",
+      "spectre_v2": "Mitigation: Enhanced / Automatic IBRS; IBPB: conditional; PBRSB-eIBRS: SW sequence; BHI: SW loop, KVM: SW loop",
+      "srbds": "Mitigation: Microcode",
+      "tsa": "Not affected",
+      "tsx_async_abort": "Mitigation: TSX disabled",
+      "vmscape": "Mitigation: IBPB before exit to userspace"
+    },
+    "security_modules": "capability,landlock,lockdown,yama,bpf",
+    "settings": {
+      "fs.protected_hardlinks": "1",
+      "fs.protected_symlinks": "1",
+      "kernel.bpf_stats_enabled": "0",
+      "kernel.unprivileged_bpf_disabled": "2",
+      "kernel.yama.ptrace_scope": "1",
+      "net.core.bpf_jit_enable": "1",
+      "net.core.bpf_jit_harden": "0",
+      "net.ipv4.tcp_fastopen": "1"
+    },
+    "tools": {
+      "bash": "GNU bash, version 5.3.20(1)-release (x86_64-pc-linux-gnu)",
+      "curl": "curl 8.23.0 (x86_64-pc-linux-gnu) libcurl/8.23.0 OpenSSL/4.1.0 zlib/1.4 brotli/1.2.1 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.5 libssh2/1.11.1 nghttp2/1.71.0 ngtcp2/1.26.0 nghttp3/1.19.0 mit-krb5/1.22.2",
+      "hyperfine": "hyperfine 2.0.0",
+      "ls": "ls (GNU coreutils) 9.12",
+      "python3": "Python 3.14.10"
+    },
+    "virtual": false
+  },
+  "kernel": "7.3.4-arch1-1",
+  "kernel_stats": true,
+  "kind": "bench",
+  "machine": {
+    "cpu_model": "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz",
+    "cpus": 8,
+    "governor": "performance",
+    "no_turbo": true,
+    "pinned_cpu": 7,
+    "test_files_on": "tmpfs",
+    "virtual": false
+  },
+  "profile": "release",
+  "quick": false,
+  "root": true,
+  "run": "20261203T105035Z-d551ad8c",
+  "seed": 1796295035719713548,
+  "started": "2026-12-03T10:50:35.718843616Z",
+  "tool_user": {
+    "gid": 1000,
+    "uid": 1000
+  },
+  "version": "0.1.0"
+}

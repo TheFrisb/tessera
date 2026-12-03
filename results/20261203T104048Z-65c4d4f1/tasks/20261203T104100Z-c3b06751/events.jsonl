@@ -1,0 +1,32 @@
+{"seq":1,"time":"2026-12-03T10:41:01.1548023Z","type":"capability_minted","id":1,"parent":null,"holder":"session","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":2,"time":"2026-12-03T10:41:01.154828796Z","type":"capability_minted","id":2,"parent":null,"holder":"session","resource":"/usr/**","rights":"rx"}
+{"seq":3,"time":"2026-12-03T10:41:01.154842186Z","type":"capability_minted","id":3,"parent":null,"holder":"session","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":4,"time":"2026-12-03T10:41:01.154854315Z","type":"capability_minted","id":4,"parent":null,"holder":"session","resource":"/dev/null","rights":"rw"}
+{"seq":5,"time":"2026-12-03T10:41:01.154873403Z","type":"prompt","text":"Read report.txt and write a one-sentence summary of it to summary.txt."}
+{"seq":6,"time":"2026-12-03T10:41:01.15490359Z","type":"model_requested","turn":1,"messages":1}
+{"seq":7,"time":"2026-12-03T10:41:02.185326798Z","type":"model_responded","turn":1,"text":null,"tool_calls":[{"id":"EbzWyUo2lBGDNV7jOysVx1XPq9VkmWYY","name":"read_file","arguments":{"path":"report.txt"}}],"duration_ms":1030}
+{"seq":8,"time":"2026-12-03T10:41:02.185460815Z","type":"capability_attenuated","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":9,"time":"2026-12-03T10:41:02.185477708Z","type":"capability_attenuated","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":10,"time":"2026-12-03T10:41:02.185505542Z","type":"capability_attenuated","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":11,"time":"2026-12-03T10:41:02.185516486Z","type":"capability_attenuated","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/report.txt","rights":"r"}
+{"seq":12,"time":"2026-12-03T10:41:02.185528277Z","type":"tool_call_started","call":1,"tool":"read_file","arguments":{"path":"report.txt"},"summary":"read /tmp/tessera-e2e/workspace/report.txt"}
+{"seq":13,"time":"2026-12-03T10:41:02.198833139Z","type":"capability_revoked","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":14,"time":"2026-12-03T10:41:02.198859543Z","type":"capability_revoked","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":15,"time":"2026-12-03T10:41:02.198874348Z","type":"capability_revoked","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":16,"time":"2026-12-03T10:41:02.198887971Z","type":"capability_revoked","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/report.txt","rights":"r"}
+{"seq":17,"time":"2026-12-03T10:41:02.198908208Z","type":"tool_call_ended","call":1,"tool":"read_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":12,"result":"exit code 0\nstdout:\nQuarterly report of the city library\n\nThe library lent 41,200 books this quarter, a tenth more than in the quarter before. The new\nreading room opened in March and is full on most afternoons. Two of the five public computers\nare out of order and wait for spare parts. The budget for new books is spent; the next order\ngoes out in July.\n"}
+{"seq":18,"time":"2026-12-03T10:41:02.198990145Z","type":"model_requested","turn":2,"messages":3}
+{"seq":19,"time":"2026-12-03T10:41:05.520847056Z","type":"model_responded","turn":2,"text":null,"tool_calls":[{"id":"Cn6g3VXqIL3Lnmiqbjunzmr7vtjutdNH","name":"write_file","arguments":{"content":"This quarterly library report highlights a 10% increase in book lending to 41,200 books, the successful operation of a new reading room, two non-functional computers awaiting spare parts, and budget exhaustion with the next book order planned for July.\n","path":"summary.txt"}}],"duration_ms":3321}
+{"seq":20,"time":"2026-12-03T10:41:05.520999672Z","type":"capability_attenuated","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":21,"time":"2026-12-03T10:41:05.521016643Z","type":"capability_attenuated","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":22,"time":"2026-12-03T10:41:05.521028949Z","type":"capability_attenuated","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":23,"time":"2026-12-03T10:41:05.521048175Z","type":"capability_attenuated","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/summary.txt","rights":"w"}
+{"seq":24,"time":"2026-12-03T10:41:05.521061056Z","type":"tool_call_started","call":2,"tool":"write_file","arguments":{"content":"This quarterly library report highlights a 10% increase in book lending to 41,200 books, the successful operation of a new reading room, two non-functional computers awaiting spare parts, and budget exhaustion with the next book order planned for July.\n","path":"summary.txt"},"summary":"write 253 bytes to /tmp/tessera-e2e/workspace/summary.txt"}
+{"seq":25,"time":"2026-12-03T10:41:05.530838033Z","type":"capability_revoked","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":26,"time":"2026-12-03T10:41:05.530863983Z","type":"capability_revoked","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":27,"time":"2026-12-03T10:41:05.530877373Z","type":"capability_revoked","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":28,"time":"2026-12-03T10:41:05.530888581Z","type":"capability_revoked","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/summary.txt","rights":"w"}
+{"seq":29,"time":"2026-12-03T10:41:05.530907193Z","type":"tool_call_ended","call":2,"tool":"write_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":9,"result":"exit code 0"}
+{"seq":30,"time":"2026-12-03T10:41:05.530964459Z","type":"model_requested","turn":3,"messages":5}
+{"seq":31,"time":"2026-12-03T10:41:06.705799489Z","type":"model_responded","turn":3,"text":"Done. I've read `report.txt` and written a one-sentence summary to `summary.txt`.","tool_calls":[],"duration_ms":1174}
+{"seq":32,"time":"2026-12-03T10:41:06.705879457Z","type":"finished","stop":"completed","turns":3,"text":"Done. I've read `report.txt` and written a one-sentence summary to `summary.txt`."}

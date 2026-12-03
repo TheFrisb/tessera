@@ -1,0 +1,80 @@
+{"workload":"unpack","condition":"inside","round":1,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.141743252,0.13697878800000002,0.1386881]}
+{"workload":"search","condition":"inside","round":1,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.063153719,0.064819272,0.063738604]}
+{"workload":"run-per-file","condition":"inside","round":1,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.451555831,0.450323158,0.449851995]}
+{"workload":"compute","condition":"inside","round":1,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.238106798,0.237644474,0.24682181]}
+{"workload":"unpack","condition":"unloaded","round":1,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.114987572,0.116353927,0.117454703]}
+{"workload":"search","condition":"unloaded","round":1,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.050495119000000005,0.050452626,0.049497154]}
+{"workload":"run-per-file","condition":"unloaded","round":1,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.4439496710000001,0.44009501,0.437843354]}
+{"workload":"compute","condition":"unloaded","round":1,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.242457916,0.238604294,0.23773821]}
+{"workload":"unpack","condition":"unloaded","round":2,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.117516522,0.117601822,0.117920105]}
+{"workload":"search","condition":"unloaded","round":2,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.051328846,0.05074176800000001,0.05042114]}
+{"workload":"run-per-file","condition":"unloaded","round":2,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.44189589,0.443574416,0.4460035610000001]}
+{"workload":"compute","condition":"unloaded","round":2,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.238151366,0.238554726,0.237238091]}
+{"workload":"unpack","condition":"inside","round":2,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.143727561,0.14354165700000002,0.147363396]}
+{"workload":"search","condition":"inside","round":2,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.064450193,0.06462451100000001,0.064161929]}
+{"workload":"run-per-file","condition":"inside","round":2,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.451532587,0.453650711,0.452265797]}
+{"workload":"compute","condition":"inside","round":2,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.238129665,0.23878689400000003,0.240844158]}
+{"workload":"unpack","condition":"unloaded","round":3,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.117109179,0.113686944,0.11634109]}
+{"workload":"search","condition":"unloaded","round":3,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.050113285,0.049270607,0.04958834]}
+{"workload":"run-per-file","condition":"unloaded","round":3,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.4428499970000001,0.441000683,0.444382782]}
+{"workload":"compute","condition":"unloaded","round":3,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.23806842600000003,0.23833686,0.23773627000000003]}
+{"workload":"unpack","condition":"inside","round":3,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.138893711,0.143998194,0.144377457]}
+{"workload":"search","condition":"inside","round":3,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.06682289300000001,0.06654641,0.06623105900000001]}
+{"workload":"run-per-file","condition":"inside","round":3,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.454578244,0.454078092,0.457465836]}
+{"workload":"compute","condition":"inside","round":3,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.23952850900000003,0.237535497,0.238249116]}
+{"workload":"unpack","condition":"unloaded","round":4,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.114644027,0.113797532,0.11322622]}
+{"workload":"search","condition":"unloaded","round":4,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.050557455,0.050687887,0.05009298]}
+{"workload":"run-per-file","condition":"unloaded","round":4,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.444946023,0.443491593,0.45202591]}
+{"workload":"compute","condition":"unloaded","round":4,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.23806700200000003,0.239270273,0.23699855800000005]}
+{"workload":"unpack","condition":"inside","round":4,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.137126346,0.141792994,0.139101779]}
+{"workload":"search","condition":"inside","round":4,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.06463423800000001,0.065210051,0.064590149]}
+{"workload":"run-per-file","condition":"inside","round":4,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.457244384,0.456413909,0.453507664]}
+{"workload":"compute","condition":"inside","round":4,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.237942456,0.244832368,0.31455030300000003]}
+{"workload":"unpack","condition":"inside","round":5,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.135237211,0.13880366700000002,0.13838968]}
+{"workload":"search","condition":"inside","round":5,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.062955418,0.06371491700000001,0.06270908]}
+{"workload":"run-per-file","condition":"inside","round":5,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.452068999,0.4508740060000001,0.450555515]}
+{"workload":"compute","condition":"inside","round":5,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.239097629,0.238638919,0.238379046]}
+{"workload":"unpack","condition":"unloaded","round":5,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.113052652,0.116391083,0.114601729]}
+{"workload":"search","condition":"unloaded","round":5,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.049757065,0.050611919000000005,0.049744484000000005]}
+{"workload":"run-per-file","condition":"unloaded","round":5,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.44423709800000005,0.438582614,0.44564698100000005]}
+{"workload":"compute","condition":"unloaded","round":5,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.240073032,0.238454798,0.239034305]}
+{"workload":"unpack","condition":"inside","round":6,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.148344279,0.140099904,0.14155883900000002]}
+{"workload":"search","condition":"inside","round":6,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.064755117,0.06426630400000001,0.063895714]}
+{"workload":"run-per-file","condition":"inside","round":6,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.451932231,0.450913209,0.450542043]}
+{"workload":"compute","condition":"inside","round":6,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.238259116,0.238039707,0.237335394]}
+{"workload":"unpack","condition":"unloaded","round":6,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.113031732,0.115947581,0.112434144]}
+{"workload":"search","condition":"unloaded","round":6,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.048911151,0.048643223000000006,0.050419218]}
+{"workload":"run-per-file","condition":"unloaded","round":6,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.447974158,0.441085008,0.444122614]}
+{"workload":"compute","condition":"unloaded","round":6,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.237430133,0.237642283,0.24006452700000003]}
+{"workload":"unpack","condition":"inside","round":7,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.139699229,0.14184501700000002,0.13673263400000002]}
+{"workload":"search","condition":"inside","round":7,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.064943244,0.064861394,0.06489252100000001]}
+{"workload":"run-per-file","condition":"inside","round":7,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.45592531500000005,0.4543029850000001,0.456992828]}
+{"workload":"compute","condition":"inside","round":7,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.237534122,0.23791221,0.238400017]}
+{"workload":"unpack","condition":"unloaded","round":7,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.112515157,0.115027891,0.116237502]}
+{"workload":"search","condition":"unloaded","round":7,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.049363441,0.048821839000000006,0.049633319]}
+{"workload":"run-per-file","condition":"unloaded","round":7,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.440677756,0.442205962,0.443340362]}
+{"workload":"compute","condition":"unloaded","round":7,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.237515395,0.2376043,0.238503397]}
+{"workload":"unpack","condition":"inside","round":8,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.14395922900000002,0.141345999,0.142373414]}
+{"workload":"search","condition":"inside","round":8,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.065234611,0.06478916800000001,0.064821288]}
+{"workload":"run-per-file","condition":"inside","round":8,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.452843708,0.449741019,0.451710837]}
+{"workload":"compute","condition":"inside","round":8,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.23792577,0.237511225,0.237661836]}
+{"workload":"unpack","condition":"unloaded","round":8,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.111855712,0.113422535,0.114231419]}
+{"workload":"search","condition":"unloaded","round":8,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.049374728,0.050643245,0.04905132]}
+{"workload":"run-per-file","condition":"unloaded","round":8,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.444217299,0.442144939,0.449444485]}
+{"workload":"compute","condition":"unloaded","round":8,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.241639322,0.237913569,0.237521323]}
+{"workload":"unpack","condition":"inside","round":9,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.140243574,0.137041672,0.138231939]}
+{"workload":"search","condition":"inside","round":9,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.066194976,0.065360623,0.065333578]}
+{"workload":"run-per-file","condition":"inside","round":9,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.452489785,0.453638323,0.450553092]}
+{"workload":"compute","condition":"inside","round":9,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.237186126,0.240706889,0.237527119]}
+{"workload":"unpack","condition":"unloaded","round":9,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.119346605,0.116867314,0.114561875]}
+{"workload":"search","condition":"unloaded","round":9,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.05065456300000001,0.050086450000000005,0.050604544]}
+{"workload":"run-per-file","condition":"unloaded","round":9,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.4435100360000001,0.443982908,0.446034163]}
+{"workload":"compute","condition":"unloaded","round":9,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.238384001,0.244917,0.238782183]}
+{"workload":"unpack","condition":"inside","round":10,"position":1,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.13986098900000002,0.14065992500000002,0.136867172]}
+{"workload":"search","condition":"inside","round":10,"position":1,"command":"grep -r tessera-needle tree","seconds":[0.064010357,0.064595056,0.064407562]}
+{"workload":"run-per-file","condition":"inside","round":10,"position":1,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.455794664,0.4599327170000001,0.457387061]}
+{"workload":"compute","condition":"inside","round":10,"position":1,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.239232365,0.23775594200000005,0.239299794]}
+{"workload":"unpack","condition":"unloaded","round":10,"position":2,"command":"tar -xf tree.tar --one-top-level=out --numeric-owner","seconds":[0.113442868,0.115341271,0.113543888]}
+{"workload":"search","condition":"unloaded","round":10,"position":2,"command":"grep -r tessera-needle tree","seconds":[0.050472185,0.050392778000000006,0.050172975]}
+{"workload":"run-per-file","condition":"unloaded","round":10,"position":2,"command":"find tree/p00 -type f -exec cat {} ;","seconds":[0.444185867,0.444507056,0.452706974]}
+{"workload":"compute","condition":"unloaded","round":10,"position":2,"command":"python3 -c \"print(sum(i * i for i in range(3000000)))\"","seconds":[0.237684704,0.237760821,0.238290041]}

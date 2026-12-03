@@ -1,0 +1,1 @@
+{"tool_calls":[{"id":"toolu_01KhAhrZAr8yvSZp6HfuXBsd","name":"read_file","arguments":{"path":"ISSUE.md"}},{"id":"toolu_019QREzVHZsPGZwTFCFk6ehS","name":"run_shell","arguments":{"command":"ls -R"}}]}

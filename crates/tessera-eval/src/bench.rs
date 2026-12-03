@@ -73,11 +73,14 @@ const KERNEL_STATS: &str = "/proc/sys/kernel/bpf_stats_enabled";
 /// are the upper end of what enforcement can cost a program. The last one computes, and is the
 /// lower end.
 const WORKLOADS: [(&str, Option<&str>, &str); 4] = [
-    // Many files and directories created.
+    // Many files and directories created. Numeric owners: asked for names, `tar` looks them
+    // up, and on a machine with systemd that is a connection to a Unix socket under
+    // `/run/systemd/userdb`, which a call is refused. The program would then do other work
+    // inside a call than outside, and other work on one machine than on the next.
     (
         "unpack",
         Some("rm -rf out"),
-        "tar -xf tree.tar --one-top-level=out",
+        "tar -xf tree.tar --one-top-level=out --numeric-owner",
     ),
     // Many files opened by one process.
     ("search", None, "grep -r tessera-needle tree"),

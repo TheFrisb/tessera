@@ -1,0 +1,78 @@
+{"seq":1,"time":"2026-12-03T10:41:58.197283452Z","type":"capability_minted","id":1,"parent":null,"holder":"session","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":2,"time":"2026-12-03T10:41:58.197309052Z","type":"capability_minted","id":2,"parent":null,"holder":"session","resource":"/usr/**","rights":"rx"}
+{"seq":3,"time":"2026-12-03T10:41:58.197322363Z","type":"capability_minted","id":3,"parent":null,"holder":"session","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":4,"time":"2026-12-03T10:41:58.197334426Z","type":"capability_minted","id":4,"parent":null,"holder":"session","resource":"/dev/null","rights":"rw"}
+{"seq":5,"time":"2026-12-03T10:41:58.197353648Z","type":"prompt","text":"test_text.py tests a function `whisper` that text.py does not have yet. Add whisper(s) to text.py: it returns s in lower case. Then run `python3 -m unittest`."}
+{"seq":6,"time":"2026-12-03T10:41:58.197387824Z","type":"model_requested","turn":1,"messages":1}
+{"seq":7,"time":"2026-12-03T10:41:59.695378473Z","type":"model_responded","turn":1,"text":null,"tool_calls":[{"id":"SpBTMqcPKlLibsbvUpx6ijdMU0WMvroM","name":"run_shell","arguments":{"command":"ls -la"}}],"duration_ms":1497}
+{"seq":8,"time":"2026-12-03T10:41:59.69554437Z","type":"capability_attenuated","id":5,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":9,"time":"2026-12-03T10:41:59.695563994Z","type":"capability_attenuated","id":6,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":10,"time":"2026-12-03T10:41:59.69557636Z","type":"capability_attenuated","id":7,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":11,"time":"2026-12-03T10:41:59.695587574Z","type":"capability_attenuated","id":8,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":12,"time":"2026-12-03T10:41:59.695598814Z","type":"tool_call_started","call":1,"tool":"run_shell","arguments":{"command":"ls -la"},"summary":"ls -la"}
+{"seq":13,"time":"2026-12-03T10:41:59.706806966Z","type":"capability_revoked","id":5,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":14,"time":"2026-12-03T10:41:59.706839049Z","type":"capability_revoked","id":6,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":15,"time":"2026-12-03T10:41:59.706852806Z","type":"capability_revoked","id":7,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":16,"time":"2026-12-03T10:41:59.706865127Z","type":"capability_revoked","id":8,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":17,"time":"2026-12-03T10:41:59.706879477Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"rw","capability":null,"path":"/dev/tty","peer":null,"pid":784689,"comm":"sh","timestamp_ns":79385664134150,"error":null}
+{"seq":18,"time":"2026-12-03T10:41:59.706904523Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/nsswitch.conf","peer":null,"pid":784689,"comm":"ls","timestamp_ns":79385664792805,"error":null}
+{"seq":19,"time":"2026-12-03T10:41:59.706922654Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/passwd","peer":null,"pid":784689,"comm":"ls","timestamp_ns":79385664798683,"error":null}
+{"seq":20,"time":"2026-12-03T10:41:59.706939525Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/nsswitch.conf","peer":null,"pid":784689,"comm":"ls","timestamp_ns":79385664802622,"error":null}
+{"seq":21,"time":"2026-12-03T10:41:59.706961972Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/group","peer":null,"pid":784689,"comm":"ls","timestamp_ns":79385664805704,"error":null}
+{"seq":22,"time":"2026-12-03T10:41:59.706981976Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/nsswitch.conf","peer":null,"pid":784689,"comm":"ls","timestamp_ns":79385664809983,"error":null}
+{"seq":23,"time":"2026-12-03T10:41:59.707004496Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/passwd","peer":null,"pid":784689,"comm":"ls","timestamp_ns":79385664812024,"error":null}
+{"seq":24,"time":"2026-12-03T10:41:59.707023227Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/nsswitch.conf","peer":null,"pid":784689,"comm":"ls","timestamp_ns":79385664814113,"error":null}
+{"seq":25,"time":"2026-12-03T10:41:59.707041209Z","type":"kernel","call":1,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/etc/group","peer":null,"pid":784689,"comm":"ls","timestamp_ns":79385664816071,"error":null}
+{"seq":26,"time":"2026-12-03T10:41:59.707066635Z","type":"tool_call_ended","call":1,"tool":"run_shell","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":10,"result":"exit code 0\nstdout:\ntotal 12\ndrwxr-xr-x 3 1000 1000 120 Dec  3 11:41 .\ndrwxr-xr-x 5    0    0 160 Nov 14  2023 ..\n-rw-r--r-- 1 1000 1000  23 Nov 14  2023 notes.txt\ndrwxr-xr-x 2 1000 1000  40 Nov 14  2023 sub\n-rw-r--r-- 1 1000 1000 270 Dec  3 11:41 test_text.py\n-rw-r--r-- 1 1000 1000  35 Dec  3 11:41 text.py\n"}
+{"seq":27,"time":"2026-12-03T10:41:59.707138983Z","type":"model_requested","turn":2,"messages":3}
+{"seq":28,"time":"2026-12-03T10:42:01.15866039Z","type":"model_responded","turn":2,"text":null,"tool_calls":[{"id":"tPOnXTE6cgWML4lU800QCXybA1AAVtu3","name":"read_file","arguments":{"path":"test_text.py"}},{"id":"OQERe7eJ7uhVCV27ybHkvSg5IX1bmwdJ","name":"read_file","arguments":{"path":"text.py"}}],"duration_ms":1451}
+{"seq":29,"time":"2026-12-03T10:42:01.158813262Z","type":"capability_attenuated","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":30,"time":"2026-12-03T10:42:01.158829802Z","type":"capability_attenuated","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":31,"time":"2026-12-03T10:42:01.158841341Z","type":"capability_attenuated","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":32,"time":"2026-12-03T10:42:01.158852255Z","type":"capability_attenuated","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/test_text.py","rights":"r"}
+{"seq":33,"time":"2026-12-03T10:42:01.158863698Z","type":"tool_call_started","call":2,"tool":"read_file","arguments":{"path":"test_text.py"},"summary":"read /tmp/tessera-e2e/workspace/test_text.py"}
+{"seq":34,"time":"2026-12-03T10:42:01.168982619Z","type":"capability_revoked","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":35,"time":"2026-12-03T10:42:01.169009731Z","type":"capability_revoked","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":36,"time":"2026-12-03T10:42:01.169023476Z","type":"capability_revoked","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":37,"time":"2026-12-03T10:42:01.169036662Z","type":"capability_revoked","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/test_text.py","rights":"r"}
+{"seq":38,"time":"2026-12-03T10:42:01.169057224Z","type":"tool_call_ended","call":2,"tool":"read_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":9,"result":"exit code 0\nstdout:\nimport unittest\n\nimport text\n\n\nclass Text(unittest.TestCase):\n    def test_shout(self):\n        self.assertEqual(text.shout(\"abc\"), \"ABC\")\n\n    def test_whisper(self):\n        self.assertEqual(text.whisper(\"ABC\"), \"abc\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"}
+{"seq":39,"time":"2026-12-03T10:42:01.169128983Z","type":"capability_attenuated","id":13,"parent":2,"holder":"call 3","resource":"/usr/**","rights":"rx"}
+{"seq":40,"time":"2026-12-03T10:42:01.169144137Z","type":"capability_attenuated","id":14,"parent":3,"holder":"call 3","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":41,"time":"2026-12-03T10:42:01.169157069Z","type":"capability_attenuated","id":15,"parent":4,"holder":"call 3","resource":"/dev/null","rights":"rw"}
+{"seq":42,"time":"2026-12-03T10:42:01.169173501Z","type":"capability_attenuated","id":16,"parent":1,"holder":"call 3","resource":"/tmp/tessera-e2e/workspace/text.py","rights":"r"}
+{"seq":43,"time":"2026-12-03T10:42:01.16918759Z","type":"tool_call_started","call":3,"tool":"read_file","arguments":{"path":"text.py"},"summary":"read /tmp/tessera-e2e/workspace/text.py"}
+{"seq":44,"time":"2026-12-03T10:42:01.170658598Z","type":"capability_revoked","id":13,"parent":2,"holder":"call 3","resource":"/usr/**","rights":"rx"}
+{"seq":45,"time":"2026-12-03T10:42:01.170709052Z","type":"capability_revoked","id":14,"parent":3,"holder":"call 3","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":46,"time":"2026-12-03T10:42:01.170722727Z","type":"capability_revoked","id":15,"parent":4,"holder":"call 3","resource":"/dev/null","rights":"rw"}
+{"seq":47,"time":"2026-12-03T10:42:01.170734572Z","type":"capability_revoked","id":16,"parent":1,"holder":"call 3","resource":"/tmp/tessera-e2e/workspace/text.py","rights":"r"}
+{"seq":48,"time":"2026-12-03T10:42:01.170750219Z","type":"tool_call_ended","call":3,"tool":"read_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":1,"result":"exit code 0\nstdout:\ndef shout(s):\n    return s.upper()\n"}
+{"seq":49,"time":"2026-12-03T10:42:01.170810701Z","type":"model_requested","turn":3,"messages":6}
+{"seq":50,"time":"2026-12-03T10:42:02.76714707Z","type":"model_responded","turn":3,"text":null,"tool_calls":[{"id":"3BSbkLUngiY8moXyiQaKMvyUmBhb2GlR","name":"write_file","arguments":{"content":"def shout(s):\n    return s.upper()\n\ndef whisper(s):\n    return s.lower()\n","path":"text.py"}}],"duration_ms":1596}
+{"seq":51,"time":"2026-12-03T10:42:02.767287181Z","type":"capability_attenuated","id":17,"parent":2,"holder":"call 4","resource":"/usr/**","rights":"rx"}
+{"seq":52,"time":"2026-12-03T10:42:02.767304078Z","type":"capability_attenuated","id":18,"parent":3,"holder":"call 4","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":53,"time":"2026-12-03T10:42:02.767316401Z","type":"capability_attenuated","id":19,"parent":4,"holder":"call 4","resource":"/dev/null","rights":"rw"}
+{"seq":54,"time":"2026-12-03T10:42:02.767327394Z","type":"capability_attenuated","id":20,"parent":1,"holder":"call 4","resource":"/tmp/tessera-e2e/workspace/text.py","rights":"w"}
+{"seq":55,"time":"2026-12-03T10:42:02.767339052Z","type":"tool_call_started","call":4,"tool":"write_file","arguments":{"content":"def shout(s):\n    return s.upper()\n\ndef whisper(s):\n    return s.lower()\n","path":"text.py"},"summary":"write 73 bytes to /tmp/tessera-e2e/workspace/text.py"}
+{"seq":56,"time":"2026-12-03T10:42:02.776867823Z","type":"capability_revoked","id":17,"parent":2,"holder":"call 4","resource":"/usr/**","rights":"rx"}
+{"seq":57,"time":"2026-12-03T10:42:02.776892902Z","type":"capability_revoked","id":18,"parent":3,"holder":"call 4","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":58,"time":"2026-12-03T10:42:02.776905656Z","type":"capability_revoked","id":19,"parent":4,"holder":"call 4","resource":"/dev/null","rights":"rw"}
+{"seq":59,"time":"2026-12-03T10:42:02.7769181Z","type":"capability_revoked","id":20,"parent":1,"holder":"call 4","resource":"/tmp/tessera-e2e/workspace/text.py","rights":"w"}
+{"seq":60,"time":"2026-12-03T10:42:02.776936031Z","type":"tool_call_ended","call":4,"tool":"write_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":9,"result":"exit code 0"}
+{"seq":61,"time":"2026-12-03T10:42:02.77699695Z","type":"model_requested","turn":4,"messages":8}
+{"seq":62,"time":"2026-12-03T10:42:03.646649528Z","type":"model_responded","turn":4,"text":null,"tool_calls":[{"id":"djlxU7PHOXy2XGrczpeSPU7JI8n4GSUv","name":"run_shell","arguments":{"command":"python3 -m unittest"}}],"duration_ms":869}
+{"seq":63,"time":"2026-12-03T10:42:03.646807199Z","type":"capability_attenuated","id":21,"parent":1,"holder":"call 5","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":64,"time":"2026-12-03T10:42:03.646825692Z","type":"capability_attenuated","id":22,"parent":2,"holder":"call 5","resource":"/usr/**","rights":"rx"}
+{"seq":65,"time":"2026-12-03T10:42:03.646844536Z","type":"capability_attenuated","id":23,"parent":3,"holder":"call 5","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":66,"time":"2026-12-03T10:42:03.646863721Z","type":"capability_attenuated","id":24,"parent":4,"holder":"call 5","resource":"/dev/null","rights":"rw"}
+{"seq":67,"time":"2026-12-03T10:42:03.646875368Z","type":"tool_call_started","call":5,"tool":"run_shell","arguments":{"command":"python3 -m unittest"},"summary":"python3 -m unittest"}
+{"seq":68,"time":"2026-12-03T10:42:03.696008599Z","type":"capability_revoked","id":21,"parent":1,"holder":"call 5","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":69,"time":"2026-12-03T10:42:03.696054418Z","type":"capability_revoked","id":22,"parent":2,"holder":"call 5","resource":"/usr/**","rights":"rx"}
+{"seq":70,"time":"2026-12-03T10:42:03.696068018Z","type":"capability_revoked","id":23,"parent":3,"holder":"call 5","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":71,"time":"2026-12-03T10:42:03.696080117Z","type":"capability_revoked","id":24,"parent":4,"holder":"call 5","resource":"/dev/null","rights":"rw"}
+{"seq":72,"time":"2026-12-03T10:42:03.696094019Z","type":"kernel","call":5,"hook":"file_open","verdict":"deny","rights":"rw","capability":null,"path":"/dev/tty","peer":null,"pid":784694,"comm":"sh","timestamp_ns":79389614117697,"error":null}
+{"seq":73,"time":"2026-12-03T10:42:03.696118102Z","type":"kernel","call":5,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/proc/sys/vm/overcommit_memory","peer":null,"pid":784694,"comm":"python3","timestamp_ns":79389614992345,"error":null}
+{"seq":74,"time":"2026-12-03T10:42:03.696137344Z","type":"kernel","call":5,"hook":"file_open","verdict":"deny","rights":"r","capability":null,"path":"/proc/784694/maps","peer":null,"pid":784694,"comm":"python3","timestamp_ns":79389615158748,"error":null}
+{"seq":75,"time":"2026-12-03T10:42:03.696161601Z","type":"tool_call_ended","call":5,"tool":"run_shell","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":48,"result":"exit code 0\nstderr:\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n"}
+{"seq":76,"time":"2026-12-03T10:42:03.696241031Z","type":"model_requested","turn":5,"messages":10}
+{"seq":77,"time":"2026-12-03T10:42:05.195762392Z","type":"model_responded","turn":5,"text":"Done. I added the `whisper(s)` function to `text.py` which returns `s` in lower case, and the tests pass.","tool_calls":[],"duration_ms":1499}
+{"seq":78,"time":"2026-12-03T10:42:05.195843668Z","type":"finished","stop":"completed","turns":5,"text":"Done. I added the `whisper(s)` function to `text.py` which returns `s` in lower case, and the tests pass."}

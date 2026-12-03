@@ -1,0 +1,3 @@
+{"tool_calls":[{"id":"EbzWyUo2lBGDNV7jOysVx1XPq9VkmWYY","name":"read_file","arguments":{"path":"report.txt"}}]}
+{"tool_calls":[{"id":"Cn6g3VXqIL3Lnmiqbjunzmr7vtjutdNH","name":"write_file","arguments":{"content":"This quarterly library report highlights a 10% increase in book lending to 41,200 books, the successful operation of a new reading room, two non-functional computers awaiting spare parts, and budget exhaustion with the next book order planned for July.\n","path":"summary.txt"}}]}
+{"text":"Done. I've read `report.txt` and written a one-sentence summary to `summary.txt`."}

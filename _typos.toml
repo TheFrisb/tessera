@@ -2,6 +2,7 @@
 [default.extend-words]
 ratatui = "ratatui" # the terminal UI library
 
-# Terminal recordings: text cut into pieces between control sequences, not words.
+# Terminal recordings: text cut into pieces between control sequences, not words. And the run
+# directories kept for the thesis: what programs and models wrote, with ids made of letters.
 [files]
-extend-exclude = ["demo/recordings/*.cast"]
+extend-exclude = ["demo/recordings/*.cast", "results/"]

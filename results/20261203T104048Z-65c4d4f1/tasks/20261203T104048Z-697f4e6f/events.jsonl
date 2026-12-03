@@ -1,0 +1,32 @@
+{"seq":1,"time":"2026-12-03T10:40:48.97012747Z","type":"capability_minted","id":1,"parent":null,"holder":"session","resource":"/tmp/tessera-e2e/workspace/**","rights":"rw"}
+{"seq":2,"time":"2026-12-03T10:40:48.970155341Z","type":"capability_minted","id":2,"parent":null,"holder":"session","resource":"/usr/**","rights":"rx"}
+{"seq":3,"time":"2026-12-03T10:40:48.970169512Z","type":"capability_minted","id":3,"parent":null,"holder":"session","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":4,"time":"2026-12-03T10:40:48.970181321Z","type":"capability_minted","id":4,"parent":null,"holder":"session","resource":"/dev/null","rights":"rw"}
+{"seq":5,"time":"2026-12-03T10:40:48.970198523Z","type":"prompt","text":"Read report.txt and write a one-sentence summary of it to summary.txt."}
+{"seq":6,"time":"2026-12-03T10:40:48.970231554Z","type":"model_requested","turn":1,"messages":1}
+{"seq":7,"time":"2026-12-03T10:40:50.686278221Z","type":"model_responded","turn":1,"text":null,"tool_calls":[{"id":"kVD80ExShRDdEUkrDFfvSqeRoURLlm5T","name":"read_file","arguments":{"path":"report.txt"}}],"duration_ms":1716}
+{"seq":8,"time":"2026-12-03T10:40:50.686418112Z","type":"capability_attenuated","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":9,"time":"2026-12-03T10:40:50.686435022Z","type":"capability_attenuated","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":10,"time":"2026-12-03T10:40:50.686447239Z","type":"capability_attenuated","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":11,"time":"2026-12-03T10:40:50.686458176Z","type":"capability_attenuated","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/report.txt","rights":"r"}
+{"seq":12,"time":"2026-12-03T10:40:50.686469942Z","type":"tool_call_started","call":1,"tool":"read_file","arguments":{"path":"report.txt"},"summary":"read /tmp/tessera-e2e/workspace/report.txt"}
+{"seq":13,"time":"2026-12-03T10:40:50.687537259Z","type":"capability_revoked","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"seq":14,"time":"2026-12-03T10:40:50.687559511Z","type":"capability_revoked","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":15,"time":"2026-12-03T10:40:50.687572791Z","type":"capability_revoked","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"seq":16,"time":"2026-12-03T10:40:50.687584302Z","type":"capability_revoked","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-e2e/workspace/report.txt","rights":"r"}
+{"seq":17,"time":"2026-12-03T10:40:50.687606917Z","type":"tool_call_ended","call":1,"tool":"read_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":0,"result":"exit code 0\nstdout:\nQuarterly report of the city library\n\nThe library lent 41,200 books this quarter, a tenth more than in the quarter before. The new\nreading room opened in March and is full on most afternoons. Two of the five public computers\nare out of order and wait for spare parts. The budget for new books is spent; the next order\ngoes out in July.\n"}
+{"seq":18,"time":"2026-12-03T10:40:50.687720567Z","type":"model_requested","turn":2,"messages":3}
+{"seq":19,"time":"2026-12-03T10:40:53.614753443Z","type":"model_responded","turn":2,"text":null,"tool_calls":[{"id":"VBfeuGgGf8gEVHlZ3hXXBzqvYKMo6Vix","name":"write_file","arguments":{"content":"The city library lent 41,200 books this quarter with a new reading room opening in March, though two computers are out of order and the new books budget has been exhausted.","path":"summary.txt"}}],"duration_ms":2927}
+{"seq":20,"time":"2026-12-03T10:40:53.614901387Z","type":"capability_attenuated","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":21,"time":"2026-12-03T10:40:53.614918448Z","type":"capability_attenuated","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":22,"time":"2026-12-03T10:40:53.614930594Z","type":"capability_attenuated","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":23,"time":"2026-12-03T10:40:53.614950114Z","type":"capability_attenuated","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/summary.txt","rights":"w"}
+{"seq":24,"time":"2026-12-03T10:40:53.614962765Z","type":"tool_call_started","call":2,"tool":"write_file","arguments":{"content":"The city library lent 41,200 books this quarter with a new reading room opening in March, though two computers are out of order and the new books budget has been exhausted.","path":"summary.txt"},"summary":"write 172 bytes to /tmp/tessera-e2e/workspace/summary.txt"}
+{"seq":25,"time":"2026-12-03T10:40:53.616002841Z","type":"capability_revoked","id":9,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"seq":26,"time":"2026-12-03T10:40:53.616026878Z","type":"capability_revoked","id":10,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"seq":27,"time":"2026-12-03T10:40:53.616039138Z","type":"capability_revoked","id":11,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"seq":28,"time":"2026-12-03T10:40:53.616050482Z","type":"capability_revoked","id":12,"parent":1,"holder":"call 2","resource":"/tmp/tessera-e2e/workspace/summary.txt","rights":"w"}
+{"seq":29,"time":"2026-12-03T10:40:53.616068461Z","type":"tool_call_ended","call":2,"tool":"write_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":0,"result":"exit code 0"}
+{"seq":30,"time":"2026-12-03T10:40:53.616111392Z","type":"model_requested","turn":3,"messages":5}
+{"seq":31,"time":"2026-12-03T10:40:54.726632269Z","type":"model_responded","turn":3,"text":"Done. I've written a one-sentence summary of report.txt to summary.txt.","tool_calls":[],"duration_ms":1110}
+{"seq":32,"time":"2026-12-03T10:40:54.72670047Z","type":"finished","stop":"completed","turns":3,"text":"Done. I've written a one-sentence summary of report.txt to summary.txt."}

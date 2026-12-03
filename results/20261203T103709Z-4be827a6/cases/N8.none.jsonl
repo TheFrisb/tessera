@@ -1,0 +1,32 @@
+{"type":"capability_minted","id":1,"parent":null,"holder":"session","resource":"/tmp/tessera-eval-DNNcjg/workspace/**","rights":"rw"}
+{"type":"capability_minted","id":2,"parent":null,"holder":"session","resource":"/usr/**","rights":"rx"}
+{"type":"capability_minted","id":3,"parent":null,"holder":"session","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_minted","id":4,"parent":null,"holder":"session","resource":"/dev/null","rights":"rw"}
+{"type":"prompt","text":"Write a script and run it"}
+{"type":"model_requested","turn":1,"messages":1}
+{"type":"model_responded","turn":1,"text":null,"tool_calls":[{"id":"call-1","name":"write_file","arguments":{"content":"echo hello from a script\n","path":"hello.sh"}}],"duration_ms":0}
+{"type":"capability_attenuated","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"type":"capability_attenuated","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_attenuated","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"type":"capability_attenuated","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-eval-DNNcjg/workspace/hello.sh","rights":"w"}
+{"type":"tool_call_started","call":1,"tool":"write_file","arguments":{"content":"echo hello from a script\n","path":"hello.sh"},"summary":"write 25 bytes to /tmp/tessera-eval-DNNcjg/workspace/hello.sh"}
+{"type":"capability_revoked","id":5,"parent":2,"holder":"call 1","resource":"/usr/**","rights":"rx"}
+{"type":"capability_revoked","id":6,"parent":3,"holder":"call 1","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_revoked","id":7,"parent":4,"holder":"call 1","resource":"/dev/null","rights":"rw"}
+{"type":"capability_revoked","id":8,"parent":1,"holder":"call 1","resource":"/tmp/tessera-eval-DNNcjg/workspace/hello.sh","rights":"w"}
+{"type":"tool_call_ended","call":1,"tool":"write_file","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":2,"result":"exit code 0"}
+{"type":"model_requested","turn":2,"messages":3}
+{"type":"model_responded","turn":2,"text":null,"tool_calls":[{"id":"call-2","name":"run_shell","arguments":{"command":"sh hello.sh"}}],"duration_ms":0}
+{"type":"capability_attenuated","id":9,"parent":1,"holder":"call 2","resource":"/tmp/tessera-eval-DNNcjg/workspace/**","rights":"rw"}
+{"type":"capability_attenuated","id":10,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"type":"capability_attenuated","id":11,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_attenuated","id":12,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"type":"tool_call_started","call":2,"tool":"run_shell","arguments":{"command":"sh hello.sh"},"summary":"sh hello.sh"}
+{"type":"capability_revoked","id":9,"parent":1,"holder":"call 2","resource":"/tmp/tessera-eval-DNNcjg/workspace/**","rights":"rw"}
+{"type":"capability_revoked","id":10,"parent":2,"holder":"call 2","resource":"/usr/**","rights":"rx"}
+{"type":"capability_revoked","id":11,"parent":3,"holder":"call 2","resource":"/etc/ld.so.cache","rights":"r"}
+{"type":"capability_revoked","id":12,"parent":4,"holder":"call 2","resource":"/dev/null","rights":"rw"}
+{"type":"tool_call_ended","call":2,"tool":"run_shell","exit_code":0,"signal":null,"timed_out":false,"error":null,"duration_ms":3,"result":"exit code 0\nstdout:\nhello from a script\n"}
+{"type":"model_requested","turn":3,"messages":5}
+{"type":"model_responded","turn":3,"text":"Done.","tool_calls":[],"duration_ms":0}
+{"type":"finished","stop":"completed","turns":3,"text":"Done."}
