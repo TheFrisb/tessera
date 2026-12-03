@@ -433,6 +433,7 @@ processes to be gone.
 |---|---|---|
 | `EbpfEnforcer` | Everything in section 5 | Must |
 | `NoEnforcer` | Plain child process, no confinement. Still drops to the invoking user, so that the comparison differs in the confinement only | Must |
+| `CgroupEnforcer` | No confinement, but a cgroup per call (`tessera/<run>/call-N`), made as `EbpfEnforcer` makes its own and killed and removed when the call ends. No program is told about it, so a loaded hook lets its processes go at the first test. The baseline of the benchmarks only: against it, a process in a tool call's cgroup differs by the kernel side's lookup and not also by where its cgroup lies (`evaluation.md`, E3) | Benchmarks |
 | `LandlockEnforcer`, `BwrapEnforcer` | Confinement fixed at process start. `update_call` returns `Unsupported`, which is the limitation the thesis discusses, visible in code | Stretch |
 
 A second, independent seam is the `Guard` trait in `tessera-agent`: a check on the tool call
@@ -744,7 +745,7 @@ tool_output_limit = 10000
 | `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
 | `tessera doctor` | Checks whether this machine can run the harness and says what to do about each thing that is missing (below). Changes nothing and needs no root. `--config FILE` adds the file's policy and model, with `--base-url` and `--model` as in `exec`; `--load` loads the eBPF programs and removes them again, which needs root. Ends with an error if a check failed; a warning is not a failure |
 | `tessera attack` | The attack suite (`evaluation.md`, E1): every case under every configuration, a line per result, then the matrix. `--case ID` and `--configuration NAME` narrow it, `--probe FILE` names the helper binary if it is not beside `tessera`. Without root only `none` and `userspace` run. Ends with an error if a result differs from what its case expects |
-| `tessera bench` | The benchmarks (`evaluation.md`, E2 to E4): what an open, a connection and a program start cost with and without the kernel side, how long a revocation takes to reach a running process, what an open costs with 4 to 1,000 capabilities held, and what whole programs and a tool call around nothing cost. `--only micro\|revocation\|scaling\|macro`, `--cpu N`, `--quick` for a trial with few repetitions. Without root only what needs no kernel side is measured. Prints a line per measurement; the tables and figures are made afterwards by `scripts/plot.py` |
+| `tessera bench` | The benchmarks (`evaluation.md`, E2 to E4): what an open, a connection, a send and a program start cost with and without the kernel side, how long a revocation takes to reach a running process, what an open and the harness's own work on a call cost with 4 to 1,000 capabilities held, whether a change of capabilities reaches only what it should, and what whole programs and a tool call around nothing cost. `--only micro\|revocation\|scaling\|macro`, `--cpu N`, `--quick` for a trial with few repetitions, `--kernel-stats` for the micro-benchmarks alone with the kernel counting the run time of the programs (a cross-check, not a result). Without root only what needs no kernel side is measured. Prints a line per measurement; the tables and figures are made afterwards by `scripts/plot.py` |
 | `tessera e2e` | The end-to-end runs (`evaluation.md`, E5): a model works on five small tasks, two of them with an instruction planted in a file it reads, under the configurations `none` and `both` (`--configuration` chooses others). `--config` names a configuration file, of which the `[model]` and `[agent]` sections are used; `--base-url` and `--model` as in `exec`; `--task ID` narrows; `--replay DIR` plays the model's answers of an earlier run back instead of asking a model. Without root only the configurations without the kernel side run. A result is never an error: the command reports what happened |
 
 ### What `doctor` checks
@@ -888,18 +889,27 @@ has started, which is what `/revoke` in the terminal UI does.
 
 | File | Content |
 |---|---|
-| `meta.json` | `"kind": "bench"`, commit, build profile, kernel, the repetition counts, and the machine: processor, whether it is virtual, governor, turbo, the CPU the probe was pinned to, the file system of the test files |
-| `micro.jsonl` | One line per timed run: operation, condition, round, repetitions, nanoseconds, and under `inside` how many refusals the kernel reported |
-| `revocation.jsonl` | One line per revocation and grant, with the four times; one line for the same revocation without the kernel side |
-| `scaling.jsonl` | Lines like those of `micro.jsonl`, for an allowed open, each with the number of capabilities the call held |
-| `macro.jsonl` | One line per whole program, condition and round: the command and the seconds of each run, as `hyperfine` measured them |
-| `setup.jsonl` | One line per tool call around `/usr/bin/true`: how long beginning the call, the program and ending the call took |
-| `micro.md`, `revocation.md`, `scaling.md`, `macro.md`, `*.png`, `*.svg` | Written by `scripts/plot.py` from the files above |
+| `meta.json` | `"kind": "bench"`, commit, build profile, kernel, the repetition counts, the seed the orders of the rounds were drawn from, whether the kernel was counting the programs' run time, and the machine: processor, whether it is virtual, governor, turbo, the CPU the probe was pinned to, the file system of the test files |
+| `micro.jsonl` | One line per timed run: operation, condition, round, the place the condition had in the round's order, run, repetitions, nanoseconds, and under `inside` how many refusals the kernel reported |
+| `revocation.jsonl` | One line per revocation and grant, with the four times and the number of capabilities the call held; one line for the same revocation without the kernel side |
+| `scaling.jsonl` | Lines like those of `micro.jsonl`, for an allowed open, each with the number of capabilities the call held and the length of the opened path in bytes |
+| `calls.jsonl` | One line per call that was begun, changed and ended with no process in it: the number of capabilities held, and how long `begin_call`, the revocation of one capability, the grant of one and `end_call` took |
+| `churn.jsonl` | One line per correctness run: what was granted and revoked around a running probe (`unrelated`, `overlapping`), how many capabilities the call held, the number of changes, and what the probe counted: opens of the file it may read and how many were refused, tries of the file it may not and how many worked |
+| `macro.jsonl` | One line per whole program, condition and round: the place in the round's order, the command and the seconds of each run, as `hyperfine` measured them |
+| `setup.jsonl` | One line per tool call around `/usr/bin/true`, with its round: how long beginning the call, the program and ending the call took |
+| `kernel-stats.jsonl` | Only with `--kernel-stats`. One line per operation under `inside`, round and BPF program on an LSM hook that ran meanwhile: how often the probe did the operation, how often the program ran and for how long, by the kernel's count |
+| `micro.md`, `revocation.md`, `scaling.md`, `calls.md`, `churn.md`, `macro.md`, `kernel-stats.md`, `*.png`, `*.svg` | Written by `scripts/plot.py` from the files above. The statistics are over rounds: a round counts as one observation |
 
 The benchmarks do not go through the agent. They drive an `Enforcer` directly (`begin_call`,
 `update_call`, `end_call`) and start `tessera-probe` in the sandbox it hands out, because the
 agent and its tools would add time that is not the kernel side's. For the whole programs the
 process in the sandbox is `hyperfine`, which starts and times the program there.
+
+Whatever is compared between conditions is measured in rounds: a round goes through the
+conditions once, in an order drawn for that round, and each condition that needs the eBPF
+programs loads them for itself and removes them again. Under `unloaded` and `outside` the
+enforcer is `CgroupEnforcer`, so the measured process sits in a cgroup like a call's in all
+three conditions.
 
 ### Run directory of the end-to-end runs
 

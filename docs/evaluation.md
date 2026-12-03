@@ -242,6 +242,27 @@ probe before `update_call` has returned: the call does more than remove one entr
 Stale authority is one more line: the same probe under `NoEnforcer`, the capability withdrawn
 in the store, and the probe watched for two seconds for a refusal.
 
+### As built (day 11): more capabilities, and what a change must not reach
+
+Two additions from day 11.
+
+- **The latency is measured four times**, with 4, 10, 100 and 1,000 capabilities held by the
+  call (the rules of the scaling measurement in E3), 1,000 repetitions each. Every line of
+  `revocation.jsonl` says how many were held. The harness compiles all capabilities of a call
+  again at every change, so its own work grows with their number, and the latency with it.
+  How fast is what the run shows; `revocation.md` has a row per size.
+- **A change must reach what it is about and nothing else.** `tessera bench --only scaling`
+  ends with a correctness run. `tessera-probe steady <allowed> <denied>` opens a file it holds
+  the read right for, without pause, and every 64th time a file it holds no right for, and
+  counts refusals of the first and successes of the second. Meanwhile the harness grants and
+  revokes another capability of the same call 10,000 times. A change is several writes to
+  the kernel's map, and the probe can be judged between two of them. Four runs: the call
+  holds 4 or 100 capabilities, and what comes and goes is either a capability for a file
+  beside the probe's (`unrelated`) or one for the whole directory with the right to execute
+  alone (`overlapping`), which rewrites the entry of the probe's own file each time, because
+  rights add up along a path. One line per run in `churn.jsonl`; `churn.md` is the table.
+  Every count of a wrong refusal or a wrong success other than zero is a fault.
+
 ## E3. Micro-benchmarks (answers RQ3, second half)
 
 Operations, each as a tight Rust loop:
@@ -257,7 +278,7 @@ Conditions:
 | eBPF not loaded | Baseline |
 | eBPF loaded, process **outside** any managed cgroup | The cost imposed on the rest of the system. This must be close to zero. |
 | eBPF loaded, process inside a managed cgroup, operation allowed | The cost of enforcement |
-| As above with 1, 10, 100 and 1,000 capabilities held | Scaling. Map lookups should keep this flat. |
+| As above with 1, 10, 100 and 1,000 capabilities held | Scaling. Map lookups should keep this flat. (They do not for every kind of rule: "As built (day 11)" below.) |
 
 The scaling row gives a direct comparison of shape with ActPlane, which reports `open` going from
 0.58 µs to 13.40 µs at 100 rules. Compare trends, not absolute numbers: the hardware differs.
@@ -312,7 +333,58 @@ Method:
   difference to `unloaded` with its interval, and the same as bars; for revocation the median,
   99th percentile, smallest and largest, and a histogram.
 
-The two cross-checks are manual and were not done.
+The two cross-checks are manual and were not done. (The second one is built since day 11,
+below.)
+
+### As built (day 11): rounds, the baseline's cgroup, a send, the kernel's own count
+
+Day 11 found the method of day 8 wanting in the four places the heading
+names. What is described here replaces the bullets above where they differ.
+
+- **Ten rounds of three runs, not three rounds of ten**. The runs of a round share a
+  probe process, a load of the programs and a minute on the machine. They are not
+  independent, and on the host trial of day 8 the difference between `inside` and `unloaded`
+  for a program start changed its sign from one round to the next while the interval, drawn
+  over all thirty runs as if they were independent, left zero out.
+- **A round goes through the conditions in an order drawn for that round** (a hand-written
+  `SplitMix64` generator, seeded from the clock; the seed is in `meta.json` and every line
+  says which place its condition had). With a fixed order, whatever drifts during a round
+  counts for or against the same condition every time.
+- **The programs are loaded for one condition and removed after it.** `outside` and `inside`
+  each load them anew, so that neither inherits the other's state, and `unloaded` can come
+  at any place in the round.
+- **The statistics are made over rounds** (`scripts/plot.py`). A round gives one number per
+  operation and condition: the median of its runs. The table has the median of those over
+  the rounds, with a 95% bootstrap interval drawn over rounds. A difference between two
+  conditions is taken inside each round, where both were measured within the same minute,
+  and the ten differences are treated the same way. An interval that includes zero is
+  written out as "not distinguishable from zero", and that is a result, not a failure of the
+  measurement. With fewer than six rounds no interval is given at all.
+- **Two differences per operation**: against `unloaded`, and `inside` against `outside`.
+  The first is what a tool pays in all; the second is what the lookup costs once the
+  programs are there.
+- **The baseline has a cgroup of its own**. Under `unloaded` and `outside` the probe
+  used to run in the harness's cgroup, and under `inside` in a new one two levels down, so
+  the comparison measured the cgroup as well as the kernel side. Now `CgroupEnforcer` puts
+  the probe of both baselines into `tessera/<run>/call-N`, a cgroup made the same way that
+  no program was told about. `inside` against `outside` differs by the lookup alone. (The
+  row for the set-up of a call in E4 keeps `NoEnforcer` as its baseline: there the cgroup is
+  part of what is measured.)
+- **A send on a connected socket is the fifth operation.** The `socket_sendmsg` hook of day
+  11 runs on every send of a tool process, and lets one that names no destination go after
+  reading one field. `tessera-probe send` connects a UDP socket once to a socket in the
+  harness that nobody reads, and times 100,000 sends of one byte.
+- **The kernel's own count**: `tessera bench --kernel-stats` runs the micro-benchmarks
+  alone with `kernel.bpf_stats_enabled` switched on (and puts the setting back), and reads
+  the run count and run time of every BPF program on an LSM hook before and after each
+  operation under `inside` (`tessera_enforcer::lsm_programs`). `kernel-stats.jsonl` has a
+  line per operation, round and program that ran; `kernel-stats.md` sets the time per
+  operation by the kernel's count beside the difference between `inside` and `outside` that
+  the probe measured in the same run. The counting itself costs time on every run of a
+  program, so the times of such a run are marked "not a result": it answers whether the two
+  ways of measuring agree, and the numbers of the thesis come from a run without it. The
+  count is of the whole machine, not of the probe, and it leaves out the way into the
+  program; the two should agree in size, not to the nanosecond.
 
 ### As built (day 9): scaling
 
@@ -326,14 +398,45 @@ from zero.
 - **The capabilities beyond those are for files in the directory of the test file**
   (`beside-0004` and so on; the files need not exist). Their paths share the longest
   beginning with the path that is looked up, which is where a trie has most to tell apart.
+  **This was wrong, and the measurement could only come out flat**: all those
+  rules leave the looked-up path at the same byte, so they hang off its walk at one place
+  however many they are. Replaced on day 11, below.
 - **They are entries of the one map** that holds every call's paths, keyed by the cgroup
   and then the path (`PATH_CAPS`, room for 16,384 entries).
 - Three rounds of the four sizes, ten runs of 100,000 opens each. The programs stay loaded
   throughout: nothing is compared with `unloaded` here.
 
+### As built (day 11): scaling that can show something
+
+`tessera bench --only scaling` now makes four series. `PATH_CAPS` is a trie over the
+bytes of the key, cgroup first and path after it. A lookup walks down along the path that is
+opened, and what it pays for is the nodes on that walk, not the entries in the map.
+
+- **Rules the walk cannot step around.** The capabilities beyond the four the probe needs
+  are of two kinds: the directories above the opened file, each a rule of its own (with the
+  write right alone, or the file would stay readable after its own capability is revoked),
+  and rules for paths that agree with the file's path up to some byte and differ after it,
+  the byte moving along the whole path. Each of the second kind puts a fork on the walk.
+  A short path has room for few forks whatever the number of rules; a long one for many.
+- **Three lengths of path**: the test file as it is, and files 120 and 240 bytes deep in
+  directories made for the purpose (a rule holds 248 bytes). Every line of `scaling.jsonl`
+  has `capabilities` and `path_bytes`. Ten rounds of the twelve combinations, three runs of
+  100,000 opens each; `scaling.md` compares each size with four held, at the same length.
+- **The harness's own work** (`calls.jsonl`, `calls.md`, a figure with both axes
+  logarithmic): `begin_call`, the revocation of one capability, the grant of one, and
+  `end_call`, timed thirty times for each of the four sizes, with no process in the call.
+  `tessera_cap::path_entries` compares every pattern with every capability, so this is
+  expected to grow faster than the number of capabilities; the figure shows by how much.
+- **Revocation latency by size** and **the correctness run** are described under E2.
+
+What the plan's table says, that map lookups keep an open flat, holds for rules elsewhere in
+the file system and does not hold for rules along the opened path. The thesis reports both.
+
 ## E4. Macro-benchmarks
 
-Realistic tool workloads timed with `hyperfine` (10 runs each) under C0 and C2:
+Tool workloads timed with `hyperfine` (10 runs each) under C0 and C2. (The plan called them
+realistic. What was built are programs that mostly make system calls, an upper bound: see
+"As built (day 11)".)
 
 - unpack a source archive (many file creations)
 - `grep -r` across the unpacked tree (many opens)
@@ -356,7 +459,7 @@ build; BPFContain 0.1% to 1.2% on a kernel build and up to 16.8% on file creatio
 |---|---|---|
 | unpack | `tar -xf tree.tar --one-top-level=out`, after `rm -rf out` | Creating files and directories |
 | search | `grep -r tessera-needle tree` | Opens by one process |
-| run-per-file | `find tree -type f -exec cat {} ;` | Program starts, each with an open |
+| run-per-file | `find tree -type f -exec cat {} ;` (since day 11: `find tree/p00 ...`) | Program starts, each with an open |
 
 - **The tree is generated**: 1,000 text files, twenty to a directory, on the file system in
   memory. No archive is downloaded and the run is the same on every machine.
@@ -370,9 +473,32 @@ build; BPFContain 0.1% to 1.2% on a kernel build and up to 16.8% on file creatio
   `/etc/nsswitch.conf`. If the kernel side refuses anything during a program's runs, the
   benchmark stops with an error that names it: a program that is refused something does
   other work than the one it is compared with.
-- **Call setup cost** is a tool call around `/usr/bin/true`, 200 times per condition, with
+- **Call setup cost** is a tool call around `/usr/bin/true`, 200 times per condition (since
+  day 11: twenty per round and condition), with
   three times taken in the harness: `begin_call`, the program from start to exit, `end_call`.
   Under `unloaded` the first and last do nothing.
+
+### As built (day 11): programs that mostly make system calls (upper bound)
+
+Changes on day 11:
+
+- **The three programs are not typical work, and the section says so.** Each does little
+  but make system calls that the kernel side judges. What they show is the most enforcement
+  can cost a program of that kind. The thesis calls section 7.4 "programs that mostly make
+  system calls (upper bound)".
+- **A fourth program computes**: `python3 -c "print(sum(i * i for i in range(3000000)))"`,
+  an interpreter that opens what it needs to start and then makes no system call worth the
+  name. It is the other end.
+- **The tree has 20,000 files** (`tree/p00/d00/f00000.txt`, a thousand to a part), so that a
+  run of `unpack` and `search` is long enough to be measured. On the tree of 1,000 files
+  both took a few milliseconds, most of it the start of the process. `run-per-file` works on
+  one part, a thousand program starts. `plot.py` writes "too short to measure" under the
+  table for any program whose run stays under 50 ms.
+- **Rounds as in E3**: ten rounds, `unloaded` and `inside` in an order drawn per round, the
+  programs loaded anew for each `inside`, one warm-up and three timed runs per round, the
+  statistics over rounds. `unloaded` runs in a cgroup of its own (`CgroupEnforcer`).
+- **The set-up of a call** is interleaved the same way: twenty calls per round and
+  condition. Its baseline stays `NoEnforcer`.
 
 Differences from the plan above: `cargo build` and `git clone` are not among the programs.
 Each needs grants well beyond a working directory (configuration in the home directory, the
