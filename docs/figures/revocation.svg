@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" font-family="Liberation Sans, Arial, sans-serif" font-size="14">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#222"/>
+    </marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b33"/>
+    </marker>
+  </defs>
+  <rect width="920" height="380" fill="#fff"/>
+  <text x="20" y="76" font-weight="bold" font-size="13">User and harness</text>
+  <text x="20" y="176" font-weight="bold" font-size="13">Kernel map entry</text>
+  <text x="20" y="193" font-size="12" fill="#555">for the file, in the call's cgroup</text>
+  <text x="20" y="276" font-weight="bold" font-size="13">Tool process</text>
+  <text x="20" y="293" font-size="12" fill="#555">one process, never restarted</text>
+  <line x1="520" y1="52" x2="520" y2="312" stroke="#888" stroke-dasharray="4 4"/>
+  <line x1="780" y1="52" x2="780" y2="312" stroke="#888" stroke-dasharray="4 4"/>
+  <line x1="190" y1="78" x2="892" y2="78" stroke="#bbb"/>
+  <rect x="440" y="64" width="80" height="28" fill="#f1f4f8" stroke="#222"/>
+  <line x1="440" y1="40" x2="440" y2="62" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <text x="440" y="32" text-anchor="middle" font-size="13" font-family="Liberation Mono, DejaVu Sans Mono, monospace">/revoke</text>
+  <text x="480.0" y="83" text-anchor="middle" font-size="12">update map</text>
+  <rect x="700" y="64" width="80" height="28" fill="#f1f4f8" stroke="#222"/>
+  <line x1="700" y1="40" x2="700" y2="62" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <text x="700" y="32" text-anchor="middle" font-size="13" font-family="Liberation Mono, DejaVu Sans Mono, monospace">/grant</text>
+  <text x="740.0" y="83" text-anchor="middle" font-size="12">update map</text>
+  <rect x="190" y="162" width="330" height="32" fill="#e3eaf3" stroke="#222"/>
+  <text x="355.0" y="183" text-anchor="middle" font-size="13">path → read</text>
+  <rect x="520" y="162" width="260" height="32" fill="#fff" stroke="#b33" stroke-dasharray="5 3"/>
+  <text x="650.0" y="183" text-anchor="middle" font-size="13" fill="#b33">no entry</text>
+  <rect x="780" y="162" width="112" height="32" fill="#e3eaf3" stroke="#222"/>
+  <text x="836.0" y="183" text-anchor="middle" font-size="13">path → read</text>
+  <line x1="190" y1="278" x2="892" y2="278" stroke="#bbb"/>
+  <circle cx="210" cy="278" r="6" fill="#222"/>
+  <circle cx="250" cy="278" r="6" fill="#222"/>
+  <circle cx="290" cy="278" r="6" fill="#222"/>
+  <circle cx="330" cy="278" r="6" fill="#222"/>
+  <circle cx="370" cy="278" r="6" fill="#222"/>
+  <circle cx="410" cy="278" r="6" fill="#222"/>
+  <circle cx="450" cy="278" r="6" fill="#222"/>
+  <circle cx="490" cy="278" r="6" fill="#222"/>
+  <path d="M524,272 L536,284 M524,284 L536,272" stroke="#b33" stroke-width="2.2"/>
+  <path d="M564,272 L576,284 M564,284 L576,272" stroke="#b33" stroke-width="2.2"/>
+  <path d="M604,272 L616,284 M604,284 L616,272" stroke="#b33" stroke-width="2.2"/>
+  <path d="M644,272 L656,284 M644,284 L656,272" stroke="#b33" stroke-width="2.2"/>
+  <path d="M684,272 L696,284 M684,284 L696,272" stroke="#b33" stroke-width="2.2"/>
+  <path d="M724,272 L736,284 M724,284 L736,272" stroke="#b33" stroke-width="2.2"/>
+  <path d="M764,272 L776,284 M764,284 L776,272" stroke="#b33" stroke-width="2.2"/>
+  <circle cx="810" cy="278" r="6" fill="#222"/>
+  <circle cx="850" cy="278" r="6" fill="#222"/>
+  <path d="M440,312 L440,318 L530,318 L530,312" fill="none" stroke="#222" stroke-width="1.2"/>
+  <text x="485.0" y="334" text-anchor="middle" font-size="12">revocation latency</text>
+  <path d="M700,312 L700,318 L810,318 L810,312" fill="none" stroke="#222" stroke-width="1.2"/>
+  <text x="755.0" y="334" text-anchor="middle" font-size="12">grant latency</text>
+  <line x1="440" y1="92" x2="440" y2="312" stroke="#222" stroke-width="0.8" stroke-dasharray="1 3"/>
+  <line x1="700" y1="92" x2="700" y2="312" stroke="#222" stroke-width="0.8" stroke-dasharray="1 3"/>
+  <circle cx="26" cy="352" r="6" fill="#222"/><text x="40" y="357" font-size="12">open allowed</text>
+  <path d="M134,346 L146,358 M134,358 L146,346" stroke="#b33" stroke-width="2.2"/><text x="156" y="357" font-size="12">open refused (−EPERM)</text>
+  <line x1="700" y1="362" x2="890" y2="362" stroke="#555" stroke-width="1.2" marker-end="url(#a)"/>
+  <text x="690" y="366" text-anchor="end" font-size="12" fill="#555">time</text>
+</svg>

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 590" font-family="Liberation Sans, Arial, sans-serif" font-size="14">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#222"/>
+    </marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b33"/>
+    </marker>
+  </defs>
+  <rect width="920" height="590" fill="#fff"/>
+  <rect x="10" y="16" width="170" height="52" rx="6" fill="#fff" stroke="#b33" stroke-dasharray="5 3" stroke-width="1.5"/>
+  <text x="95" y="38" text-anchor="middle" font-weight="bold">Model</text>
+  <text x="95" y="57" text-anchor="middle" font-size="12" fill="#555">not trusted</text>
+  <line x1="95" y1="68" x2="95" y2="572" stroke="#999" stroke-width="1"/>
+  <rect x="245" y="16" width="170" height="52" rx="6" fill="#f1f4f8" stroke="#222" stroke-width="1.5"/>
+  <text x="330" y="38" text-anchor="middle" font-weight="bold">Harness</text>
+  <text x="330" y="57" text-anchor="middle" font-size="12" fill="#555">root, trusted</text>
+  <line x1="330" y1="68" x2="330" y2="572" stroke="#999" stroke-width="1"/>
+  <rect x="500" y="16" width="170" height="52" rx="6" fill="#f1f4f8" stroke="#222" stroke-width="1.5"/>
+  <text x="585" y="38" text-anchor="middle" font-weight="bold">Kernel</text>
+  <text x="585" y="57" text-anchor="middle" font-size="12" fill="#555">eBPF maps and programs</text>
+  <line x1="585" y1="68" x2="585" y2="572" stroke="#999" stroke-width="1"/>
+  <rect x="735" y="16" width="170" height="52" rx="6" fill="#fff" stroke="#b33" stroke-dasharray="5 3" stroke-width="1.5"/>
+  <text x="820" y="38" text-anchor="middle" font-weight="bold">Tool process</text>
+  <text x="820" y="57" text-anchor="middle" font-size="12" fill="#555">own cgroup, ordinary user</text>
+  <line x1="820" y1="68" x2="820" y2="572" stroke="#999" stroke-width="1"/>
+  <line x1="95" y1="108" x2="328" y2="108" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <rect x="99.5" y="87" width="224" height="17" fill="#fff"/>
+  <text x="211.5" y="100" text-anchor="middle" font-size="13"><tspan fill="#777">1</tspan>  tool call with its arguments</text>
+  <rect x="205.0" y="125" width="250" height="28" rx="4" fill="#fff" stroke="#222"/>
+  <text x="330" y="144" text-anchor="middle" font-size="13"><tspan fill="#777">2</tspan>  guard judges the request</text>
+  <rect x="205.0" y="163" width="250" height="28" rx="4" fill="#fff" stroke="#222"/>
+  <text x="330" y="182" text-anchor="middle" font-size="13"><tspan fill="#777">3</tspan>  derive the call's capabilities</text>
+  <line x1="330" y1="232" x2="583" y2="232" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <rect x="344.5" y="211" width="224" height="17" fill="#fff"/>
+  <text x="456.5" y="224" text-anchor="middle" font-size="13"><tspan fill="#777">4</tspan>  create cgroup, write entries</text>
+  <line x1="330" y1="278" x2="818" y2="278" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <rect x="310.5" y="257" width="294" height="17" fill="#fff"/>
+  <text x="457.5" y="270" text-anchor="middle" font-size="13"><tspan fill="#777">5</tspan>  start: join cgroup, drop to user, exec</text>
+  <rect x="525" y="304" width="355" height="92" rx="4" fill="none" stroke="#888" stroke-dasharray="3 3"/>
+  <rect x="531" y="308" width="262" height="16" fill="#fff"/>
+  <text x="533" y="320" font-size="12" fill="#555">every operation of every process in the cgroup</text>
+  <line x1="820" y1="352" x2="587" y2="352" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <rect x="612.5" y="331" width="182" height="17" fill="#fff"/>
+  <text x="703.5" y="344" text-anchor="middle" font-size="13"><tspan fill="#777">6</tspan>  open, connect, execute</text>
+  <line x1="585" y1="384" x2="818" y2="384" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <rect x="649.0" y="363" width="105" height="17" fill="#fff"/>
+  <text x="701.5" y="376" text-anchor="middle" font-size="13"><tspan fill="#777">7</tspan>  0 or −EPERM</text>
+  <line x1="585" y1="432" x2="332" y2="432" stroke="#222" stroke-width="1.3" stroke-dasharray="6 4" marker-end="url(#a)"/>
+  <rect x="367.5" y="411" width="182" height="17" fill="#fff"/>
+  <text x="458.5" y="424" text-anchor="middle" font-size="13"><tspan fill="#777">8</tspan>  refusals (ring buffer)</text>
+  <line x1="820" y1="472" x2="332" y2="472" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <rect x="384.0" y="451" width="147" height="17" fill="#fff"/>
+  <text x="457.5" y="464" text-anchor="middle" font-size="13"><tspan fill="#777">9</tspan>  exit code, output</text>
+  <line x1="330" y1="512" x2="583" y2="512" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <rect x="348.0" y="491" width="217" height="17" fill="#fff"/>
+  <text x="456.5" y="504" text-anchor="middle" font-size="13"><tspan fill="#777">10</tspan>  kill cgroup, delete entries</text>
+  <line x1="330" y1="552" x2="97" y2="552" stroke="#222" stroke-width="1.3" marker-end="url(#a)"/>
+  <rect x="98.0" y="531" width="231" height="17" fill="#fff"/>
+  <text x="213.5" y="544" text-anchor="middle" font-size="13"><tspan fill="#777">11</tspan>  result, with what was refused</text>
+</svg>
