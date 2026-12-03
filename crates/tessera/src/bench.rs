@@ -92,6 +92,7 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
         "quick": arguments.quick,
         "counts": options.counts,
         "machine": results.machine,
+        "environment": tessera_eval::environment(),
     });
     let dir = arguments.runs_dir.join(id.as_str());
     tessera_eval::write_bench(&dir, &meta, &results, user)

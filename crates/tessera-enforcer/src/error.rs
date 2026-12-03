@@ -53,6 +53,10 @@ pub enum EnforcerError {
         source: aya::programs::ProgramError,
     },
 
+    /// The kernel did not list the programs it holds.
+    #[error("failed to list the loaded BPF programs")]
+    Programs(#[source] aya::programs::ProgramError),
+
     /// Reading or writing a map failed.
     #[error("eBPF map operation failed")]
     Map(#[from] aya::maps::MapError),

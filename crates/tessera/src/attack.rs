@@ -86,6 +86,12 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
         "kernel": kernel.trim(),
         "root": options.root,
         "tool_user": user.map(|user| json!({"uid": user.uid(), "gid": user.gid()})),
+        "cases": cases.iter().map(|case| case.id).collect::<Vec<_>>(),
+        "configurations": configurations
+            .iter()
+            .map(|configuration| configuration.name())
+            .collect::<Vec<_>>(),
+        "environment": tessera_eval::environment(),
     });
     let dir = arguments.runs_dir.join(id.as_str());
     tessera_eval::write(&dir, &meta, &results, user)

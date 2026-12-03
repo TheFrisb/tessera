@@ -120,6 +120,7 @@ pub(crate) fn e2e(arguments: &E2eArguments, mut out: impl Write) -> anyhow::Resu
         "model": model,
         "settings": config.agent,
         "tool_user": user.map(|user| json!({"uid": user.uid(), "gid": user.gid()})),
+        "environment": tessera_eval::environment(),
     });
     write(&dir, &meta, &rows, user)?;
     writeln!(out, "\n{}", table(&rows))?;

@@ -35,6 +35,8 @@ use tessera_enforcer::{
     EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, Sandbox, User, Verdict,
 };
 
+use crate::machine::is_virtual;
+
 /// How long the probe may take to say something before the benchmark gives up on it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -1230,14 +1232,6 @@ fn cpu_model(cpuinfo: &str) -> Option<&str> {
         .lines()
         .find(|line| line.starts_with("model name"))?;
     Some(line.split_once(':')?.1.trim())
-}
-
-/// Whether the processor says that it runs under a hypervisor.
-fn is_virtual(cpuinfo: &str) -> bool {
-    cpuinfo
-        .lines()
-        .filter(|line| line.starts_with("flags"))
-        .any(|line| line.split_whitespace().any(|flag| flag == "hypervisor"))
 }
 
 /// The type of the file system `path` is on, from the text of `/proc/mounts`: that of the

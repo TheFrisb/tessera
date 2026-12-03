@@ -18,6 +18,7 @@ mod loader;
 mod none;
 mod offsets;
 mod prerequisites;
+mod programs;
 mod sandbox;
 mod sys;
 
@@ -33,5 +34,6 @@ pub use crate::{
     none::NoEnforcer,
     offsets::KernelOffsets,
     prerequisites::{Check, Status, prerequisites},
+    programs::{LsmProgram, lsm_programs},
     sandbox::{Sandbox, User},
 };
