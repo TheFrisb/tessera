@@ -26,6 +26,10 @@ pub enum AgentError {
     #[error("the model provider failed: {0}")]
     Model(String),
 
+    /// The user stopped the work on a prompt.
+    #[error("cancelled by the user")]
+    Cancelled,
+
     /// A recording was asked for more responses than it holds.
     #[error("the recording holds no further response (it has {recorded})")]
     ReplayExhausted {

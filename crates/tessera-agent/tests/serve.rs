@@ -19,7 +19,7 @@ use tessera_agent::{
     Agent, AgentError, ChatRequest, ChatResponse, Command, Event, MemorySink, Message,
     ModelProvider, NoGuard, ReplayProvider, Session, Settings, ToolRequest,
 };
-use tessera_cap::{AbsPath, Capability, CapabilityId, Grant, Resource, Rights, ToolCallId};
+use tessera_cap::{AbsPath, Capability, CapabilityId, Grant, Holder, Resource, Rights, ToolCallId};
 use tessera_enforcer::{Enforcer, EnforcerError, NoEnforcer, Reports, Sandbox};
 use tokio::sync::mpsc;
 
@@ -385,6 +385,139 @@ async fn a_model_that_gives_no_answer_ends_the_prompt_and_not_the_session() {
         })
         .collect();
     assert_eq!(sent, [1, 1]);
+}
+
+/// A model that never answers the first time it is asked, and follows a script after that.
+struct StuckOnce {
+    stuck: Mutex<bool>,
+    replay: ReplayProvider,
+}
+
+#[async_trait]
+impl ModelProvider for StuckOnce {
+    async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, AgentError> {
+        let first = !std::mem::replace(&mut *self.stuck.lock().unwrap(), true);
+        if first {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+        self.replay.complete(request).await
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_tool_is_killed_and_its_call_is_ended_like_any_other() {
+    // The marker is written only if the tool is left to run to its end.
+    let mut fixture = fixture(vec![
+        shell("sleep 30; echo too-late > marker.txt"),
+        say("Never said."),
+        say("Here I am."),
+    ]);
+    let sink = Arc::<MemorySink>::clone(&fixture.sink);
+    let (commands, receiver) = mpsc::channel(8);
+    let began = std::time::Instant::now();
+
+    let user = async move {
+        commands
+            .send(Command::Prompt("Wait.".to_owned()))
+            .await
+            .unwrap();
+        counted(&sink, "tool_call_started", 1).await;
+        commands.send(Command::Cancel).await.unwrap();
+        counted(&sink, "aborted", 1).await;
+        // Nothing is in work now: the command changes nothing and says so.
+        commands.send(Command::Cancel).await.unwrap();
+        counted(&sink, "control_rejected", 1).await;
+        commands
+            .send(Command::Prompt("Hello?".to_owned()))
+            .await
+            .unwrap();
+        counted(&sink, "finished", 1).await;
+    };
+    let (served, ()) = tokio::join!(fixture.agent.serve(receiver), user);
+
+    served.unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "the tool was waited for"
+    );
+    assert!(!fixture.workspace.join("marker.txt").exists());
+    let events = fixture.sink.events();
+    let ended = events.iter().find_map(|event| match event {
+        Event::ToolCallEnded { error, result, .. } => Some((error.clone(), result.clone())),
+        _ => None,
+    });
+    let (error, result) = ended.unwrap();
+    assert_eq!(error.as_deref(), Some("stopped: the user cancelled"));
+    assert!(result.contains("the user cancelled"), "{result}");
+    // The call was ended: what it held is gone, and the session holds what it held before.
+    let kinds = types(&fixture.sink);
+    let position = |name: &str| kinds.iter().position(|kind| kind == name).unwrap();
+    assert!(position("capability_revoked") < position("tool_call_ended"));
+    assert!(position("tool_call_ended") < position("aborted"));
+    let of_a_call = |capability: &Capability| capability.holder != Holder::Session;
+    assert!(!fixture.agent.session().capabilities().any(of_a_call));
+    // The cancelled prompt is not part of the conversation the next one continues, and the
+    // script goes on where it was: the answer never asked for is not skipped.
+    let sent: Vec<usize> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ModelRequested { messages, .. } => Some(*messages),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1, 1]);
+    let reason = events.iter().find_map(|event| match event {
+        Event::Aborted { reason } => Some(reason.clone()),
+        _ => None,
+    });
+    assert_eq!(reason.as_deref(), Some("cancelled by the user"));
+}
+
+#[tokio::test]
+async fn a_model_that_is_being_waited_for_can_be_cancelled() {
+    let provider = StuckOnce {
+        stuck: Mutex::new(false),
+        replay: ReplayProvider::new(vec![say("Here I am.")]),
+    };
+    let mut fixture = fixture_with(Arc::new(provider));
+    let sink = Arc::<MemorySink>::clone(&fixture.sink);
+    let (commands, receiver) = mpsc::channel(8);
+
+    let user = async move {
+        commands
+            .send(Command::Prompt("Hello?".to_owned()))
+            .await
+            .unwrap();
+        counted(&sink, "model_requested", 1).await;
+        commands.send(Command::Cancel).await.unwrap();
+        counted(&sink, "aborted", 1).await;
+        commands
+            .send(Command::Prompt("Hello again?".to_owned()))
+            .await
+            .unwrap();
+        counted(&sink, "finished", 1).await;
+    };
+    let (served, ()) = tokio::join!(fixture.agent.serve(receiver), user);
+
+    served.unwrap();
+    let kinds = types(&fixture.sink);
+    let after_start: Vec<&str> = kinds
+        .iter()
+        .skip_while(|kind| *kind != "prompt")
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        after_start,
+        [
+            "prompt",
+            "model_requested",
+            "aborted",
+            "prompt",
+            "model_requested",
+            "model_responded",
+            "finished",
+        ]
+    );
 }
 
 #[tokio::test]

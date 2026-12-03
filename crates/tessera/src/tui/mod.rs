@@ -132,6 +132,13 @@ impl App<'_> {
             // In a full-screen UI the terminal passes Ctrl-C on as a key, not as a signal.
             KeyCode::Char('c' | 'd') if control => return Flow::Quit,
             KeyCode::Enter => return self.submit().await,
+            // Stops the work on the task: a model that goes round in circles, a tool that
+            // hangs. With nothing in work the key does nothing.
+            KeyCode::Esc => {
+                if self.sink.state().busy != Busy::Idle {
+                    return self.send(Command::Cancel).await;
+                }
+            }
             // The input widget would start a second line on these.
             KeyCode::Char('m' | 'j') if control => {}
             KeyCode::PageUp => self.view.scroll = self.view.scroll.saturating_add(PAGE),
@@ -359,6 +366,23 @@ mod tests {
         }
         assert_eq!(sent, ["/usr/bin/** rx", "127.0.0.1:8080 c"]);
         assert!(fixture.notes()[0].starts_with("not done: c is for hosts"));
+    }
+
+    #[tokio::test]
+    async fn escape_cancels_the_work_and_does_nothing_without_any() {
+        let mut fixture = fixture();
+        let mut app = fixture.app();
+        let escape = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        assert_eq!(app.key(escape).await, Flow::Continue);
+        fixture.sink.state().apply(&RunEvent::Prompt {
+            text: "First.".to_owned(),
+        });
+        assert_eq!(app.key(escape).await, Flow::Continue);
+
+        drop(app);
+        assert_eq!(fixture.received.try_recv(), Ok(Command::Cancel));
+        assert!(fixture.received.try_recv().is_err());
     }
 
     #[tokio::test]

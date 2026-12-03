@@ -14,7 +14,8 @@ pub(crate) const HELP: [&str; 7] = [
     "/revoke <id>: take a capability of the session away. The number is in the capabilities pane.",
     "/revoke! <id>: the same, and kill the tool that is running if it used the capability. A \
      file a tool has open stays open after /revoke; this closes it.",
-    "/quit, or Ctrl-C. PageUp and PageDown scroll the transcript.",
+    "/quit, or Ctrl-C. Esc stops the work on the current task: the model is no longer waited \
+     for and a running tool is killed. PageUp and PageDown scroll the transcript.",
     "A grant or a revocation takes effect at once, also on a tool that is running.",
 ];
 

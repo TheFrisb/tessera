@@ -73,6 +73,10 @@ pub enum Command {
     /// The same, and a tool call that is running and held something derived from the
     /// capability is killed: the one way to take back a file that is already open.
     RevokeAndStop(CapabilityId),
+    /// Stop the work on the prompt that is being worked on: the model is no longer waited
+    /// for, and a tool that is running is killed and its call ended like any other. The
+    /// session and its capabilities stay as they are. With no prompt in work, nothing happens.
+    Cancel,
 }
 
 /// How many refusals by the kernel are spelt out to the model for one tool call.
@@ -177,7 +181,7 @@ impl Agent {
     /// turn.
     ///
     /// A model that gives no answer ends the work on that prompt, not the session: the log
-    /// says why, and the next command is served.
+    /// says why, and the next command is served. So does a [`Command::Cancel`].
     ///
     /// # Errors
     ///
@@ -194,7 +198,12 @@ impl Agent {
             };
             match command {
                 Command::Prompt(prompt) => match self.attempt(&prompt, &mut commands).await {
-                    Ok(_) | Err(AgentError::Model(_) | AgentError::ReplayExhausted { .. }) => {}
+                    Ok(_)
+                    | Err(
+                        AgentError::Model(_)
+                        | AgentError::ReplayExhausted { .. }
+                        | AgentError::Cancelled,
+                    ) => {}
                     Err(error) => return Err(error),
                 },
                 change => self.change(change, None).await?,
@@ -209,6 +218,7 @@ impl Agent {
         commands: &mut mpsc::Receiver<Command>,
     ) -> Result<Outcome, AgentError> {
         let before = self.conversation.len();
+        let news = self.news.clone();
         let outcome = self.work(prompt, commands).await;
         if let Err(error) = &outcome {
             // So that the log says why it ends here. If the log itself is what failed, this
@@ -220,8 +230,12 @@ impl Agent {
             // and the next prompt makes a conversation that a model server may refuse: the
             // Anthropic API refuses a tool call that has no result. The log and the screen
             // keep the failed prompt; what its tools did stays done, and the model is not
-            // told of it.
+            // told of it. A prompt the user cancelled is treated the same way.
             self.conversation.truncate(before);
+            // What the user changed before this prompt was to be told with it. It is told
+            // with the next one, before what changed since.
+            let since = std::mem::replace(&mut self.news, news);
+            self.news.extend(since);
         }
         outcome
     }
@@ -305,8 +319,12 @@ impl Agent {
         let mut response = loop {
             tokio::select! {
                 response = &mut answer => break response?,
-                // No tool is running, so only the session changes.
-                Some(command) = commands.recv() => self.change(command, None).await?,
+                Some(command) = commands.recv() => match command {
+                    // Leaving here drops the request: the model is not waited for.
+                    Command::Cancel => return Err(AgentError::Cancelled),
+                    // No tool is running, so only the session changes.
+                    change => self.change(change, None).await?,
+                },
             }
         };
         drop(answer);
@@ -368,6 +386,8 @@ impl Agent {
         let sandbox = spawn_blocking(move || enforcer.begin_call(call, &capabilities)).await??;
         let workspace = self.session.workspace().to_owned();
         let mut records = Vec::new();
+        let started = Instant::now();
+        // `None` if the user cancelled while the tool ran.
         let output = {
             // Boxed because the future is large: it holds the buffers the tool's output is
             // read through.
@@ -382,10 +402,16 @@ impl Agent {
             polls.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
-                    output = &mut running => break output,
-                    // The user changes the session while the tool runs, and the tool's
-                    // sandbox with it. This is what a sandbox fixed at start cannot do.
-                    Some(command) = commands.recv() => self.change(command, Some(call)).await?,
+                    output = &mut running => break Some(output),
+                    Some(command) = commands.recv() => match command {
+                        // Leaving the block drops `running`, which kills the tool's own
+                        // process. What it started dies when the call is ended, below, like
+                        // any call's.
+                        Command::Cancel => break None,
+                        // The user changes the session while the tool runs, and the tool's
+                        // sandbox with it. This is what a sandbox fixed at start cannot do.
+                        change => self.change(change, Some(call)).await?,
+                    },
                     // What the kernel refuses a long-running tool is shown while it runs.
                     _ = polls.tick() => self.report_kernel(&mut records).await?,
                 }
@@ -404,6 +430,16 @@ impl Agent {
             self.emit(&Event::CapabilityRevoked((&capability).into()))?;
         }
         self.log_kernel(&reported, &mut records)?;
+        let cancelled = output.is_none();
+        let output = output.unwrap_or_else(|| Output {
+            exit_code: None,
+            signal: None,
+            timed_out: false,
+            error: Some("stopped: the user cancelled".to_owned()),
+            duration: started.elapsed(),
+            stdout: String::new(),
+            stderr: String::new(),
+        });
         // A program that succeeds has coped with whatever it was refused: programs probe for
         // things at startup that they can do without (every `sh` tries to open the terminal).
         // The model is told about refusals only when the call failed, so that it does not go
@@ -423,6 +459,9 @@ impl Agent {
             duration_ms: millis(output.duration),
             result: result.clone(),
         })?;
+        if cancelled {
+            return Err(AgentError::Cancelled);
+        }
         Ok(result)
     }
 
@@ -461,6 +500,12 @@ impl Agent {
             Command::Prompt(prompt) => {
                 self.queued.push_back(prompt);
                 return Ok(());
+            }
+            // Work on a prompt takes this command itself. It arrives here between prompts.
+            Command::Cancel => {
+                return self.emit(&Event::ControlRejected {
+                    reason: "nothing is being worked on that could be cancelled".to_owned(),
+                });
             }
             Command::Grant { resource, rights } => {
                 (self.session.grant(resource, rights), false, None)
