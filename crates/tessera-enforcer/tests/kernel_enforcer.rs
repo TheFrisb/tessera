@@ -29,7 +29,8 @@ use tessera_cap::{
     AbsPath, Access, Capability, CapabilityStore, Holder, Resource, Rights, ToolCallId,
 };
 use tessera_enforcer::{
-    CallEvent, EbpfConfig, EbpfEnforcer, Enforcer, Hook, Mode, Sandbox, User, Verdict,
+    CallEvent, CgroupEnforcer, EbpfConfig, EbpfEnforcer, Enforcer, Hook, Mode, Sandbox, User,
+    Verdict,
 };
 
 /// The user and group `nobody`.
@@ -936,6 +937,52 @@ fn ending_a_call_kills_its_processes_and_removes_its_cgroup() {
     drop(again);
     drop(fixture);
     assert!(!run_cgroup.exists());
+}
+
+/// The baseline of the benchmarks: a cgroup like a call's, beside the calls' own, that the
+/// programs were never told about. With the kernel side loaded and enforcing, a process in it
+/// is left alone (the first test every hook makes), and a call of the kernel side right beside
+/// it is still confined.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_cgroup_the_programs_were_not_told_about_is_left_alone() {
+    let fixture = Fixture::new("beside", |_| {});
+    let file = fixture.file("unnamed.txt", "nobody was granted this\n");
+    let root = Path::new("/sys/fs/cgroup/tessera");
+    let run = format!("test-plain-{}", std::process::id());
+    let plain = CgroupEnforcer::start(root, &run, Some(NOBODY)).unwrap();
+    let call_cgroup = root.join(&run).join("call-1");
+
+    // No capability at all, and everything works: nothing is judged.
+    let outside = plain.begin_call(CALL, &[]).unwrap();
+    assert!(call_cgroup.is_dir());
+    assert!(can_read(&outside, &file));
+    plain.update_call(CALL, &[]).unwrap();
+    // Confined, the same file is out of reach.
+    let inside = fixture.begin();
+    assert!(!can_read(&inside, &file));
+    let refusals = fixture.enforcer.take_events().unwrap().events;
+    assert!(
+        refusals.iter().all(|reported| reported.call == Some(CALL)),
+        "{refusals:?}"
+    );
+    assert_eq!(
+        reported(&refusals, Hook::FileOpen),
+        [(file.as_path(), Verdict::Deny)]
+    );
+    fixture.enforcer.end_call(inside).unwrap();
+
+    // Ending the call kills what it left running and removes its cgroup, as the kernel
+    // side does, and the run's cgroup goes with the enforcer.
+    let mut child = quiet(outside.command("sleep").unwrap().arg("600"))
+        .spawn()
+        .unwrap();
+    plain.end_call(outside).unwrap();
+    assert_eq!(child.wait().unwrap().signal(), Some(9));
+    assert!(!call_cgroup.exists());
+    assert!(plain.update_call(CALL, &[]).is_err());
+    drop(plain);
+    assert!(!root.join(&run).exists());
 }
 
 /// Opens the file named by the first argument 6,000 times and expects to be refused each time.

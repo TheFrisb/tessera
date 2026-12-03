@@ -330,7 +330,7 @@ fn require_bpf_lsm(list: &Path) -> Result<(), EnforcerError> {
     clippy::disallowed_methods,
     reason = "the methods of `Enforcer` are documented to block; they are not called on the async runtime"
 )]
-fn wait_until_empty(cgroup: &Cgroup) -> Result<(), EnforcerError> {
+pub(crate) fn wait_until_empty(cgroup: &Cgroup) -> Result<(), EnforcerError> {
     let deadline = Instant::now() + KILL_TIMEOUT;
     while cgroup.is_populated()? {
         if Instant::now() > deadline {

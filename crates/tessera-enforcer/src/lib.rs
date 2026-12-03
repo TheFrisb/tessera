@@ -4,12 +4,14 @@
 //! [`Sandbox`] to start processes in, update the capabilities while it runs, end it. Behind the
 //! trait, [`EbpfEnforcer`] loads the eBPF programs from `tessera-ebpf`, gives every call a cgroup,
 //! writes the call's capabilities into the kernel maps and reads the decisions the programs
-//! report; [`NoEnforcer`] does nothing, as the baseline.
+//! report; [`NoEnforcer`] does nothing, as the baseline; [`CgroupEnforcer`] gives every call a
+//! cgroup and does nothing else, as the baseline of the benchmarks.
 //!
 //! This crate knows nothing about models, tools or the agent loop, and it must stay that way:
 //! everything above it reaches the kernel only through this crate.
 
 mod cgroup;
+mod cgroups;
 mod ebpf;
 mod enforcer;
 mod error;
@@ -26,6 +28,7 @@ pub use tessera_common::{Hook, Verdict, rights};
 
 pub use crate::{
     cgroup::{Cgroup, CgroupId},
+    cgroups::CgroupEnforcer,
     ebpf::{EbpfConfig, EbpfEnforcer},
     enforcer::{CallEvent, Enforcer, Reports},
     error::EnforcerError,
