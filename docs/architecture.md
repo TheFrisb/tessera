@@ -847,15 +847,59 @@ process in the sandbox is `hyperfine`, which starts and times the program there.
 |---|---|---|
 | Directly on the host | Day-to-day development and all headline measurements | Needs `bpf` in the kernel's LSM list. True by default on Arch, Debian 13, Fedora, and Ubuntu 26.04 with current updates |
 | Throwaway VM with the host's kernel (`virtme-ng`) | Kernel integration tests | A mistake in a hook locks up the VM, not the desktop |
-| Privileged container | Running on another Linux machine that already has BPF LSM on | `--privileged --pid=host --cgroupns=host`. The container still polices the whole host kernel |
-| Lima VM, Debian 13 | Any machine whose kernel does not qualify | Should tier |
-| Toolchain container | Reproducible builds and CI | No privileges needed |
+| Privileged container | Running on another Linux machine that already has BPF LSM on | `just container <command>`. The container still polices the whole host kernel |
+| Lima VM, Debian 13 | Any machine whose kernel does not qualify | `just vm <command>`: the same container, inside the virtual machine |
+| Toolchain container | Reproducible builds and CI | No privileges needed. Not built yet; the first stage of the `Dockerfile` has the compilers and the linker |
 
 The model server always stays outside, on the host GPU or at a hosted provider, and is reached
 over HTTP.
 
-Supported target: x86-64 Linux, kernel 6.12 or newer. Tested on 7.3 (Arch) and, if the VM is
-built, 6.12 (Debian 13). Not supported: macOS, Windows, WSL, rootless containers.
+Supported target: x86-64 Linux, kernel 6.12 or newer. Tested on 7.3 (Arch) and on 6.12
+(Debian 13, in the virtual machine): there the attack suite ends as on 7.3, every row as
+expected. The kernel tests (`just test-kernel`) have run only on 7.3. Not supported: macOS,
+Windows, WSL, rootless containers.
+
+### The container (day 9)
+
+The `Dockerfile` has two stages. The first is the toolchain: the pinned stable, the pinned
+nightly (its date read from `crates/tessera-ebpf/rust-toolchain.toml`), the eBPF linker as a
+prebuilt binary; it builds a release binary. The second is Debian 13 with the two binaries
+and the programs a tool call may start (`python3`, `curl`, the usual text tools, `bpftool`
+and `unshare` because attack cases try them). The demo's policy grants `/usr/**`, so that
+list is what an agent in the container has to work with.
+
+A container has no kernel of its own: the eBPF programs go into the kernel of the machine the
+container runs on. `scripts/container.sh` starts it with what that takes.
+
+| Option | Why |
+|---|---|
+| `--privileged` | Loading eBPF programs and making cgroups need root's full privileges |
+| `--cgroupns=host` | The harness makes its cgroups in the machine's real hierarchy, where the kernel side looks them up by id |
+| `--pid=host` | The process ids in the kernel's events are the ones the harness sees |
+| `--network host` | A model server on the machine is at `127.0.0.1`, as outside the container |
+| `-v /sys/kernel/security:...:ro` | Docker does not mount this file system in a container, privileged or not, and the harness reads the list of security modules from it |
+| `-v demo`, `-v runs` | The demo's policy and workspace, and the run logs. Everything else an agent writes goes with the container |
+
+The harness is root in the container without `sudo`, so the script's caller says who tools
+run as (`--tool-user`, which `just container` and `just vm` set to the invoking user).
+
+Paths are the container's. The kernel side resolves a path the way the process sees it, so a
+policy names `/work/demo/workspace/**`, not the directory on the machine outside.
+
+Not in the container: `hyperfine`, so `tessera bench --only macro` does not run there. Debian
+13 packages version 1, whose export the benchmark does not read, and benchmarks belong on the
+host in any case.
+
+### The virtual machine (day 9)
+
+`lima/tessera.yaml` is a Lima template: Debian 13 (the image, with its checksum, is the one
+the installed Lima release names), four CPUs, 8 GiB, and Docker from Debian's packages.
+`just vm-up` creates the machine with only the repository shared, writable, at the same path
+as outside. `just vm <command>` builds the image inside the machine and runs
+`scripts/container.sh` there. Nothing is loaded into the host's kernel.
+
+From the virtual machine the host is `host.lima.internal`, so a model server on the host is
+at `http://host.lima.internal:8080/v1`.
 
 ## 11. Assumptions and their status
 
@@ -883,6 +927,9 @@ The design leaves these open without committing to them:
   while the tool is still running.
 - **Expiry.** A time limit on a capability, enforced by a timer that revokes it.
 - **Sub-agents.** A holder under a holder, with capabilities attenuated along the chain.
+On kernel 6.12 (Debian 13) no kernel test has run; the attack suite has, from the container,
+and that every one of its rows is as expected means that every program loads and every hook
+decides there as on 7.3.
 - **More tool sources.** MCP servers as another implementation behind the `Tool` trait.
 - **More enforcers.** Landlock and bubblewrap behind the same trait, for comparison.
 - **Fail-closed mode.** Pinned programs and a small privileged daemon separate from the UI.

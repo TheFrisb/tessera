@@ -162,7 +162,10 @@ For the reproduction VM (Debian 13), Lima is the simplest tool but is only in th
 yay -S lima-bin
 ```
 
-This can wait until the core system works.
+`just vm-up` then creates the machine from `lima/tessera.yaml` (a download of about 400 MB the
+first time) and `just vm attack` builds the container image in it and runs the attack suite
+there. Docker on this machine is only needed for `just image` and `just container`, which use
+this machine's own kernel.
 
 ## Not needed
 

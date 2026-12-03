@@ -1,0 +1,7 @@
+# Only what the build reads goes to the image builder: not `target/`, not the run logs.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!.cargo
+!crates

@@ -121,3 +121,32 @@ bench *args:
 # Tables and figures for a benchmark run: just plot runs/<id>
 plot dir:
     python3 scripts/plot.py {{ dir }}
+# The container image: the harness built from this tree, and the programs its tools run
+image:
+    docker build --build-arg TESSERA_COMMIT="$(git describe --always --dirty --abbrev=12)" -t tessera .
+
+# A command of `tessera` from the container image, on this machine's kernel: the container is
+# privileged and loads the eBPF programs here. `demo/` and `runs/` are shared with it.
+# Example: just container attack
+container +args: image
+    scripts/container.sh {{ args }} --tool-user "$(id -u):$(id -g)"
+
+# Only this directory is shared with the machine. Needs Lima (docs/prerequisites.md).
+# Start the Debian 13 virtual machine of lima/tessera.yaml; the first time, create it
+vm-up:
+    mkdir -p runs
+    limactl list -q | grep -qx tessera || limactl create --name=tessera --tty=false --mount-only "$PWD:w" lima/tessera.yaml
+    limactl list --format '{{{{.Status}}' tessera | grep -qx Running || limactl start tessera
+
+# A command of `tessera` from the container, inside the virtual machine: nothing is loaded into
+# this machine's kernel. The image is built there first. A model server on this machine is at
+# http://host.lima.internal:8080/v1 from there.
+# Example: just vm attack
+vm +args: vm-up
+    limactl shell tessera sudo docker build --build-arg TESSERA_COMMIT="$(git describe --always --dirty --abbrev=12)" -t tessera .
+    limactl shell tessera sudo scripts/container.sh {{ args }} --tool-user "$(id -u):$(id -g)"
+
+# Stop the virtual machine. `limactl delete tessera` removes it
+vm-down:
+    limactl stop tessera
+

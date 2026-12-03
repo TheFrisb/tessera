@@ -1,0 +1,43 @@
+# A Debian 13 virtual machine with Docker, for a machine whose own kernel does not qualify
+# (docs/architecture.md, section 10). Debian 13 ships kernel 6.12, the oldest kernel Tessera
+# supports, with BPF LSM active.
+#
+#   just vm-up          creates and starts it; only this repository is shared with it
+#   just vm attack      builds the container image in it and runs a command of `tessera`
+#   just vm-down        stops it
+#
+# Which image "Debian 13" is, with its checksum, comes from the Lima release in use.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/debian-13
+
+cpus: 4
+memory: 8GiB
+disk: 20GiB
+
+# Docker runs the container. Lima's own containerd is not needed.
+containerd:
+  system: false
+  user: false
+
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    command -v docker >/dev/null 2>&1 && exit 0
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    # Debian 13 packages the daemon, the client and the image builder separately.
+    apt-get install -y --no-install-recommends docker.io docker-cli docker-buildx
+
+probes:
+- description: "Docker is installed and running"
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    if ! timeout 300s bash -c "until sudo docker info >/dev/null 2>&1; do sleep 3; done"; then
+      echo >&2 "Docker is not running yet"
+      exit 1
+    fi
+  hint: See "/var/log/cloud-init-output.log" in the guest
