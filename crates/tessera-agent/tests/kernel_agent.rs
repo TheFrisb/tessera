@@ -284,6 +284,99 @@ async fn revoking_and_stopping_ends_the_call_that_holds_an_open_file() {
     assert!(fixture.sink.events().iter().any(stopped));
 }
 
+/// Prints what a tool process is, as the kernel tells it: who it runs as, what privilege it
+/// holds, which descriptors it was started with, its environment, and its cgroup. The
+/// descriptors and the environment are the shell's own (`$$`), as it was started: what a
+/// program adds for itself afterwards is not what the harness handed over.
+const WHO_AM_I: &str = "echo user; id -u; id -g; id -G
+echo privilege; grep -E '^(NoNewPrivs|CapPrm|CapEff|CapAmb):' /proc/self/status
+echo descriptors; ls /proc/$$/fd
+echo environment; tr '\\0' '\\n' < /proc/$$/environ | sort
+echo cgroup; cat /proc/self/cgroup";
+
+/// The part of `text` between the line `from` and the line `to`, as lines.
+fn section<'a>(text: &'a str, from: &str, to: Option<&str>) -> Vec<&'a str> {
+    let lines = text.lines().skip_while(|line| *line != from).skip(1);
+    lines
+        .take_while(|line| Some(*line) != to && !line.is_empty())
+        .collect()
+}
+
+/// Everything a tool process is handed, in one place. Each of these was found right by
+/// reading the code. This is the same answer from
+/// a running tool: the user and one group, no privilege and no way back to it, three
+/// descriptors, four variables, and the cgroup of its call.
+#[tokio::test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+async fn a_tool_process_is_handed_nothing_but_what_the_harness_means_it_to_have() {
+    let mut fixture = fixture(WHO_AM_I);
+    let sink = Arc::<MemorySink>::clone(&fixture.sink);
+    let workspace = fixture.dir.join("workspace");
+    let (commands, receiver) = mpsc::channel(8);
+
+    let user = async move {
+        // To look at itself the tool has to read `/proc`, which the fixture does not grant.
+        let grant = Command::Grant {
+            resource: Resource::subtree(AbsPath::new("/proc").unwrap()),
+            rights: Rights::READ,
+        };
+        commands.send(grant).await.unwrap();
+        commands
+            .send(Command::Prompt("Who are you?".to_owned()))
+            .await
+            .unwrap();
+        result(&sink).await
+    };
+    let (served, told) = tokio::join!(fixture.agent.serve(receiver), user);
+
+    served.unwrap();
+    assert!(told.starts_with("exit code 0\n"), "{told}");
+    let nobody = NOBODY.to_string();
+    // The user, the group, and no other group: the harness's own are not inherited.
+    assert_eq!(
+        section(&told, "user", Some("privilege")),
+        [&nobody, &nobody, &nobody],
+        "{told}"
+    );
+    // No capability of the kernel's kind in any set a program can use, and no way to gain
+    // one through a set-user-id program.
+    assert_eq!(
+        section(&told, "privilege", Some("descriptors")),
+        [
+            "CapPrm:\t0000000000000000",
+            "CapEff:\t0000000000000000",
+            "CapAmb:\t0000000000000000",
+            "NoNewPrivs:\t1",
+        ],
+        "{told}"
+    );
+    // Input, output, errors. Nothing of the harness's is open in the tool: not the log, not
+    // the maps of the eBPF programs, not the cgroup it was put into.
+    assert_eq!(
+        section(&told, "descriptors", Some("environment")),
+        ["0", "1", "2"],
+        "{told}"
+    );
+    let home = format!("HOME={}", workspace.display());
+    assert_eq!(
+        section(&told, "environment", Some("cgroup")),
+        [
+            home.as_str(),
+            "LANG=C.UTF-8",
+            "PATH=/usr/local/bin:/usr/bin",
+            "SHELL=/bin/sh",
+        ],
+        "{told}"
+    );
+    let cgroup = section(&told, "cgroup", None);
+    let [cgroup] = cgroup.as_slice() else {
+        unreachable!("one line for the one hierarchy: {told}");
+    };
+    assert!(cgroup.starts_with("0::/"), "{told}");
+    assert!(cgroup.contains("/tessera/"), "{told}");
+    assert!(cgroup.ends_with("/call-1"), "{told}");
+}
+
 /// Tries 50,000 times to open the secret. Far more than the event buffer holds between two
 /// looks of the agent.
 const FLOOD: &str = "python3 -c '
