@@ -1,6 +1,6 @@
 //! The handle for one tool call's confinement.
 
-use std::{env, ffi::OsStr, fs::File, process::Command};
+use std::{env, ffi::OsStr, fs::File, os::fd::OwnedFd, process::Command};
 
 use nix::unistd::Uid;
 use tessera_cap::ToolCallId;
@@ -65,6 +65,9 @@ pub struct Sandbox {
     /// The open `cgroup.procs` file of the call's cgroup. `None` if the enforcer confines nothing.
     cgroup_procs: Option<File>,
     user: Option<User>,
+    /// A list of Landlock rules every process of the call applies to itself. `None` unless
+    /// the enforcer is the Landlock one.
+    landlock: Option<OwnedFd>,
 }
 
 impl Sandbox {
@@ -77,7 +80,15 @@ impl Sandbox {
             call,
             cgroup_procs,
             user,
+            landlock: None,
         }
+    }
+
+    /// The same sandbox, whose processes also apply the Landlock rules `ruleset` to
+    /// themselves before they run their program.
+    pub(crate) fn restricted_by(mut self, ruleset: OwnedFd) -> Self {
+        self.landlock = Some(ruleset);
+        self
     }
 
     /// The call this sandbox belongs to.
@@ -89,8 +100,9 @@ impl Sandbox {
     ///
     /// The caller adds arguments, the working directory and the standard streams, and starts it.
     /// Before the program runs, the new process joins the call's cgroup (if there is one), drops
-    /// to the configured user (if there is one), gives up the ability to gain privileges, and
-    /// arranges to be killed when the harness dies. Everything the program starts inherits all
+    /// to the configured user (if there is one), gives up the ability to gain privileges,
+    /// applies the call's Landlock rules to itself (if there are any), and arranges to be
+    /// killed when the harness dies. Everything the program starts inherits all
     /// of that.
     ///
     /// The process dies with the thread that started it, not only with the whole harness, so
@@ -98,7 +110,8 @@ impl Sandbox {
     ///
     /// # Errors
     ///
-    /// Fails if the handle to the cgroup cannot be duplicated for the new command.
+    /// Fails if the handle to the cgroup or to the rules cannot be duplicated for the new
+    /// command.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Result<Command, EnforcerError> {
         let cgroup_procs = self
             .cgroup_procs
@@ -106,8 +119,14 @@ impl Sandbox {
             .map(File::try_clone)
             .transpose()
             .map_err(EnforcerError::Command)?;
+        let landlock = self
+            .landlock
+            .as_ref()
+            .map(OwnedFd::try_clone)
+            .transpose()
+            .map_err(EnforcerError::Command)?;
         let mut command = Command::new(program);
-        sys::confine(&mut command, cgroup_procs, self.user);
+        sys::confine(&mut command, cgroup_procs, self.user, landlock);
         Ok(command)
     }
 }

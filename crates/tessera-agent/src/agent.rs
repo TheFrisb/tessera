@@ -8,7 +8,7 @@ use std::{
 };
 
 use tessera_cap::{CapabilityId, Holder, Resource, Rights, ToolCallId};
-use tessera_enforcer::{Enforcer, Reports};
+use tessera_enforcer::{Enforcer, EnforcerError, Reports};
 use tokio::{
     sync::mpsc,
     task::spawn_blocking,
@@ -486,14 +486,28 @@ impl Agent {
             let enforcer = Arc::clone(&self.enforcer);
             // The rules first, then the processes: nothing of the call can use the
             // capability in between.
-            let stopped = spawn_blocking(move || {
-                enforcer.update_call(call, &held)?;
-                match stop {
-                    Some(_) => enforcer.stop_call(call),
-                    None => Ok(false),
-                }
+            let (reached, stopped) = spawn_blocking(move || {
+                let reached = match enforcer.update_call(call, &held) {
+                    Ok(()) => true,
+                    // Landlock: what a process may do is fixed once it runs.
+                    Err(EnforcerError::RunningCallIsFixed(_)) => false,
+                    Err(error) => return Err(error),
+                };
+                let stopped = match stop {
+                    Some(_) => enforcer.stop_call(call)?,
+                    None => false,
+                };
+                Ok((reached, stopped))
             })
             .await??;
+            if !reached && !stopped {
+                self.emit(&Event::ControlRejected {
+                    reason: "the change is made, but it does not reach the tool call that is \
+                             running: this enforcer fixes what a call may do when it starts. \
+                             It holds from the next call"
+                        .to_owned(),
+                })?;
+            }
             match stop {
                 Some(capability) if stopped => {
                     self.news

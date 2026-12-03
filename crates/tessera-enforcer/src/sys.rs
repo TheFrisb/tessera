@@ -12,7 +12,10 @@
 use std::{
     fs::File,
     io::{self, Write as _},
-    os::unix::process::CommandExt as _,
+    os::{
+        fd::{AsRawFd as _, OwnedFd},
+        unix::process::CommandExt as _,
+    },
     process::Command,
 };
 
@@ -28,22 +31,33 @@ use crate::User;
 /// Arranges for the process `command` starts to confine itself before it runs the program.
 ///
 /// With `cgroup_procs`, the open `cgroup.procs` file of a cgroup, the process joins that cgroup.
-/// With `user`, it gives up root and becomes that user.
-pub(crate) fn confine(command: &mut Command, cgroup_procs: Option<File>, user: Option<User>) {
+/// With `user`, it gives up root and becomes that user. With `landlock`, a list of Landlock
+/// rules, it applies them to itself.
+pub(crate) fn confine(
+    command: &mut Command,
+    cgroup_procs: Option<File>,
+    user: Option<User>,
+    landlock: Option<OwnedFd>,
+) {
     let harness = unistd::getpid();
     // SAFETY: the closure runs in the forked child, which has a single thread and a copy of the
     // parent's memory in whatever state the other threads left it. It must therefore not
     // allocate or take locks. `enter` only makes system calls (`write`, `setgroups`, `setgid`,
     // `setuid`, `prctl`, `getppid`) on values that were prepared here, in the parent, and builds
     // errors from bare error numbers, which does not allocate. So does `close_range`, one more
-    // system call, on three constants.
+    // system call, on three constants, and `landlock_restrict_self`, on two numbers.
     unsafe {
-        command.pre_exec(move || enter(cgroup_procs.as_ref(), user, harness));
+        command.pre_exec(move || enter(cgroup_procs.as_ref(), user, harness, landlock.as_ref()));
     }
 }
 
 /// Runs in the child. The order of the steps matters; each says why.
-fn enter(cgroup_procs: Option<&File>, user: Option<User>, harness: Pid) -> io::Result<()> {
+fn enter(
+    cgroup_procs: Option<&File>,
+    user: Option<User>,
+    harness: Pid,
+    landlock: Option<&OwnedFd>,
+) -> io::Result<()> {
     // 1. Join the cgroup while still root: an ordinary user may not write to this file. Writing "0"
     //    moves the writing process. From here on the kernel side judges this process, so the `exec`
     //    that follows already needs the execute right on the program.
@@ -65,6 +79,17 @@ fn enter(cgroup_procs: Option<&File>, user: Option<User>, harness: Pid) -> io::R
     // 3. No program started from here can gain privileges through set-user-id bits or file
     //    capabilities, so `sudo` and its relatives stop working inside the sandbox.
     prctl::set_no_new_privs()?;
+
+    //    With the Landlock enforcer, this is where the call's rules begin to hold, for this
+    //    process and all it starts. It must come after the line above, which the kernel asks
+    //    of a process that is not root, and after steps 1 and 2, which the rules would not
+    //    allow. The `exec` that follows already needs the right to run the program.
+    if let Some(ruleset) = landlock {
+        // SAFETY: the call takes two numbers and touches no memory.
+        let restricted =
+            unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0) };
+        Errno::result(restricted)?;
+    }
 
     // 4. Die with the harness. This must come after the change of user, which clears the setting.
     //    If the harness is gone the programs are detached and nothing would confine this process.
@@ -108,7 +133,7 @@ mod tests {
         // from becoming `ls`.
         let list = "ls /proc/$$/fd; exit 0";
         command.args(["-c", list]).stdin(Stdio::null());
-        confine(&mut command, None, None);
+        confine(&mut command, None, None, None);
         let output = command.output().unwrap();
 
         // SAFETY: as above. Nothing else in the process knows the number.
@@ -120,7 +145,7 @@ mod tests {
     #[test]
     fn a_program_that_cannot_be_started_is_still_reported() {
         let mut command = Command::new("/nonexistent/program");
-        confine(&mut command, None, None);
+        confine(&mut command, None, None, None);
 
         let error = command.spawn().unwrap_err();
 

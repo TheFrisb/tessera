@@ -127,6 +127,9 @@ impl Default for EnforcementConfig {
 pub(crate) enum EnforcerKind {
     /// The eBPF programs on the kernel's security hooks.
     Ebpf,
+    /// Landlock, the kernel's own sandbox, for comparison. It needs no root and loads
+    /// nothing, reports nothing, and cannot change what a running call may do.
+    Landlock,
     /// Nothing. The baseline of the evaluation.
     None,
 }

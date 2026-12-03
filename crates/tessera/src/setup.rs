@@ -14,7 +14,9 @@ use tessera_agent::{
     Settings, resolve,
 };
 use tessera_cap::{AbsPath, Grant, Rights};
-use tessera_enforcer::{EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, User};
+use tessera_enforcer::{
+    EbpfConfig, EbpfEnforcer, Enforcer, LandlockEnforcer, Mode, NoEnforcer, User,
+};
 
 use crate::{
     cli::Common,
@@ -242,6 +244,11 @@ impl Setup {
         // The enforcer first: if the kernel side cannot be loaded, nothing else should happen.
         let enforcer: Arc<dyn Enforcer> = match enforcement.enforcer {
             EnforcerKind::None => Arc::new(NoEnforcer::new(self.user)),
+            EnforcerKind::Landlock => {
+                let cgroup_root = EbpfConfig::new(id.as_str(), self.user).cgroup_root;
+                let started = LandlockEnforcer::start(&cgroup_root, id.as_str(), self.user);
+                Arc::new(started.context("Landlock could not be started")?)
+            }
             EnforcerKind::Ebpf => {
                 let mut config = EbpfConfig::new(id.as_str(), self.user);
                 config.mode = match enforcement.mode {
@@ -297,12 +304,14 @@ impl Setup {
         Ok(())
     }
 
-    /// Which of the four configurations of the evaluation this is.
+    /// Which of the configurations of the evaluation this is.
     pub(crate) fn label(&self) -> &'static str {
         let enforcement = self.config.enforcement;
         match (enforcement.enforcer, enforcement.guard) {
             (EnforcerKind::Ebpf, true) => "both",
             (EnforcerKind::Ebpf, false) => "ebpf",
+            (EnforcerKind::Landlock, true) => "landlock+guard",
+            (EnforcerKind::Landlock, false) => "landlock",
             (EnforcerKind::None, true) => "userspace",
             (EnforcerKind::None, false) => "none",
         }

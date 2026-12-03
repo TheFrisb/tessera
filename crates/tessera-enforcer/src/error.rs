@@ -104,6 +104,18 @@ pub enum EnforcerError {
     #[error("failed to prepare a sandboxed command")]
     Command(#[source] io::Error),
 
+    /// Landlock could not be used: the kernel does not offer it, or refused a rule.
+    #[error("Landlock: {0}")]
+    Landlock(String),
+
+    /// The enforcer cannot change what a call that is running may do. Landlock is like that:
+    /// a process can only restrict itself further.
+    #[error(
+        "what tool call {0} may do was fixed when it started: this enforcer cannot change it \
+         while the call runs"
+    )]
+    RunningCallIsFixed(ToolCallId),
+
     /// A network grant named port zero, which stands for "any port" on the kernel side.
     #[error("port 0 cannot be granted")]
     PortZero,

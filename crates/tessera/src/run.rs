@@ -35,7 +35,7 @@ pub(crate) fn run(arguments: &RunArguments) -> anyhow::Result<PathBuf> {
     let setup = Setup::new(&arguments.common)?;
     let enforcement = setup.config.enforcement;
     let mode = match (enforcement.enforcer, enforcement.mode) {
-        (EnforcerKind::None, _) => None,
+        (EnforcerKind::None | EnforcerKind::Landlock, _) => None,
         (EnforcerKind::Ebpf, ModeKind::Enforce) => Some("enforce"),
         (EnforcerKind::Ebpf, ModeKind::Audit) => Some("audit"),
     };

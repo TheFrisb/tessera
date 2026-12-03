@@ -12,6 +12,7 @@ tessera-common = { workspace = true }
 
 aya = { workspace = true }
 btf-rs = { workspace = true }
+landlock = { workspace = true }
 nix = { workspace = true }
 thiserror = { workspace = true }
 
