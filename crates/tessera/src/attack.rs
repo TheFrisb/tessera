@@ -15,7 +15,7 @@ use tessera_eval::{
     cases::{self, Case, Configuration},
 };
 
-use crate::{cli::AttackArguments, setup::tool_user};
+use crate::{cli::AttackArguments, setup::tool_user, stop::Stop};
 
 /// Runs the suite and writes what happens to `out`.
 ///
@@ -49,8 +49,12 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
         .build()
         .context("the async runtime could not be started")?;
     let started = Timestamp::now();
-    let results = runtime.block_on(async {
-        let mut results = Vec::new();
+    // What ended the run early, if something did. The results up to then are written all the
+    // same: an hour of cases is not thrown away because the last one failed, and the run
+    // directory is not left behind as root's.
+    let mut results = Vec::new();
+    let ended: anyhow::Result<()> = runtime.block_on(async {
+        let mut stop = Stop::new()?;
         for case in &cases {
             for configuration in &configurations {
                 if !applies(case, *configuration, &options) {
@@ -60,7 +64,7 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
                     result = run_case(case, *configuration, &options) => result,
                     // Returning from here drops the case, and with it the enforcer, which
                     // removes its cgroups.
-                    _ = tokio::signal::ctrl_c() => bail!("interrupted"),
+                    () = stop.asked() => bail!("interrupted"),
                 };
                 let (row, events) = result.with_context(|| {
                     format!("case {} under `{}`", case.id, configuration.name())
@@ -69,9 +73,10 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
                 results.push((row, events));
             }
         }
-        Ok(results)
-    })?;
+        Ok(())
+    });
     if results.is_empty() {
+        ended?;
         bail!("nothing to run: no chosen case applies under a chosen configuration");
     }
 
@@ -81,6 +86,8 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
         "run": id.as_str(),
         "started": started.to_string(),
         "ended": Timestamp::now().to_string(),
+        // Why the run is not whole, if it is not.
+        "stopped_early": ended.as_ref().err().map(|error| format!("{error:#}")),
         "version": env!("CARGO_PKG_VERSION"),
         "commit": env!("TESSERA_COMMIT"),
         "kernel": kernel.trim(),
@@ -100,6 +107,7 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
     let rows: Vec<&Row> = results.iter().map(|(row, _)| row).collect();
     writeln!(out, "\n{}", tessera_eval::matrix(&rows))?;
     writeln!(out, "log       {}", dir.display())?;
+    ended?;
     let surprises = rows.iter().filter(|row| !row.as_expected).count();
     if surprises > 0 {
         bail!("{surprises} of {} results are not as expected", rows.len());

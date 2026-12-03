@@ -3,13 +3,11 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::File,
     mem,
     net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
-    thread,
-    time::{Duration, Instant},
 };
 
 use tessera_cap::{Capability, CapabilityId, PathEntry, ToolCallId, net_entries, path_entries};
@@ -21,9 +19,6 @@ use crate::{
 
 /// Where the kernel lists the active security modules.
 pub(crate) const LSM_LIST: &str = "/sys/kernel/security/lsm";
-
-/// How long [`Enforcer::end_call`] waits for killed processes to disappear.
-const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How an [`EbpfEnforcer`] is set up.
 #[derive(Clone, Debug)]
@@ -103,11 +98,7 @@ impl EbpfEnforcer {
         let mut programs = LoadedPrograms::load(&offsets)?;
         programs.configure(config.mode, config.report_allows)?;
 
-        fs::create_dir_all(&config.cgroup_root).map_err(|source| EnforcerError::Cgroup {
-            path: config.cgroup_root.clone(),
-            source,
-        })?;
-        let run = Cgroup::create(config.cgroup_root.join(&config.run_id))?;
+        let run = Cgroup::create_run(&config.cgroup_root, &config.run_id)?;
 
         Ok(Self {
             user: config.user,
@@ -194,7 +185,7 @@ impl Enforcer for EbpfEnforcer {
             .get(&call)
             .ok_or(EnforcerError::UnknownCall(call))?;
         entry.cgroup.kill()?;
-        wait_until_empty(&entry.cgroup)?;
+        entry.cgroup.wait_until_empty()?;
         // Read what the call's processes did while the call is still known by its cgroup.
         state.read_events()?;
         if let Some(entry) = state.calls.remove(&call) {
@@ -223,7 +214,7 @@ impl Drop for EbpfEnforcer {
         let mut state = self.state();
         for entry in mem::take(&mut state.calls).into_values() {
             entry.cgroup.kill().ok();
-            wait_until_empty(&entry.cgroup).ok();
+            entry.cgroup.wait_until_empty().ok();
             state.programs.forget(entry);
         }
         if let Some(run) = state.run.take() {
@@ -323,25 +314,6 @@ fn require_bpf_lsm(list: &Path) -> Result<(), EnforcerError> {
             path: list.to_owned(),
         })
     }
-}
-
-/// Waits until no live process is left in `cgroup`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the methods of `Enforcer` are documented to block; they are not called on the async runtime"
-)]
-pub(crate) fn wait_until_empty(cgroup: &Cgroup) -> Result<(), EnforcerError> {
-    let deadline = Instant::now() + KILL_TIMEOUT;
-    while cgroup.is_populated()? {
-        if Instant::now() > deadline {
-            return Err(EnforcerError::Cgroup {
-                path: cgroup.path().to_owned(),
-                source: std::io::ErrorKind::TimedOut.into(),
-            });
-        }
-        thread::sleep(Duration::from_millis(1));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

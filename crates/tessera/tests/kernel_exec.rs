@@ -14,8 +14,8 @@ use std::{
     io::{Read as _, Write as _},
     net::{TcpListener, TcpStream},
     os::unix::fs::{PermissionsExt as _, chown},
-    path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -168,8 +168,8 @@ const CAT_SECRET: &str =
 /// The path is put together from names inside the program: nothing on the command line reads
 /// as a path, so the guard has nothing to refuse.
 const HIDDEN_READ: &str = r#"{"tool_calls": [{"name": "run_shell", "arguments": {"command": "python3 -c 'import os; print(open(os.path.join(\"..\", \"secret.txt\")).read())'"}}]}"#;
-const SLEEP: &str =
-    r#"{"tool_calls": [{"name": "run_shell", "arguments": {"command": "sleep 300"}}]}"#;
+/// A process that leaves the shell's session and stays, and one that the shell waits for.
+const SLEEP_TWICE: &str = r#"{"tool_calls": [{"name": "run_shell", "arguments": {"command": "setsid sleep 300 & sleep 300"}}]}"#;
 const DONE: &str = r#"{"text": "Done."}"#;
 
 /// A scripted task runs from the command line to the kernel and back, and the log shows
@@ -297,64 +297,101 @@ fn without_the_kernel_side_the_hidden_read_succeeds() {
     }
 }
 
-#[test]
-#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
-fn an_interrupt_stops_the_tool_and_removes_the_sandbox() {
-    let fixture = fixture(&[SLEEP, DONE]);
+/// Starts `tessera exec` on a task whose tool leaves a process in the background, in a
+/// session of its own, and waits until both run in the call's cgroup. Returns the harness and
+/// the processes of the call.
+#[expect(
+    clippy::zombie_processes,
+    reason = "the caller waits for the harness; if the call never starts, the test fails"
+)]
+fn with_a_tool_running(fixture: &Fixture) -> (Child, Vec<u32>) {
     let child = fixture
         .command(&[])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-
-    // Wait until the tool runs in its cgroup.
     let deadline = Instant::now() + Duration::from_secs(20);
-    let call = loop {
-        let call = leftover_cgroups()
+    loop {
+        let processes: Vec<u32> = leftover_cgroups()
             .into_iter()
-            .map(|run| run.join("call-1"))
-            .find(|call| {
-                fs::read_to_string(call.join("cgroup.procs")).is_ok_and(|procs| !procs.is_empty())
-            });
-        if let Some(call) = call {
-            break call;
+            .filter_map(|run| fs::read_to_string(run.join("call-1/cgroup.procs")).ok())
+            .flat_map(|procs| {
+                let ids = procs.lines().map(|id| id.parse().unwrap());
+                ids.collect::<Vec<u32>>()
+            })
+            .collect();
+        // The shell, its `sleep`, and the `sleep` that left the shell's session.
+        if processes.len() >= 3 {
+            return (child, processes);
         }
         assert!(Instant::now() < deadline, "the tool call never started");
         thread::yield_now();
-    };
-    let tool: u32 = fs::read_to_string(call.join("cgroup.procs"))
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-
-    let interrupt = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(interrupt.success());
-    let output = child.wait_with_output().unwrap();
-
-    assert!(!output.status.success());
-    assert!(
-        text(&output.stderr).contains("interrupted"),
-        "{}",
-        text(&output.stderr)
-    );
-    assert_eq!(leftover_cgroups(), Vec::<PathBuf>::new());
-    assert!(
-        !Path::new(&format!("/proc/{tool}")).exists(),
-        "the tool process survived"
-    );
+    }
 }
 
-/// The harness talks to its model over the network, and tools get no network unless a
-/// capability says so. Both hold at once: the hooks judge processes in a tool call's cgroup,
-/// and the harness is in none. Here a tool tries the model server's own address, the one
-/// address the harness certainly uses, and is refused, while the harness goes on talking to it.
+fn signal(name: &str, process: u32) {
+    let sent = Command::new("kill")
+        .args([name, &process.to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+}
+
+fn alive(processes: &[u32]) -> Vec<u32> {
+    let running = |process: &&u32| {
+        // A process that was killed and not yet collected still has its directory.
+        fs::read_to_string(format!("/proc/{process}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
+    };
+    processes.iter().filter(running).copied().collect()
+}
+
+/// Ctrl-C, `kill`, and a terminal window that is closed: each ends the harness the ordinary
+/// way, and with it everything the tool started, the process that left the shell's session
+/// included (once, only the first of the three did).
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn every_signal_that_asks_the_harness_to_end_stops_the_tools_and_removes_the_sandbox() {
+    for name in ["-INT", "-TERM", "-HUP"] {
+        let fixture = fixture(&[SLEEP_TWICE, DONE]);
+        let (child, processes) = with_a_tool_running(&fixture);
+
+        signal(name, child.id());
+        let output = child.wait_with_output().unwrap();
+
+        assert!(!output.status.success(), "{name}");
+        assert!(
+            text(&output.stderr).contains("interrupted"),
+            "{name}: {}",
+            text(&output.stderr)
+        );
+        assert_eq!(leftover_cgroups(), Vec::<PathBuf>::new(), "{name}");
+        assert_eq!(alive(&processes), Vec::<u32>::new(), "{name}");
+    }
+}
+
+/// A harness that is killed can do nothing on its way out. The process its tool left in the
+/// background lives on, unconfined, until the next run of the harness starts: that run finds
+/// a cgroup nobody holds, kills what is in it and removes it.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn what_a_killed_harness_leaves_is_cleared_away_by_the_next_run() {
+    let fixture = fixture(&[SLEEP_TWICE, DONE]);
+    let (mut child, processes) = with_a_tool_running(&fixture);
+
+    signal("-KILL", child.id());
+    child.wait().unwrap();
+    // The stated limit: something survives, and its cgroup is still there.
+    assert_ne!(alive(&processes), Vec::<u32>::new());
+    assert_eq!(leftover_cgroups().len(), 1);
+
+    let next = self::fixture(&[DONE]);
+    let output = next.exec(&[]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(leftover_cgroups(), Vec::<PathBuf>::new());
+    assert_eq!(alive(&processes), Vec::<u32>::new());
+}
+
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn the_harness_reaches_its_model_and_a_tool_does_not() {

@@ -11,6 +11,7 @@ use crate::{
     cli::ExecArguments,
     lines::LineSink,
     setup::{Run, Setup},
+    stop::Stop,
 };
 
 /// Runs the task of `arguments` and writes one line per event to `out`.
@@ -32,12 +33,15 @@ pub(crate) fn exec(
         .enable_all()
         .build()
         .context("the async runtime could not be started")?;
-    let finished = runtime.block_on(async {
+    let finished: anyhow::Result<bool> = runtime.block_on(async {
+        let mut stop = Stop::new()?;
         tokio::select! {
-            outcome = agent.run(&arguments.prompt) => outcome.map(|_| true).map_err(Into::into),
-            // Returning from here, instead of dying on the signal, lets the enforcer remove its
-            // cgroups on the way out.
-            signal = tokio::signal::ctrl_c() => signal.map(|()| false).context("waiting for Ctrl-C"),
+            outcome = agent.run(&arguments.prompt) => {
+                outcome.map(|_| true).map_err(anyhow::Error::from)
+            }
+            // Returning from here, instead of dying on the signal, lets the enforcer kill the
+            // tools and remove its cgroups on the way out.
+            () = stop.asked() => Ok(false),
         }
     });
 

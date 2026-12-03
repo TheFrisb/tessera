@@ -16,6 +16,7 @@ mod exec;
 mod lines;
 mod run;
 mod setup;
+mod stop;
 mod tui;
 
 use std::io::Write as _;

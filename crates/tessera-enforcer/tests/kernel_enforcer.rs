@@ -985,6 +985,43 @@ fn a_cgroup_the_programs_were_not_told_about_is_left_alone() {
     assert!(!root.join(&run).exists());
 }
 
+/// A run keeps its cgroup locked while it lives. What a run that died left behind (its
+/// cgroups, and a process in one of them) is cleared away when the next enforcer starts, and
+/// the cgroups of a run that lives are not touched.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn what_a_dead_run_left_is_cleared_away_and_a_living_run_is_left_alone() {
+    let root = Path::new("/sys/fs/cgroup/tessera");
+    // A dead run, made by hand: nobody holds its directory.
+    let dead = root.join(format!("test-dead-{}", std::process::id()));
+    fs::create_dir_all(dead.join("call-7")).unwrap();
+    let mut survivor = quiet(Command::new("sleep").arg("600")).spawn().unwrap();
+    fs::write(dead.join("call-7/cgroup.procs"), survivor.id().to_string()).unwrap();
+    // A living one, with a call that is running.
+    let living = Fixture::new("living", |_| {});
+    let sandbox = living.begin();
+    let mut tool = quiet(sandbox.command("sleep").unwrap().arg("600"))
+        .spawn()
+        .unwrap();
+    let living_cgroup = root.join(format!("test-living-{}/call-1", std::process::id()));
+    // The living run started after the dead one was made, and has cleared it away already.
+    assert_eq!(survivor.wait().unwrap().signal(), Some(9));
+    assert!(!dead.exists());
+
+    // Another enforcer starts beside the living run.
+    let other = Fixture::new("other", |_| {});
+    assert!(living_cgroup.is_dir());
+    assert_eq!(
+        tool.try_wait().unwrap(),
+        None,
+        "the living run's tool was killed"
+    );
+    drop(other);
+
+    living.enforcer.end_call(sandbox).unwrap();
+    assert_eq!(tool.wait().unwrap().signal(), Some(9));
+}
+
 /// Opens the file named by the first argument 6,000 times and expects to be refused each time.
 const FLOOD: &str = "import sys\nrefused = 0\nfor _ in range(6000):\n    try:\n        \
                      open(sys.argv[1])\n    except PermissionError:\n        refused += 1\n\

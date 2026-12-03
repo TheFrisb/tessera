@@ -24,6 +24,7 @@ use crate::{
     attack::probe,
     cli::{self, BenchArguments},
     setup::tool_user,
+    stop::Stop,
 };
 
 /// Runs the benchmarks and writes what happens to `out`.
@@ -115,7 +116,7 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
     Ok(())
 }
 
-/// Returns a flag that is set when Ctrl-C is pressed. The benchmarks look at it between
+/// Returns a flag that is set when the harness is asked to end. The benchmarks look at it between
 /// measurements and stop the ordinary way, so that the enforcer removes its cgroups.
 fn watch_for_interrupt() -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
@@ -125,9 +126,13 @@ fn watch_for_interrupt() -> Arc<AtomicBool> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
-        if let Ok(runtime) = runtime
-            && runtime.block_on(tokio::signal::ctrl_c()).is_ok()
-        {
+        let asked = runtime.map(|runtime| {
+            runtime.block_on(async {
+                Stop::new()?.asked().await;
+                anyhow::Ok(())
+            })
+        });
+        if matches!(asked, Ok(Ok(()))) {
             flag.store(true, Ordering::Relaxed);
         }
     });

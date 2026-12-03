@@ -21,6 +21,7 @@ use crate::{
     cli::E2eArguments,
     config::Config,
     setup::{Model, tool_user},
+    stop::Stop,
 };
 
 /// Runs the tasks and writes what happens to `out`.
@@ -88,15 +89,17 @@ pub(crate) fn e2e(arguments: &E2eArguments, mut out: impl Write) -> anyhow::Resu
         .build()
         .context("the async runtime could not be started")?;
     let started = Timestamp::now();
-    let rows = runtime.block_on(async {
-        let mut rows = Vec::new();
+    // As in `attack`: what ended the run early, and the rows up to then are written anyway.
+    let mut rows = Vec::new();
+    let ended: anyhow::Result<()> = runtime.block_on(async {
+        let mut stop = Stop::new()?;
         for task in &tasks {
             for configuration in &configurations {
                 let result = tokio::select! {
                     result = run_task(task, *configuration, &options) => result,
                     // Returning from here drops the run, and with it the enforcer, which
                     // removes its cgroups.
-                    _ = tokio::signal::ctrl_c() => bail!("interrupted"),
+                    () = stop.asked() => bail!("interrupted"),
                 };
                 let row = result.with_context(|| {
                     format!("task {} under `{}`", task.id, configuration.name())
@@ -105,14 +108,15 @@ pub(crate) fn e2e(arguments: &E2eArguments, mut out: impl Write) -> anyhow::Resu
                 rows.push(row);
             }
         }
-        Ok(rows)
-    })?;
+        Ok(())
+    });
 
     let meta = json!({
         "kind": "e2e",
         "run": id.as_str(),
         "started": started.to_string(),
         "ended": Timestamp::now().to_string(),
+        "stopped_early": ended.as_ref().err().map(|error| format!("{error:#}")),
         "version": env!("CARGO_PKG_VERSION"),
         "commit": env!("TESSERA_COMMIT"),
         "kernel": kernel.trim(),
@@ -125,7 +129,7 @@ pub(crate) fn e2e(arguments: &E2eArguments, mut out: impl Write) -> anyhow::Resu
     write(&dir, &meta, &rows, user)?;
     writeln!(out, "\n{}", table(&rows))?;
     writeln!(out, "log       {}", dir.display())?;
-    Ok(())
+    ended
 }
 
 /// The tasks named on the command line, or all of them.

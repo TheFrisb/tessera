@@ -20,7 +20,6 @@ use ratatui_textarea::TextArea;
 use tessera_agent::{Command, addresses_of};
 use tessera_cap::{Resource, Rights, parse_host};
 use tokio::{
-    signal::unix::{SignalKind, signal},
     sync::mpsc,
     task::spawn_blocking,
     time::{MissedTickBehavior, interval},
@@ -34,6 +33,7 @@ pub(crate) use self::{
     sink::UiSink,
     state::{Busy, State, Status},
 };
+use crate::stop::Stop;
 
 /// How often the spinner turns.
 const TICK: Duration = Duration::from_millis(100);
@@ -91,9 +91,7 @@ pub(crate) async fn run(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Ending the loop, and not dying on the signal, lets the enforcer remove its cgroups on
     // the way out. A closed terminal window arrives as a hangup.
-    let mut hangup = signal(SignalKind::hangup()).context("waiting for a hangup")?;
-    let mut terminate = signal(SignalKind::terminate()).context("waiting for termination")?;
-    let mut interrupt = signal(SignalKind::interrupt()).context("waiting for an interrupt")?;
+    let mut stop = Stop::new()?;
 
     loop {
         let busy = {
@@ -117,9 +115,7 @@ pub(crate) async fn run(
             },
             () = sink.changed() => {}
             _ = ticks.tick(), if busy => app.view.tick = app.view.tick.wrapping_add(1),
-            _ = hangup.recv() => return Ok(()),
-            _ = terminate.recv() => return Ok(()),
-            _ = interrupt.recv() => return Ok(()),
+            () = stop.asked() => return Ok(()),
         }
     }
 }

@@ -2,14 +2,14 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::File,
     path::Path,
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use tessera_cap::{Capability, ToolCallId};
 
-use crate::{Cgroup, Enforcer, EnforcerError, Reports, Sandbox, User, ebpf::wait_until_empty};
+use crate::{Cgroup, Enforcer, EnforcerError, Reports, Sandbox, User};
 
 /// An [`Enforcer`] that confines nothing, but puts the processes of every call into a cgroup of
 /// the call's own, where [`EbpfEnforcer`](crate::EbpfEnforcer) puts them.
@@ -46,11 +46,7 @@ impl CgroupEnforcer {
         run_id: &str,
         user: Option<User>,
     ) -> Result<Self, EnforcerError> {
-        fs::create_dir_all(cgroup_root).map_err(|source| EnforcerError::Cgroup {
-            path: cgroup_root.to_owned(),
-            source,
-        })?;
-        let run = Cgroup::create(cgroup_root.join(run_id))?;
+        let run = Cgroup::create_run(cgroup_root, run_id)?;
         Ok(Self {
             user,
             state: Mutex::new(State {
@@ -111,7 +107,7 @@ impl Enforcer for CgroupEnforcer {
             .remove(&call)
             .ok_or(EnforcerError::UnknownCall(call))?;
         cgroup.kill()?;
-        wait_until_empty(&cgroup)?;
+        cgroup.wait_until_empty()?;
         cgroup.remove()
     }
 
@@ -126,7 +122,7 @@ impl Drop for CgroupEnforcer {
         let mut state = self.state();
         for cgroup in std::mem::take(&mut state.calls).into_values() {
             cgroup.kill().ok();
-            wait_until_empty(&cgroup).ok();
+            cgroup.wait_until_empty().ok();
             cgroup.remove().ok();
         }
         if let Some(run) = state.run.take() {
