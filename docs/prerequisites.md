@@ -77,7 +77,7 @@ just doctor
 
 It prints a line per tool of step 1 and then a line per thing the kernel side needs: the
 kernel's version, `bpf` in the list of security modules, the kernel's type information, the
-twelve hooks, cgroup v2, who tools would run as. Each line that is not `ok` comes with what to
+thirteen hooks, cgroup v2, who tools would run as. Each line that is not `ok` comes with what to
 do. It changes nothing and needs no root. Run it again after a kernel update.
 
 Whether the kernel's verifier accepts the programs only shows when they are loaded:

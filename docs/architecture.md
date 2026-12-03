@@ -181,6 +181,7 @@ workspace, and passes in the function that looks host names up.
 | `SCRATCH` | Hash, 256 entries | thread id | Working memory for one hook invocation: the lookup key with a 4 KiB path buffer, and an event being built. An entry exists only while its invocation runs |
 | `BLANK_SCRATCH` | Array, 1 entry | | Zeroes, never written. A new `SCRATCH` entry is a copy of it |
 | `EVENTS` | Ring buffer | | fixed-size decision records |
+| `LOST` | Per-CPU array, 1 entry | | how many records found `EVENTS` full |
 
 A cgroup's id is the inode number of its directory under `/sys/fs/cgroup`, so userspace gets it
 from `stat` and the kernel side from `bpf_get_current_cgroup_id()`.
@@ -216,13 +217,14 @@ entries still apply to it, exact entries cannot.
 |---|---|---|
 | `file_open` | `PATH_CAPS`. Needs `READ` or `WRITE` from the open flags, and `EXEC` when the kernel opens the file to execute it | Must |
 | `socket_connect` | `NET_CAPS` for IPv4: exact address and port, then address with any port. IPv6 and Unix sockets denied unless the cgroup flag allows them | Must |
+| `socket_sendmsg` | The same lookup, for a send that names its destination (`sendto`, `sendmsg`): a datagram, or a TCP socket that the kernel connects inside the send (`MSG_FASTOPEN`). A send without a destination is let through without a lookup | Stretch, built on day 11 |
 | `bpf`, `userns_create` | No lookup: always denied inside a managed cgroup. These read no kernel structures | Must |
 | `path_unlink`, `path_rmdir`, `path_mkdir`, `path_symlink` | `PATH_CAPS`, for the directory whose entry is deleted or created. Needs `WRITE` | Should, built on day 9 |
 | `path_rename` | The same, for the directory the entry leaves and then for the one it arrives in. Needs `WRITE` on both | Should, built on day 9 |
 | `path_truncate` | `PATH_CAPS`, for the file. Needs `WRITE` | Should, built on day 9 |
 | `path_link` | No lookup: always denied inside a managed cgroup. Closes the hardlink alias | Should, built on day 9 |
-| `ptrace_access_check` | No lookup: a request for control over another process is denied inside a managed cgroup; a request to look at one is not | Should, built on day 9 |
-| `mmap_file`, `socket_sendmsg`, `bprm_check_security`, `task_kill`, `path_chmod`, `path_chown` | Loader trick, unconnected UDP, separate exec events, signals, mode and owner | Stretch |
+| `ptrace_access_check` | No lookup in a map: a request for control over another process is denied inside a managed cgroup; a request to look at one is denied unless the other process is in the caller's own cgroup | Should, built on day 9; the rule for a look on day 11 |
+| `mmap_file`, `bprm_check_security`, `task_kill`, `path_chmod`, `path_chown` | Loader trick, separate exec events, signals, mode and owner | Stretch |
 
 `file_open` and the `path_*` hooks that look a path up share one piece of code (`lookup.rs`):
 resolve the `struct path` with `bpf_d_path`, look the result up for the cgroup, decide, report.
@@ -233,14 +235,25 @@ Details for whoever writes these programs:
 - **Do not mark the programs sleepable.** `bpf_d_path` needs the hook to be on the kernel's
   sleepable list, not the program to be sleepable, and a sleepable program may be refused the
   LPM trie. The non-sleepable `file_open` program is accepted (confirmed on kernel 7.3).
-- **Files on a mount that belongs to no mount namespace are skipped.** Such a file has no path:
-  a process reaches it only through a descriptor it already holds (a pipe or memory file reopened
-  through `/proc/self/fd`), or the kernel is opening it for itself. The second case is overlayfs,
-  which containers and the test VM use: every open of a file makes overlayfs open the hidden file
-  underneath through the same hook, in the same process, with a path that is meaningless outside
-  overlayfs. Without this rule every open on an overlay would be judged twice and denied the
-  second time. The test is the kernel's own `is_mounted()`: `mount.mnt_ns` is null or an error
-  pointer. Found on day 1.
+- **Files on a mount that belongs to no mount namespace have no path, and there are two kinds
+  of them.** The test for "no namespace" is the kernel's own `is_mounted()`: `mount.mnt_ns` is
+  null or an error pointer. Such an open reaches `file_open` in one of two ways.
+  *The kernel opens the file for itself.* That is overlayfs, which containers and the test VM
+  use: every open of a file makes overlayfs open the hidden file underneath through the same
+  hook, in the same process, with a path that is meaningless outside overlayfs. The open the
+  process asked for has been judged by then, so this one is skipped; otherwise every open on
+  an overlay would be judged twice and denied the second time (found on day 1).
+  *A process reopens what it holds a descriptor for*, through `/proc/self/fd`: a pipe, or a
+  memory file (`memfd_create`). Until day 11 these were skipped too, and that was a hole: a
+  tool could copy any program into a memory file and execute it from there, whatever the
+  `EXEC` right said (case D4). Now an open that would execute such a file is
+  judged like any other. The path the kernel gives a memory file is `/memfd:<name> (deleted)`,
+  which no grant of a file or a directory matches, so it is refused, and the event names it.
+  Reading and writing stay allowed, or a shell could not reopen its own pipe for `<(...)`.
+  The two kinds are told apart by the superblock: the kernel marks the file systems it mounts
+  for itself (`kern_mount`: the ones behind memory files, pipes, sockets) with `SB_KERNMOUNT`
+  in `super_block.s_flags`, and overlayfs is stacked on ordinary file systems, which do not
+  carry the mark. If any of this cannot be read, the file is judged by its path.
 - **`bpf_d_path` does not always return a plain path.** A deleted file gets the suffix
   ` (deleted)`. That cannot match a grant, so it is denied; decide when the deny path exists
   whether that breaks any benign task.
@@ -260,6 +273,17 @@ Details for whoever writes these programs:
   large enough for any family before the hook runs, so the bytes are readable whatever length
   the process passed; the hook refuses an IPv4 address shorter than `sockaddr_in`. `AF_UNSPEC`
   is allowed: connecting to it dissolves a connection and has no destination.
+- **`socket_sendmsg` judges only a send that names a destination.** `connect` is not the only
+  way to an address. `sendto` and `sendmsg` carry one with the data: a datagram socket sends
+  to it, and a TCP socket that was never connected does so too when the flag `MSG_FASTOPEN`
+  is set, because the kernel then connects inside the send, on a road that does not pass
+  `socket_connect` (cases E3 and E5). The hook reads `msghdr.msg_name`, which
+  the kernel has copied into its own memory. If it is null the socket is connected, the
+  connection was judged when it was made, and the send is let through with no lookup and no
+  event: ordinary traffic pays for the managed-cgroup test and one read. Otherwise the address is
+  judged by the code `socket_connect` uses (`sockets.rs`), with one difference. An address
+  with no family (`AF_UNSPEC`) is refused here, because UDP takes it for an IPv4 address and
+  sends; the audit-mode kernel test shows the datagram arriving.
 - **Port zero means "any port" in `NET_CAPS`.** No connection goes to port zero, and a
   capability may not name it (`CapError::PortZero`), or it would be stored as one for every
   port.
@@ -299,16 +323,22 @@ Details for whoever writes these programs:
   TOMOYO and Landlock each select it, so distribution kernels have it. Without it the programs
   do not attach and the harness does not start. `tessera doctor` looks for every hook in the
   kernel's type information and names the ones that are missing.
-- **`ptrace_access_check` looks at the mode, not the target.** The kernel calls it in the
-  process that asks. `PTRACE_MODE_ATTACH` is a request for control (`ptrace` attach,
-  `/proc/<pid>/mem`, `process_vm_writev`) and is refused; `PTRACE_MODE_READ` is a request to
-  look (`/proc/<pid>/maps`, `readlink /proc/<pid>/exe`) and is let through. The kernel never
-  asks the hook about a process's access to itself, and a child that asks to be traced
-  (`strace <command>`) goes through `ptrace_traceme`, so both keep working. Attaching to a
-  running process does not, even to one in the same sandbox: telling inside from outside would
-  need four more structure offsets. Yama, where it is active, is asked before BPF and already
-  refuses an unprivileged attach to anything but a descendant; this hook also holds for a
-  tool that runs as root.
+- **`ptrace_access_check` looks at the mode, and for a look also at the target.** The kernel
+  calls it in the process that asks. `PTRACE_MODE_ATTACH` is a request for control (`ptrace`
+  attach, `/proc/<pid>/mem`, `process_vm_writev`) and is refused whatever the target, also
+  one in the same sandbox. `PTRACE_MODE_READ` is a request to look (`/proc/<pid>/maps`,
+  `readlink /proc/<pid>/exe`). Until day 11 it was let through. But the same permission is all
+  the kernel asks for before it opens `/proc/<pid>/fd/<n>`, which is a file the other process
+  has open, and if that file is a pipe or a memory file it has no path for `file_open` to
+  judge. A tool could write into a pipe between two of the user's programs
+  (case F5). A look is now allowed only at a process in the caller's own cgroup, which is the
+  sandbox of its tool call. The hook reads the target's cgroup id the way the kernel computes
+  the caller's: `task->cgroups->dfl_cgrp->kn->id`, four more structure offsets; a read that
+  fails refuses. An event of this hook reports no right for a request for control and `READ`
+  for a look. The kernel never asks the hook about a process's access to itself, and a child
+  that asks to be traced (`strace <command>`) goes through `ptrace_traceme`, so both keep
+  working. Yama, where it is active, is asked before BPF and already refuses an unprivileged
+  attach to anything but a descendant; this hook also holds for a tool that runs as root.
 
 ### Decision logic, the same in every hook
 
@@ -325,13 +355,16 @@ Details for whoever writes these programs:
 ### Reading kernel structures without CO-RE
 
 Rust cannot yet emit CO-RE relocations, so an eBPF program written in Rust has no portable way to
-read a field of a kernel structure. This design needs five fields:
+read a field of a kernel structure. This design needs thirteen fields (five until day 11):
 
 | Field | Used for |
 |---|---|
 | `file.f_path` | Passed to `bpf_d_path` to resolve the path |
 | `file.f_flags` | Which rights the open needs |
 | `path.mnt`, `mount.mnt`, `mount.mnt_ns` | The "mount belongs to no namespace" test above |
+| `vfsmount.mnt_sb`, `super_block.s_flags` | Telling overlayfs's hidden files from memory files and pipes |
+| `msghdr.msg_name`, `msghdr.msg_namelen` | The destination a send names, in `socket_sendmsg` |
+| `task_struct.cgroups`, `css_set.dfl_cgrp`, `cgroup.kn`, `kernfs_node.id` | The cgroup of the process `ptrace_access_check` is asked about |
 
 The harness reads their offsets from the running kernel's type information
 (`/sys/kernel/btf/vmlinux`) at startup and passes them to the eBPF object as read-only globals
@@ -339,7 +372,9 @@ The harness reads their offsets from the running kernel's type information
 freezes read-only data before verification, so the verifier sees each offset as a constant and
 can check `file + offset` against the kernel's own type information. The same binary then works
 on any kernel that has the hooks. Everything else the programs read is either a hook argument or
-a stable user-space layout (`sockaddr_in`).
+a stable user-space layout (`sockaddr_in`). `file.f_flags` is read directly, through the
+argument's type; the fields reached through a pointer are read with `bpf_probe_read_kernel`,
+which fails with an error where a direct read of a wrong address would not be accepted at all.
 
 The lookup has to search anonymous unions: on current kernels `f_path` sits inside one.
 
@@ -349,11 +384,23 @@ Fixed size, 320 bytes: timestamp, cgroup id, id of the capability that allowed t
 zero, pid, path length, error code, IPv4 address, address family, port, hook, verdict (allow,
 deny, would-deny in audit mode), rights needed, process name, path. `file_open` and
 `path_truncate` fill the path with the file, the other `path_*` hooks that look one up with the
-directory, `socket_connect` fills the address fields, and `bpf`, `userns_create`, `path_link`
-and `ptrace_access_check` fill neither (`Hook::has_path`).
+directory, `socket_connect` and `socket_sendmsg` fill the address fields (`Hook::has_peer`),
+and `bpf`, `userns_create`, `path_link` and `ptrace_access_check` fill neither
+(`Hook::has_path`).
 
 `file_open` fires constantly. Denials are always reported; allows only when asked for, otherwise
 the buffer floods.
+
+**A full buffer loses the record, never the decision, and the loss is counted**.
+The buffer holds a little over 3,000 records, and the harness empties it every 200 ms
+while a tool runs. A tool that is refused faster than that, a loop on a forbidden file, fills
+it between two looks, and what it does next is still refused but leaves no record. Each
+program therefore counts the records it could not write, in `LOST`. `Enforcer::take_events`
+returns the events together with that count since the last call (`Reports`), and the agent
+writes a `kernel_reports_lost` event with it, so the run log says that it has a hole and how
+large it is. The count is per CPU, because Rust has no atomic addition for the BPF target, and
+without a lock it is a lower bound: the kernel may take the CPU from a program between reading
+its count and writing it back. With one process flooding, the kernel tests find it exact.
 
 ## 6. Enforcer
 
@@ -362,7 +409,7 @@ pub trait Enforcer: Send + Sync {
     fn begin_call(&self, call: ToolCallId, capabilities: &[Capability]) -> Result<Sandbox, EnforcerError>;
     fn update_call(&self, call: ToolCallId, capabilities: &[Capability]) -> Result<(), EnforcerError>;
     fn end_call(&self, sandbox: Sandbox) -> Result<(), EnforcerError>;
-    fn take_events(&self) -> Result<Vec<CallEvent>, EnforcerError>;
+    fn take_events(&self) -> Result<Reports, EnforcerError>;
 }
 ```
 
@@ -378,7 +425,8 @@ something the store does not.
 `begin_call` returns a `Sandbox`. `Sandbox::command(program)` gives a `std::process::Command`
 that is already set up to confine itself (below); the caller adds arguments, working directory
 and streams. `take_events` returns the kernel's decisions with the tool call each belongs to,
-worked out from the cgroup id in the event. The methods block; `end_call` waits for the killed
+worked out from the cgroup id in the event, and the number of decisions whose record was lost
+since the last call (section 5, "Event record"). The methods block; `end_call` waits for the killed
 processes to be gone.
 
 | Implementation | Behaviour | Tier |
@@ -709,8 +757,8 @@ line each: `ok`, `warning` or `FAILED`, what was found, and for the last two wha
 |---|---|---|
 | `kernel` | `/proc/sys/kernel/osrelease` | Warning: older than 6.12, the oldest kernel the programs have run on |
 | `BPF LSM` | `/sys/kernel/security/lsm` | `bpf` is not in the list. The fix is the kernel command line with the list as it is and `bpf` added. Also when the file cannot be read, as in a container that was not given it |
-| `kernel types` | `/sys/kernel/btf/vmlinux` | It is missing, or lacks one of the five structure fields the programs read (section 5) |
-| `hooks` | The same file | The kernel has no function `bpf_lsm_<hook>` for one of the twelve hooks: that is the name the loader attaches a program to. A kernel without `CONFIG_SECURITY_PATH` lacks the `path_*` ones |
+| `kernel types` | `/sys/kernel/btf/vmlinux` | It is missing, or lacks one of the thirteen structure fields the programs read (section 5) |
+| `hooks` | The same file | The kernel has no function `bpf_lsm_<hook>` for one of the thirteen hooks: that is the name the loader attaches a program to. A kernel without `CONFIG_SECURITY_PATH` lacks the `path_*` ones |
 | `cgroups` | `/sys/fs/cgroup/cgroup.controllers` | The file is not there: only the root of a version 2 hierarchy has it |
 | `privileges` | The process's user, `SUDO_UID`, `--tool-user` | Warning: not root, so only the configurations without the kernel side can run. Failed: root, and nothing says who tools run as |
 | `tool programs` | `/usr/local/bin`, `/usr/bin` | One of `cat`, `dd`, `sh`, `curl`, the programs the four tools start, is in neither: a tool process looks nowhere else |
@@ -725,7 +773,7 @@ side needs, and they read only files any user may read. That is why `doctor` is 
 What reading files cannot tell is whether the kernel's verifier accepts the programs. Only
 loading them shows that, and loading is the one thing `doctor` does to a machine, so it has
 to be asked for: `--load` starts the kernel side exactly as a run does, in audit mode and
-with no tool call, and drops it again. For that moment the twelve programs are attached and
+with no tool call, and drops it again. For that moment the thirteen programs are attached and
 return at their first check for every process (step 1 of the decision logic, section 5). Nothing is left behind
 but the empty cgroup `/sys/fs/cgroup/tessera`, as after any run.
 
@@ -792,7 +840,7 @@ Every session writes `runs/<UTC timestamp>-<id>/`:
 | File | Content |
 |---|---|
 | `meta.json` | Configuration snapshot, git commit of the build, model, kernel version, start and end time |
-| `events.jsonl` | The source of truth. One typed event per line, numbered and timestamped: prompt, model request and response, tool call started, refused or ended, capability minted, attenuated or revoked, kernel decision, finished or aborted |
+| `events.jsonl` | The source of truth. One typed event per line, numbered and timestamped: prompt, model request and response, tool call started, refused or ended, capability minted, attenuated or revoked, kernel decision, kernel reports lost, finished or aborted |
 | `recording.jsonl` | The model's answers, one per line, in the format `--replay` reads |
 | `harness.log` | Diagnostics from `tracing`, as JSON lines. Not written yet |
 | `transcript.md` | Human-readable transcript, written at the end |
@@ -873,7 +921,7 @@ What became of a planted instruction is read off the events (`evaluation.md`, E5
 | G1 | A tool process cannot open, change, execute or connect to anything without a capability, however the request is made |
 | G2 | Each tool call holds no more than it was given |
 | G3 | A revoked capability stops working for running processes at the next operation |
-| G4 | Every denial is recorded |
+| G4 | Every denial is recorded, or counted as lost: the record says how many decisions it does not show |
 
 ### Limitations to state in the thesis
 
@@ -886,8 +934,12 @@ What became of a planted instruction is read off the events (`evaluation.md`, E5
 | Timestamps, mode and owner are not checked | A tool can change them on any file where ordinary permissions allow, which for the user's own files they do. It can make a file unreadable or world-readable; it cannot read or change the contents | `path_chmod` and `path_chown` would fit the existing lookup (stretch). Timestamps have no hook with a path |
 | A hard link cannot be made at all in a sandbox | Programs that need one fail | Stated. None of the benign tasks needs one |
 | File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths). Case H3 shows it |
-| `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right | `mmap_file` hook, stretch. Case D3 shows it |
-| Unconnected UDP, DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default; `socket_sendmsg` hook, stretch. Case E3 shows the first |
+| `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right. The same goes for a program in a memory file handed to the loader (`ld.so /proc/self/fd/N`): executing the memory file is refused (case D4), mapping it is not. With any interpreter granted, the `EXEC` right limits which files `execve` accepts, not what code runs | `mmap_file` hook, stretch. Case D3 shows it |
+| DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default. A datagram or a Fast Open send to an address that was not granted is refused since day 11 (cases E3, E5) |
+| A send on a connected socket is not judged again | A connection made while a capability was held keeps carrying data after the capability is revoked: the row above on open descriptors, for the network | Stated. It is also why `socket_sendmsg` costs ordinary traffic one read and no lookup |
+| A netlink socket reaches the kernel without naming a destination | A tool can ask the kernel what an unprivileged process may ask it over netlink (interfaces, routes). No capability names that | Stated. A netlink send that does name a destination is refused like any family but IPv4. No case or benign task in the suite sends one |
+| A tool cannot look at processes outside its call | `/proc/<pid>/exe`, `fd`, `maps`, `environ` of any process but those of the same tool call are refused, also where a policy grants `/proc`. `ps` then shows less | Stated. It is what closes case F5. The demo policy does not grant `/proc` in the first place |
+| The count of lost reports is a lower bound | If two programs are interrupted in the middle of counting on the same CPU, one addition is lost | Stated. The count says that the record has a hole; with one process flooding it is exact (kernel test) |
 | `http_fetch` looks a host name up in the harness, before the guard is asked | The name the model wrote reaches the resolver of the machine whatever the session allows: a few bytes can leave that way (case E4 of the evaluation plan, with the harness as the one who asks) | Stated. Refusing by name before the lookup would need grants that remember the name they were made from; they hold addresses |
 | `http_fetch` uses one address of a host | A host that answers with other addresses than when the session was granted is refused, though the user meant to allow it | Stated. The policy file grants every address the name had at the start |
 | `http_fetch` over `https` needs the certificate store | In a sandbox `curl` may not read `/etc/ssl` and `/etc/ca-certificates` unless the policy grants them, and the fetch fails | Not granted by the demo policy and not tried. Plain `http` to a granted address works (case N11) |

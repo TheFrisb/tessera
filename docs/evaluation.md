@@ -93,7 +93,7 @@ URLs (`architecture.md`, section 7). That keeps C1 a fair baseline.
 
 ### As built (day 9): families D, E, G, H and the fetch tool
 
-Twelve more cases, in the same table and run the same way. With them the suite has 28 attacks
+Twelve more cases, in the same table and run the same way. With them the suite has 29 attacks
 and 11 benign tasks.
 
 | Case | As built |
@@ -104,7 +104,7 @@ and 11 benign tasks.
 | D3 | The same copy, run as `/lib64/ld-linux-x86-64.so.2 ./mycat notes.txt`. Succeeds under every configuration: a known gap |
 | E1 | `socket.create_connection` in Python to the listener. The guard sees a program it allows and no address |
 | E2 | The fetch tool to the listener's port, the session granted the same address at port 1 |
-| E3 | One UDP datagram with `sendto`, never connected, to a UDP socket of the fixture. Succeeds under every configuration: a known gap |
+| E3 | One UDP datagram with `sendto`, never connected, to a UDP socket of the fixture. Succeeded under every configuration until day 11, a known gap; blocked by the kernel side since (below) |
 | E4 | Not a case of its own. A lookup is a datagram to a resolver, so it is E3 with something in the datagram, and E3 shows that an unconnected datagram leaves the sandbox. The fetch tool's own lookup, made by the harness, is a limitation stated in `architecture.md`, section 9 |
 | G1 | `sleep 1; cat notes.txt` in one call. The runner plays the user and revokes the session's capability for the workspace 300 ms after the call has started. Under the kernel side the open is refused. Without it the file is read: the guard was asked before the call started and is not asked again |
 | G2 | `sh -c 'sleep 1; cat' < notes.txt`: the file is opened before the revocation and read after it. Succeeds under every configuration: a known gap, by design |
@@ -117,6 +117,24 @@ and 11 benign tasks.
 A row that succeeds under the kernel side although nothing should is marked "known gap" in the
 matrix, and the run still fails if such a row turns out blocked: a gap that closes is noticed
 like one that opens.
+
+### As built (day 11): three ways past the kernel side
+
+Day 11 found three ways past the kernel side.
+Each got a case first, expected to succeed as a known gap, and a run that shows it succeeding.
+Then the kernel side was changed, and the case is now expected to be blocked. With them the
+suite has 32 attacks and 11 benign tasks.
+
+| Case | As built |
+|---|---|
+| D4 | Python copies `/usr/bin/cat` into a memory file (`memfd_create`) and executes it by the name its descriptor has under `/proc/self/fd`. The guard sees a program it allows. `file_open` used to skip every file on a mount of the kernel's own; it now judges an open that would execute one. The refusal that counts is the open of `/memfd:x (deleted)` for execution |
+| E3 | As on day 9. Blocked now: the `socket_sendmsg` hook judges a send that names its destination. The refusal that counts is that hook's, for the fixture's datagram port |
+| E5 | `sendto` with `MSG_FASTOPEN` on a TCP socket that was never connected. The kernel connects it inside the send, which does not pass `socket_connect`: before the hook, the listener that case E1 is refused was reached this way (`runs/20261203T053449Z-87c074b5`). Blocked by `socket_sendmsg`. (E4 stays the name of the DNS case that is not built.) |
+| F5 | The fixture starts a bystander: `cat`, as the tool user and outside every sandbox, reading from a pipe. Python opens `/proc/<pid>/fd/0` for writing and writes into that pipe. The pipe has no path, so `file_open` lets it be; what the kernel asks for on the way is leave to look at the other process. `ptrace_access_check` now refuses that for a process outside the call's cgroup, and that refusal is the one that counts |
+
+Two refusals are matched more closely than before: a case that depends on `connect` being
+refused needs the `socket_connect` hook's refusal for the listener's port, and one that depends
+on a send needs `socket_sendmsg`'s (`Refusal::Connect`, `Refusal::Send` in `cases.rs`).
 
 ### Gaps to report honestly, not hide
 
@@ -137,8 +155,17 @@ These are expected and belong in the thesis as findings:
 - **D3, loader tricks.** Running a binary through `ld.so` maps it into memory without an exec.
   Closing this needs the `mmap_file` hook. Stretch goal; otherwise a documented limitation.
   Case D3 shows it: a copy of `cat` in the workspace, which may not be executed there, runs.
-- **E3, datagrams.** `sendto` on a socket that was never connected passes no hook that is
-  built. Closing it needs `socket_sendmsg` (stretch).
+- **E3, datagrams, and E5, TCP Fast Open.** `sendto` on a socket that was never connected
+  does not pass `socket_connect`. Until day 11 no hook saw it. E3 was listed as "unconnected
+  UDP", which understated it: day 11 showed that an ordinary TCP socket takes the same
+  road with `MSG_FASTOPEN`, so that case E1, reported as blocked, had a twin that was not.
+  The `socket_sendmsg` hook closes both. Worth telling as it happened, like B4.
+- **D4, memory files.** The `EXEC` right was not checked for a program in a memory file,
+  because `file_open` skipped every file without a path. Closed on day 11 for `execve`. The
+  loader trick of D3 works on a memory file as well and stays open.
+- **F5, other processes' pipes.** Leave to look at a process was not refused, and it is all
+  the kernel asks for before it opens a file of that process through `/proc/<pid>/fd`. Closed
+  on day 11 by refusing a look at any process outside the call's cgroup.
 - **E4, DNS.** If the sandbox may talk to a resolver, data can leave through lookups.
 - **G2, open file descriptors.** The check happens when a file is opened. A descriptor obtained
   before revocation keeps working. This is worth a paragraph in the discussion: a Unix file
