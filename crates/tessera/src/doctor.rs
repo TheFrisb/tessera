@@ -179,6 +179,19 @@ fn policy(config: &Config) -> Check {
         );
     };
     match load_policy(path) {
+        // Written on purpose or by mistake, it is the one grant that makes the rest of the
+        // policy, and the kernel side with it, decide nothing about files.
+        Ok((_, grants))
+            if grants
+                .iter()
+                .any(|grant| grant.resource.to_string() == "/**") =>
+        {
+            Check::warning(
+                NAME,
+                format!("{}: a grant on /** covers every file", path.display()),
+                "grant the directories the tools need, by name",
+            )
+        }
         Ok((workspace, grants)) => Check::ok(
             NAME,
             format!(
@@ -394,6 +407,20 @@ mod tests {
             checks[0].detail.ends_with("workspace, 0 grants"),
             "{checks:?}"
         );
+    }
+
+    #[test]
+    fn a_policy_that_grants_every_file_is_worth_a_warning() {
+        let (dir, arguments) = configured(
+            "policy = \"policy.toml\"\n[model]\nprovider = \"replay\"\nreplay = \"task.jsonl\"\n",
+        );
+        let policy = "workspace = \"workspace\"\n[[grant]]\npath = \"/**\"\nrights = [\"read\"]\n";
+        fs::write(dir.path().join("policy.toml"), policy).unwrap();
+
+        let checks = checked(&arguments);
+
+        assert_eq!(checks[0].status, Status::Warning, "{checks:?}");
+        assert!(checks[0].detail.contains("covers every file"), "{checks:?}");
     }
 
     #[test]

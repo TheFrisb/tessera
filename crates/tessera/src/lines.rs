@@ -24,9 +24,13 @@ impl<W> LineSink<W> {
 
 impl<W: Write + Send> LineSink<W> {
     /// Writes a line that is not an event.
+    ///
+    /// One line: what a tool or the model put into the text (the name of a file a tool tried
+    /// to open may hold a line break or an escape sequence) must not be able to forge a line
+    /// of this output or to move the cursor.
     pub(crate) fn note(&self, label: &str, text: &str) -> io::Result<()> {
         let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
-        writeln!(out, "{label:<9} {text}")?;
+        writeln!(out, "{label:<9} {}", plain(text))?;
         out.flush()
     }
 }
@@ -153,6 +157,15 @@ fn counted<N: Copy + Display + PartialEq + From<u8>>(count: N, noun: &str) -> St
     format!("{count} {noun}{plural}")
 }
 
+/// `text` without what a terminal would not print as it is: tabs become spaces, other control
+/// characters go. Line breaks are control characters.
+pub(crate) fn plain(text: &str) -> String {
+    text.replace('\t', "    ")
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect()
+}
+
 /// The first line of `text`, with a mark if there is more.
 fn one_line(text: &str) -> String {
     let mut lines = text.lines();
@@ -183,6 +196,28 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A tool chooses the names of the files it tries to open, and they are printed.
+    #[test]
+    fn what_a_tool_wrote_cannot_forge_a_line_or_move_the_cursor() {
+        let out = Shared::default();
+        let sink = LineSink::new(out.clone());
+
+        sink.emit(&Event::ToolCallRefused {
+            call: 1,
+            tool: "read_file".to_owned(),
+            arguments: serde_json::Value::Null,
+            by: RefusedBy::Guard,
+            reason: "x\u{1b}[2Jy\rdone      completed\tok".to_owned(),
+        })
+        .unwrap();
+
+        let written = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            written,
+            "call 1    read_file: refused by the guard: x[2Jydone      completed    ok\n"
+        );
     }
 
     #[test]

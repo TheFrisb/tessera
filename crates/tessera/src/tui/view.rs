@@ -22,6 +22,7 @@ use ratatui_textarea::TextArea;
 use tessera_agent::{CapabilityRecord, KernelRecord, RefusedBy};
 
 use super::state::{Busy, Entry, Outcome, State};
+use crate::lines::plain;
 
 /// What the screen shows that is neither the run's nor the input line's.
 #[derive(Clone, Copy, Debug, Default)]
@@ -299,15 +300,6 @@ fn duration(ms: u64) -> String {
 /// How many columns `text` takes on the screen, by the library's own count.
 fn width_of(text: &str) -> usize {
     Line::raw(text).width()
-}
-
-/// `text` without what a terminal would not print as it is: tabs become spaces, other control
-/// characters go.
-fn plain(text: &str) -> String {
-    text.replace('\t', "    ")
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect()
 }
 
 /// The first line of `text`, made [`plain`].

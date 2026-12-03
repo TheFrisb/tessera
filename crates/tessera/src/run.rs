@@ -1,8 +1,16 @@
 //! `tessera run`: the terminal UI.
 
-use std::{io::IsTerminal as _, path::PathBuf, sync::Arc};
+use std::{
+    io::{IsTerminal as _, stdout},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use anyhow::{Context as _, bail};
+use crossterm::{
+    event::{DisableBracketedPaste, EnableBracketedPaste},
+    execute,
+};
 use tessera_agent::{Event, EventSink};
 use tokio::sync::mpsc;
 
@@ -19,7 +27,7 @@ const COMMANDS: usize = 16;
 
 /// Runs the UI until the user quits, and returns the run's directory.
 pub(crate) fn run(arguments: &RunArguments) -> anyhow::Result<PathBuf> {
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !std::io::stdin().is_terminal() || !stdout().is_terminal() {
         bail!("`tessera run` needs a terminal: use `tessera exec` in a script");
     }
     // Everything that can fail for a reason the user should read comes before the screen is
@@ -58,6 +66,9 @@ pub(crate) fn run(arguments: &RunArguments) -> anyhow::Result<PathBuf> {
     let workspace = setup.workspace.as_path().to_owned();
 
     let mut terminal = ratatui::try_init().context("the terminal could not be set up")?;
+    // Pasted text then arrives as one event, and not as keys, Enter among them, that would
+    // send each of its lines.
+    execute!(stdout(), EnableBracketedPaste).ok();
     let ended = runtime.block_on(async {
         // The agent and the UI take turns on this thread. Whichever ends first ends both: the
         // UI when the user quits, the agent only when the harness cannot go on.
@@ -66,6 +77,7 @@ pub(crate) fn run(arguments: &RunArguments) -> anyhow::Result<PathBuf> {
             closed = tui::run(&mut terminal, &sink, commands, workspace) => closed,
         }
     });
+    execute!(stdout(), DisableBracketedPaste).ok();
     ratatui::restore();
 
     if ended.is_ok() && sink.state().busy != Busy::Idle {

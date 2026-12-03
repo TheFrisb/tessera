@@ -253,19 +253,27 @@ impl LoadedPrograms {
     /// Makes the kernel maps hold exactly what `capabilities` compile to for the cgroup of
     /// `call`, by writing only the difference to what they hold now.
     ///
-    /// New and changed entries are written before stale ones are removed. In between, a process
-    /// may still be judged by an entry that is about to go, but never by less than both the old
-    /// and the new set allow.
+    /// New and changed entries are written before stale ones are removed, and the longest
+    /// pattern first. In between, a process may still be judged by an entry that is about to
+    /// go, but never by less than both the old and the new set allow.
+    ///
+    /// The order matters when one change narrows a directory and adds an entry below it
+    /// (`/work` from read and write to read, `/work/out` new with both). The kernel lets the
+    /// longest matching entry decide alone, so the entry below must be there before the one
+    /// above is narrowed, or a write to `/work/out` would be refused for an instant.
     fn sync(&mut self, call: &mut Call, capabilities: &[Capability]) -> Result<(), EnforcerError> {
         let cgroup = call.cgroup.id();
 
         let paths = path_entries(capabilities);
-        for (pattern, entry) in &paths {
-            if call.paths.get(pattern) != Some(entry) {
-                let id = entry.capability.as_u64();
-                self.grant_path(cgroup, pattern, entry.rights.bits(), id)?;
-                call.paths.insert(pattern.clone(), *entry);
-            }
+        let mut changed: Vec<(&Vec<u8>, &PathEntry)> = paths
+            .iter()
+            .filter(|(pattern, entry)| call.paths.get(*pattern) != Some(*entry))
+            .collect();
+        changed.sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.len()));
+        for (pattern, entry) in changed {
+            let id = entry.capability.as_u64();
+            self.grant_path(cgroup, pattern, entry.rights.bits(), id)?;
+            call.paths.insert(pattern.clone(), *entry);
         }
         let stale: Vec<Vec<u8>> = call
             .paths

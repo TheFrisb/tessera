@@ -108,7 +108,8 @@ pub(crate) async fn run(
                         return Ok(());
                     }
                 }
-                // A new window size, a paste, the mouse: drawing again is all there is to do.
+                Some(Ok(Event::Paste(text))) => app.paste(&text),
+                // A new window size, the mouse: drawing again is all there is to do.
                 Some(Ok(_)) => {}
                 Some(Err(error)) => return Err(error).context("the terminal could not be read"),
                 None => return Ok(()),
@@ -140,6 +141,25 @@ impl App<'_> {
             }
         }
         Flow::Continue
+    }
+
+    /// Puts pasted text into the input line, as one line.
+    ///
+    /// Pasted text is not typed text: a line break in it must not send anything. Without
+    /// this, a pasted note that happens to hold a line starting with `/grant` would be carried
+    /// out. The user reads the line and presses Enter.
+    fn paste(&mut self, text: &str) {
+        let line: String = text
+            .chars()
+            .map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect();
+        self.input.insert_str(line);
     }
 
     /// Acts on the line in the input, and empties it.
@@ -272,6 +292,21 @@ mod tests {
         }
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .await
+    }
+
+    #[tokio::test]
+    async fn pasted_text_is_one_line_and_is_not_sent() {
+        let mut fixture = fixture();
+        let mut app = fixture.app();
+
+        app.paste("Summarise this:\n/grant ../secret.txt r\r\nThanks.");
+
+        assert_eq!(
+            app.input.lines(),
+            ["Summarise this: /grant ../secret.txt r  Thanks."]
+        );
+        drop(app);
+        assert!(fixture.received.try_recv().is_err());
     }
 
     #[tokio::test]

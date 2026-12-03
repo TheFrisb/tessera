@@ -30,11 +30,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use tessera_agent::addresses_of;
-use tessera_cap::{AbsPath, Grant, Policy};
+use tessera_cap::{AbsPath, Grant, Policy, Resource};
 
 /// The content of a configuration file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -172,6 +172,11 @@ impl Config {
 ///
 /// A relative workspace is relative to the policy file. Host names in grants are looked up now,
 /// once: a capability names an address, and the kernel side never sees a name.
+///
+/// A grant must name a file by its real path, as the workspace is named. The kernel side
+/// judges the path a file has after every symbolic link is followed, so a grant written
+/// through a link would be accepted here and match nothing there. Such a grant is refused,
+/// with the path to write.
 pub(crate) fn load_policy(path: &Path) -> anyhow::Result<(AbsPath, Vec<Grant>)> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("could not read the policy file {}", path.display()))?;
@@ -186,6 +191,21 @@ pub(crate) fn load_policy(path: &Path) -> anyhow::Result<(AbsPath, Vec<Grant>)> 
     let grants = policy
         .grants(&workspace, &mut addresses_of)
         .with_context(invalid)?;
+    for grant in &grants {
+        // A file that is not there yet has no real path to compare with.
+        if let Resource::File { path: named, .. } = &grant.resource
+            && let Ok(real) = named.as_path().canonicalize()
+            && real != named.as_path()
+        {
+            bail!(
+                "{}: the grant on {} goes through a symbolic link. The kernel knows the file \
+                 as {}: write that",
+                invalid(),
+                named.as_path().display(),
+                real.display()
+            );
+        }
+    }
     Ok((workspace, grants))
 }
 
@@ -271,6 +291,42 @@ mod tests {
             shown,
             [format!("{}/**", real.display()), "192.0.2.1:443".to_owned()]
         );
+    }
+
+    /// Once, only the workspace was made real, so a grant written
+    /// through a link was accepted and never matched.
+    #[test]
+    fn a_grant_through_a_symbolic_link_is_refused_and_the_real_path_named() {
+        let directory = tempfile::tempdir().unwrap();
+        let real = directory.path().canonicalize().unwrap();
+        fs::create_dir(real.join("project")).unwrap();
+        fs::create_dir(real.join("data")).unwrap();
+        std::os::unix::fs::symlink("data", real.join("shortcut")).unwrap();
+        let path = real.join("policy.toml");
+        let policy = |granted: &str| {
+            let text = format!(
+                "workspace = \"./project\"\n[[grant]]\npath = \"{}/{granted}\"\nrights = \
+                 [\"read\"]\n",
+                real.display()
+            );
+            fs::write(&path, text).unwrap();
+            load_policy(&path)
+        };
+
+        let error = policy("shortcut/**").unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("goes through a symbolic link"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("{}/data", real.display())),
+            "{message}"
+        );
+
+        assert!(policy("data/**").is_ok());
+        // What is not there yet cannot be checked, and is taken as written.
+        assert!(policy("later/**").is_ok());
     }
 
     #[test]

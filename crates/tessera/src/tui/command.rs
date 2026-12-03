@@ -53,17 +53,22 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
         return Ok(Line::Prompt(line.to_owned()));
     }
     let words: Vec<&str> = line.split_whitespace().collect();
+    if words.first() == Some(&"/grant") {
+        // The rights are the last word. What stands between is the path or the host, with
+        // the spaces it may have: a file name can hold them.
+        let named = line["/grant".len()..].trim();
+        let Some((target, rights)) = named.rsplit_once(char::is_whitespace) else {
+            return Err(
+                "usage: /grant <path-or-host> <rights>, as in /grant ../data/** r".to_owned(),
+            );
+        };
+        let rights = rights.parse()?;
+        let target = target.trim_end().to_owned();
+        return Ok(Line::Grant { target, rights });
+    }
     match words.as_slice() {
         ["/help"] => Ok(Line::Help),
         ["/quit"] => Ok(Line::Quit),
-        ["/grant", target, rights] => {
-            let rights = rights.parse()?;
-            let target = (*target).to_owned();
-            Ok(Line::Grant { target, rights })
-        }
-        ["/grant", ..] => {
-            Err("usage: /grant <path-or-host> <rights>, as in /grant ../data/** r".to_owned())
-        }
         [command @ ("/revoke" | "/revoke!"), id] => {
             let Ok(number) = id.trim_start_matches('#').parse::<u64>() else {
                 return Err(format!("`{id}` is not the number of a capability"));
@@ -162,6 +167,14 @@ mod tests {
                 rights: Rights::READ
             })
         );
+        // A name with spaces in it: the rights are the last word.
+        assert_eq!(
+            parse("/grant ../my notes/first  draft.txt rw"),
+            Ok(Line::Grant {
+                target: "../my notes/first  draft.txt".to_owned(),
+                rights: Rights::READ | Rights::WRITE
+            })
+        );
         assert_eq!(
             parse("/grant  example.org:443   c"),
             Ok(Line::Grant {
@@ -178,11 +191,7 @@ mod tests {
                 .unwrap_err()
                 .starts_with("usage: /grant")
         );
-        assert!(
-            parse("/grant a b c")
-                .unwrap_err()
-                .starts_with("usage: /grant")
-        );
+        assert!(parse("/grant").unwrap_err().starts_with("usage: /grant"));
         assert!(
             parse("/grant ../secret.txt read")
                 .unwrap_err()

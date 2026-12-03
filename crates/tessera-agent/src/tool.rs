@@ -343,6 +343,13 @@ impl Tool for HttpFetch {
                 "--show-error".into(),
                 "--max-time".into(),
                 FETCH_SECONDS.into(),
+                // One URL is one request: `[1-100]` and `{a,b}` in it are not `curl`'s to
+                // multiply.
+                "--globoff".into(),
+                // And it is fetched over the protocol it names, not one of the many others
+                // `curl` speaks.
+                "--proto".into(),
+                "=http,https".into(),
                 "--resolve".into(),
                 format!("{host}:{port}:{addr}").into(),
                 "--".into(),
@@ -455,6 +462,9 @@ mod tests {
         assert_eq!(
             args[5..],
             [
+                "--globoff",
+                "--proto",
+                "=http,https",
                 "--resolve",
                 "192.0.2.7:8080:192.0.2.7",
                 "--",
