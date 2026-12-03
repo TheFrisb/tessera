@@ -10,11 +10,8 @@ use tokio::sync::Notify;
 
 use super::state::State;
 
-/// The UI's end of the event stream.
-///
-/// An event changes the state at once, under a lock, and asks for a redraw. There is no queue
-/// between the agent and the screen, so there is nothing that could fill up or fall behind:
-/// the agent emits from the same thread that draws.
+/// No queue between the agent and the screen: an event changes the state at once, under a
+/// lock, and asks for a redraw.
 #[derive(Debug)]
 pub(crate) struct UiSink {
     state: Mutex<State>,
@@ -29,7 +26,7 @@ impl UiSink {
         }
     }
 
-    /// The state, to read or to change. Never keep it across an `await`.
+    /// Never keep it across an `await`.
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

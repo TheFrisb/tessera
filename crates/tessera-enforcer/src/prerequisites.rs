@@ -1,8 +1,4 @@
-//! What the kernel side needs from the machine, asked without loading anything.
-//!
-//! [`EbpfEnforcer::start`](crate::EbpfEnforcer::start) finds a missing prerequisite the hard
-//! way: it stops at the first one, and a kernel without one of the hooks shows only as a
-//! program that will not attach. `tessera doctor` asks for all of them up front. Everything
+//! What the kernel side needs from the machine, asked without loading anything. Everything
 //! here is read from files any user may read, so it works before `sudo` does.
 
 use std::{
@@ -21,32 +17,26 @@ use crate::{
 /// The oldest kernel the programs have run on (Debian 13).
 const OLDEST_TESTED: (u32, u32) = (6, 12);
 
-/// How one check ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// As it should be.
     Ok,
-    /// Not as it should be, but nothing that stops the harness.
+    /// Nothing that stops the harness.
     Warning,
     /// The harness, or the part of it the check is about, cannot work like this.
     Failed,
 }
 
-/// One thing that was looked at, and what was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
-    /// What was looked at, in a word or two.
+    /// In a word or two.
     pub name: &'static str,
-    /// How it ended.
     pub status: Status,
-    /// What was found, in one line.
+    /// In one line.
     pub detail: String,
-    /// What to do about it, if it is not as it should be.
     pub fix: Option<String>,
 }
 
 impl Check {
-    /// A check that found things as they should be.
     pub fn ok(name: &'static str, detail: impl Into<String>) -> Self {
         Self {
             name,
@@ -56,7 +46,6 @@ impl Check {
         }
     }
 
-    /// A check that found something worth knowing that does not stop the harness.
     pub fn warning(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
         Self {
             name,
@@ -66,7 +55,6 @@ impl Check {
         }
     }
 
-    /// A check that found something missing.
     pub fn failed(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
         Self {
             name,
@@ -77,7 +65,7 @@ impl Check {
     }
 }
 
-/// The files the checks read. They differ from the real ones only in tests.
+/// They differ from the real ones only in tests.
 struct Places {
     release: PathBuf,
     lsm_list: PathBuf,
@@ -85,11 +73,8 @@ struct Places {
     cgroup_root: PathBuf,
 }
 
-/// Checks what the kernel side needs from this machine: the kernel's version, the BPF security
-/// module, the kernel's type information, the hooks, and the cgroup hierarchy.
-///
-/// Loads nothing and needs no privileges. What it cannot tell is whether the kernel's verifier
-/// accepts the programs: only loading them shows that.
+/// Loads nothing and needs no privileges. Whether the verifier accepts the programs it cannot
+/// tell: only loading them shows that.
 pub fn prerequisites() -> Vec<Check> {
     prerequisites_at(&Places {
         release: PathBuf::from("/proc/sys/kernel/osrelease"),
@@ -161,8 +146,7 @@ fn security_module(list: &Path) -> Check {
     }
 }
 
-/// The checks that read the kernel's type information: one if it cannot be read, else one for
-/// the structure fields and one for the hooks.
+/// One check if it cannot be read, else one for the structure fields and one for the hooks.
 fn type_information(path: &Path) -> Vec<Check> {
     const NAME: &str = "kernel types";
     const HOOKS: &str = "hooks";
@@ -228,7 +212,6 @@ fn cgroups(root: &Path) -> Check {
     }
 }
 
-/// An error and what caused it, in one line.
 fn with_source(error: &dyn std::error::Error) -> String {
     match error.source() {
         Some(source) => format!("{error}: {source}"),

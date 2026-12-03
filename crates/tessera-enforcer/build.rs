@@ -1,8 +1,5 @@
-//! Builds the eBPF programs in `tessera-ebpf` for the BPF target and puts the resulting object
-//! file into `OUT_DIR`, where `src/loader.rs` embeds it into this crate.
-//!
-//! The eBPF crate needs a nightly toolchain (`-Z build-std=core`). Which nightly is written in
-//! `tessera-ebpf/rust-toolchain.toml` and nowhere else.
+//! Builds the eBPF programs in `tessera-ebpf` into `OUT_DIR`, where `src/loader.rs` embeds
+//! them. The nightly they need is named in `tessera-ebpf/rust-toolchain.toml` only.
 
 use std::{env, fs, path::PathBuf};
 
@@ -17,8 +14,7 @@ fn main() -> anyhow::Result<()> {
         .to_path_buf();
     let ebpf_dir = crates_dir.join("tessera-ebpf");
 
-    // `aya-build` already watches the eBPF crate. The shared types are compiled into the eBPF
-    // object as well, so a change there must also trigger a rebuild.
+    // `aya-build` watches the eBPF crate only; the shared types are compiled into the object too.
     println!(
         "cargo::rerun-if-changed={}",
         crates_dir.join("tessera-common").display()
@@ -47,7 +43,6 @@ fn main() -> anyhow::Result<()> {
     )
 }
 
-/// Returns the value of the `channel` key in a `rust-toolchain.toml`.
 fn pinned_channel(toolchain_toml: &str) -> Option<&str> {
     toolchain_toml.lines().find_map(|line| {
         let value = line

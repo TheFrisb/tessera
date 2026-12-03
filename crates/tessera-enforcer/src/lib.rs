@@ -1,15 +1,5 @@
-//! The link between the harness and the kernel.
-//!
-//! The harness sees the [`Enforcer`] trait: begin a tool call with its capabilities, get a
-//! [`Sandbox`] to start processes in, update the capabilities while it runs, end it. Behind the
-//! trait, [`EbpfEnforcer`] loads the eBPF programs from `tessera-ebpf`, gives every call a cgroup,
-//! writes the call's capabilities into the kernel maps and reads the decisions the programs
-//! report; [`NoEnforcer`] does nothing, as the baseline; [`CgroupEnforcer`] gives every call a
-//! cgroup and does nothing else, as the baseline of the benchmarks; [`LandlockEnforcer`] confines
-//! a call with the kernel's own sandbox, as the comparison.
-//!
-//! This crate knows nothing about models, tools or the agent loop, and it must stay that way:
-//! everything above it reaches the kernel only through this crate.
+//! The link between the harness and the kernel: the `Enforcer` trait and its implementations.
+//! This crate knows nothing about models, tools or the agent loop, and must stay that way.
 
 mod cgroup;
 mod cgroups;

@@ -1,16 +1,5 @@
-//! The invariants of the capability model, checked on random histories.
-//!
-//! Each test builds a store by applying a random sequence of mint, attenuate and revoke
-//! operations, then asserts something that must hold whatever the sequence was. Paths are drawn
-//! from a handful of short components, so that capabilities overlap, nest and sit next to
-//! lookalikes (`/a` and `/ab`) far more often than they would with free-form names.
-//!
-//! What a capability allows is worked out a second time here, by [`reading`], which uses no
-//! code of the model: it compares paths component by component with the standard library. The
-//! model's own check, the entries it compiles for the kernel, and the invariants about parents
-//! and ancestors are all held against that reading. Earlier versions of the
-//! tests compared the model with itself: both sides of an assertion went through the same
-//! function that makes patterns of a path, so a mistake in it would have passed.
+//! The invariants of the capability model, checked on random histories and held against
+//! `reading`, which works out what a capability allows without any code of the model.
 
 #![expect(
     clippy::unwrap_used,
@@ -34,15 +23,12 @@ use tessera_cap::{
 };
 use tessera_common::PATH_KEY_LEN;
 
-/// One step in the history of a store.
 #[derive(Clone, Debug)]
 enum Op {
     Mint(Holder, Resource, Rights),
-    /// Derive from an existing capability with a resource and rights picked at random. Usually
-    /// refused, which is the point.
+    /// A resource and rights picked at random. Usually refused, which is the point.
     AttenuateAnyhow(Index, Holder, Resource, Rights),
-    /// Derive from an existing file capability by going deeper into its tree and dropping some
-    /// rights. Always acceptable.
+    /// Deeper into the parent's tree with some rights dropped. Always acceptable.
     AttenuateInside(Index, Holder, Vec<&'static str>, PathScope, Rights),
     Revoke(Index),
 }
@@ -120,7 +106,6 @@ fn target_path() -> impl Strategy<Value = PathBuf> {
     })
 }
 
-/// An access a process might attempt, in owned form.
 #[derive(Clone, Debug)]
 enum Attempt {
     Open(PathBuf, Rights),
@@ -128,7 +113,6 @@ enum Attempt {
 }
 
 impl Attempt {
-    /// The rights the attempt needs.
     fn rights(&self) -> Rights {
         match self {
             Self::Open(_, rights) => *rights,
@@ -158,8 +142,7 @@ fn attempt() -> impl Strategy<Value = Attempt> {
     ]
 }
 
-/// Applies `op` to `store` and returns the id of the capability it made, if it made one.
-/// Refused operations leave the store as it was.
+/// Returns the id of the capability `op` made. A refused operation leaves the store as it was.
 fn apply(store: &mut CapabilityStore, op: &Op) -> Option<CapabilityId> {
     let ids: Vec<CapabilityId> = store.iter().map(|capability| capability.id).collect();
     match op {
@@ -209,9 +192,7 @@ fn apply(store: &mut CapabilityStore, op: &Op) -> Option<CapabilityId> {
 }
 
 /// The rights `capability` gives for `attempt`, read off its fields without any code of the
-/// model. A file capability covers its own path and, as a subtree, every path that has all of
-/// its components at the start, by the standard library's comparison of paths. A network
-/// capability covers its address at its port, or at every port if it names none.
+/// model: paths are compared component by component by the standard library.
 fn reading(capability: &Capability, attempt: &Attempt) -> Rights {
     let covered = match (&capability.resource, attempt) {
         (Resource::File { path, scope }, Attempt::Open(target, _)) => match scope {
@@ -242,7 +223,6 @@ fn reading_of<'a>(
         })
 }
 
-/// The minted capability that `capability` comes from, by its chain of parents.
 fn minted_ancestor<'a>(store: &'a CapabilityStore, capability: &'a Capability) -> &'a Capability {
     let mut ancestor = capability;
     while let Some(parent) = ancestor.parent {
@@ -288,9 +268,8 @@ proptest! {
             let parent = store.get(parent).expect("a capability outlived its parent");
             prop_assert!(parent.resource.covers(&child.resource));
             prop_assert!(parent.rights.contains(child.rights));
-            // The two lines above are the checks `attenuate` makes, by the model's own
-            // `covers`. What follows does not use it: whatever the child gives for an attempt,
-            // the parent gives too.
+            // The two lines above are `attenuate`'s own checks, by the model's `covers`. What
+            // follows does not use it: what the child gives for an attempt, the parent gives too.
             for attempt in &attempts {
                 prop_assert!(
                     is_subset(reading(child, attempt), reading(parent, attempt)),
@@ -300,9 +279,8 @@ proptest! {
         }
     }
 
-    /// Goal G2, "each tool call holds no more than it was given", over a whole history: what
-    /// a holder may do, the minted capabilities its own ones come from allow. However many
-    /// steps of attenuation lie between, and whatever was revoked on the way.
+    /// Goal G2 over a whole history: what a holder may do, the minted capabilities its own ones
+    /// come from allow, however many attenuations lie between and whatever was revoked.
     #[test]
     fn a_holders_authority_stays_within_its_minted_ancestors(
         ops in ops(),
@@ -330,10 +308,8 @@ proptest! {
         }
     }
 
-    /// An id names one capability for ever: a later capability never gets the id of an
-    /// earlier one, also not of one that was revoked. An event in a log, or an entry in a
-    /// kernel map that is about to be removed, can therefore not come to mean another
-    /// capability.
+    /// An id never names a second capability, not even after a revocation: an event in a log or
+    /// a kernel map entry about to be removed cannot come to mean another capability.
     #[test]
     fn an_id_is_never_given_twice(ops in ops()) {
         let mut store = CapabilityStore::new();
@@ -414,9 +390,8 @@ proptest! {
         prop_assert_eq!(store.path_entries(subject), before);
     }
 
-    /// Invariant 4: the check in user space and the kernel's lookup give the same answer, and
-    /// it is the answer of the independent reading. The lookup must even give the same
-    /// rights, not only the same verdict.
+    /// Invariant 4: the check in user space, the kernel's lookup and the independent reading
+    /// agree, on the rights and not only on the verdict.
     #[test]
     fn check_agrees_with_longest_prefix_matching_on_the_compiled_entries(
         ops in ops(),

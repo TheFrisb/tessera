@@ -14,17 +14,15 @@ use tessera_common::{
 
 use crate::{CgroupId, EnforcerError, KernelEvent, KernelOffsets};
 
-/// The eBPF object built from `tessera-ebpf` by this crate's build script.
 static EBPF_OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/tessera-ebpf"));
 
-/// The data part of a `PATH_CAPS` key: cgroup id, then path pattern, zero-padded.
+/// Cgroup id, then path pattern, zero-padded.
 type PathKey = [u8; PATH_CAP_KEY_LEN];
 
-/// A `NET_CAPS` key as plain bytes. Writing the shared `#[repr(C)]` types through their byte
-/// encoding keeps this crate free of `unsafe`.
+/// Plain bytes: writing the shared `#[repr(C)]` types through their byte encoding keeps this
+/// crate free of `unsafe`.
 type NetKeyBytes = [u8; size_of::<NetKey>()];
 
-/// A `PATH_CAPS` or `NET_CAPS` value as plain bytes.
 type CapEntryBytes = [u8; size_of::<CapEntry>()];
 
 /// What the kernel side does with an operation no capability covers.
@@ -32,17 +30,13 @@ type CapEntryBytes = [u8; size_of::<CapEntry>()];
 pub enum Mode {
     /// Report it and let it proceed. The state the programs start in.
     Audit,
-    /// Refuse it.
     Enforce,
 }
 
-/// The eBPF programs, loaded into the kernel and attached to their hooks.
-///
-/// Nothing is pinned. When this value is dropped, or the process dies for any reason, the kernel
-/// detaches the programs and frees the maps. A crashed harness can therefore never leave the
-/// machine in an enforcing state. The price is that enforcement ends with the harness.
+/// Nothing is pinned: when this is dropped or the process dies, the kernel detaches the programs
+/// and frees the maps, so a crashed harness never leaves the machine enforcing.
 pub struct LoadedPrograms {
-    /// Owns the programs and their attachments. Never read, but must stay alive.
+    /// Never read, but must stay alive: it owns the programs and their attachments.
     _ebpf: Ebpf,
     managed: HashMap<MapData, u64, u8>,
     path_caps: lpm_trie::LpmTrie<MapData, PathKey, CapEntryBytes>,
@@ -53,18 +47,8 @@ pub struct LoadedPrograms {
 }
 
 impl LoadedPrograms {
-    /// Loads the programs, lets the kernel verify them, and attaches them to their hooks.
-    ///
-    /// The programs start in [`Mode::Audit`] and with no managed cgroup, so loading alone changes
-    /// nothing for any process.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the process lacks the privilege to load eBPF programs, if the kernel has no BPF
-    /// LSM support, or if the verifier rejects a program. In the last case the error carries the
-    /// verifier's log.
+    /// The programs start in [`Mode::Audit`] with no managed cgroup: loading alone changes nothing.
     pub fn load(offsets: &KernelOffsets) -> Result<Self, EnforcerError> {
-        // Each offset goes into the global of the programs that is named after its field.
         let globals = [
             ("FILE_F_PATH_OFFSET", &offsets.file_f_path),
             ("FILE_F_FLAGS_OFFSET", &offsets.file_f_flags),
@@ -87,7 +71,6 @@ impl LoadedPrograms {
         let mut ebpf = loader.load(EBPF_OBJECT)?;
 
         let btf = Btf::from_sys_fs()?;
-        // The object has one program per hook, named after it.
         for name in Hook::ALL.map(Hook::name) {
             let program_error = |source| EnforcerError::Program { name, source };
             let program: &mut Lsm = ebpf
@@ -117,12 +100,7 @@ impl LoadedPrograms {
         })
     }
 
-    /// Chooses what happens to operations no capability covers, and whether allowed operations
-    /// are reported as well. Takes effect for the next operation of every managed process.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the settings map cannot be written.
+    /// Takes effect for the next operation of every managed process.
     pub fn configure(&mut self, mode: Mode, report_allows: bool) -> Result<(), EnforcerError> {
         let mut bits = 0;
         if mode == Mode::Enforce {
@@ -134,18 +112,8 @@ impl LoadedPrograms {
         Ok(self.settings.set(0, &bits, 0)?)
     }
 
-    /// Starts managing every process in `cgroup`.
-    ///
-    /// A managed cgroup starts with no capabilities: in [`Mode::Enforce`] its processes can open
-    /// nothing until [`grant_path`](Self::grant_path) is called. Grant first, then manage, or
-    /// manage before any process has joined.
-    ///
-    /// With `allow_unix_sockets`, its processes may connect to Unix domain sockets. Whether they
-    /// can reach a particular one is then up to the socket file's ordinary permissions.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the map of managed cgroups is full or cannot be written.
+    /// A managed cgroup starts with no capabilities: in `Mode::Enforce` its processes can open
+    /// nothing. Grant first, then manage, or manage before any process has joined.
     pub fn manage(
         &mut self,
         cgroup: CgroupId,
@@ -159,30 +127,12 @@ impl LoadedPrograms {
         Ok(self.managed.insert(&cgroup.as_u64(), &flags, 0)?)
     }
 
-    /// Stops managing `cgroup`. Its processes are treated like any other process again.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the cgroup was not managed or the map cannot be written.
     pub fn unmanage(&mut self, cgroup: CgroupId) -> Result<(), EnforcerError> {
         Ok(self.managed.remove(&cgroup.as_u64())?)
     }
 
-    /// Lets processes in `cgroup` use `rights` on every path that starts with `pattern`.
-    ///
-    /// `pattern` is raw bytes, compared with the start of the path the kernel resolved, which is
-    /// always absolute, free of symbolic links, and ends in a NUL byte. The caller decides what a
-    /// pattern means by how it ends:
-    ///
-    /// * `"/etc/hosts\0"` matches that one file,
-    /// * `"/work/"` matches everything inside `/work`, and `"/work\0"` the directory itself.
-    ///
-    /// If several patterns match a path, the longest decides alone. Granting the same pattern
-    /// again replaces the earlier entry. `capability_id` is reported back in events.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the pattern is empty or longer than the map's key, or if the map is full.
+    /// `pattern` is raw bytes, compared with the start of the resolved path, which ends in a NUL:
+    /// `"/work/"` is everything inside, `"/work\0"` the directory. The longest match decides.
     pub fn grant_path(
         &mut self,
         cgroup: CgroupId,
@@ -195,26 +145,12 @@ impl LoadedPrograms {
         Ok(self.path_caps.insert(&key, &value, 0)?)
     }
 
-    /// Withdraws what [`grant_path`](Self::grant_path) granted for exactly this `pattern`.
-    ///
-    /// The next operation of a running process is already judged without it. Files the process
-    /// has open stay open.
-    ///
-    /// # Errors
-    ///
-    /// Fails if there is no entry for this cgroup and pattern.
+    /// The next operation is judged without it. Files the process has open stay open.
     pub fn revoke_path(&mut self, cgroup: CgroupId, pattern: &[u8]) -> Result<(), EnforcerError> {
         Ok(self.path_caps.remove(&path_key(cgroup, pattern)?)?)
     }
 
-    /// Lets processes in `cgroup` connect to `addr`, on `port` or, with `None`, on any port.
-    ///
-    /// Granting the same endpoint again replaces the earlier entry. `capability_id` is reported
-    /// back in events.
-    ///
-    /// # Errors
-    ///
-    /// Fails if `port` is zero, which the map uses for "any port", or if the map is full.
+    /// With `None`, any port. Port zero is refused: the map uses it for any port.
     pub fn grant_net(
         &mut self,
         cgroup: CgroupId,
@@ -227,13 +163,7 @@ impl LoadedPrograms {
         Ok(self.net_caps.insert(&key, &value, 0)?)
     }
 
-    /// Withdraws what [`grant_net`](Self::grant_net) granted for exactly this endpoint.
-    ///
     /// Connections that exist stay up; the next `connect` is judged without the entry.
-    ///
-    /// # Errors
-    ///
-    /// Fails if there is no entry for this cgroup and endpoint.
     pub fn revoke_net(
         &mut self,
         cgroup: CgroupId,
@@ -243,14 +173,8 @@ impl LoadedPrograms {
         Ok(self.net_caps.remove(&net_key(cgroup, addr, port)?)?)
     }
 
-    /// Takes the oldest unread event out of the ring buffer, if there is one.
-    ///
-    /// Never blocks. An event is in the buffer before the system call that caused it returns, so
-    /// once a process has exited, everything it did can be read.
-    ///
-    /// # Errors
-    ///
-    /// Fails if a record in the buffer does not decode. The record is consumed either way.
+    /// Never blocks. An event is in the buffer before the system call that caused it returns. A
+    /// record that does not decode is consumed all the same.
     pub fn next_event(&mut self) -> Result<Option<KernelEvent>, EnforcerError> {
         self.events
             .next()
@@ -260,15 +184,8 @@ impl LoadedPrograms {
 }
 
 impl LoadedPrograms {
-    /// How many reports the programs could not put into the event buffer since they were
-    /// loaded, because it was full. Each of those decisions was carried out; only its record
-    /// is missing.
-    ///
-    /// A lower bound that is almost always exact: the programs count per CPU without a lock.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the count cannot be read.
+    /// Reports that did not fit the event buffer; each decision was still carried out. A lower
+    /// bound that is almost always exact: the programs count per CPU without a lock.
     pub fn lost_reports(&self) -> Result<u64, EnforcerError> {
         let per_cpu = self.lost.get(&0, 0)?;
         Ok(per_cpu.iter().fold(0, |sum, lost| sum.wrapping_add(*lost)))
@@ -283,7 +200,6 @@ impl std::fmt::Debug for LoadedPrograms {
     }
 }
 
-/// Builds the `PATH_CAPS` key for `pattern` in `cgroup`.
 fn path_key(cgroup: CgroupId, pattern: &[u8]) -> Result<lpm_trie::Key<PathKey>, EnforcerError> {
     if pattern.is_empty() || pattern.len() > PATH_KEY_LEN {
         return Err(EnforcerError::PatternLength {
@@ -301,7 +217,6 @@ fn path_key(cgroup: CgroupId, pattern: &[u8]) -> Result<lpm_trie::Key<PathKey>, 
     Ok(lpm_trie::Key::new(prefix_bits, data))
 }
 
-/// Builds the `NET_CAPS` key for an endpoint in `cgroup`.
 fn net_key(
     cgroup: CgroupId,
     addr: Ipv4Addr,

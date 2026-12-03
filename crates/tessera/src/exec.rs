@@ -1,6 +1,4 @@
 //! `tessera exec`: one task, no terminal UI.
-//!
-//! The evaluation and the tests drive the harness through this command.
 
 use std::{io::Write, sync::Arc};
 
@@ -14,7 +12,6 @@ use crate::{
     stop::Stop,
 };
 
-/// Runs the task of `arguments` and writes one line per event to `out`.
 pub(crate) fn exec(
     arguments: &ExecArguments,
     out: impl Write + Send + 'static,

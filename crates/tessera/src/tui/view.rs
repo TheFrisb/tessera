@@ -1,13 +1,5 @@
-//! Drawing: the state in, a frame out.
-//!
-//! ```text
-//! ┌ Transcript ───────────────┐┌ Capabilities ──┐
-//! │                           ││                │
-//! │                           │├ Kernel events ─┤
-//! ├ Input ────────────────────┤│                │
-//! └───────────────────────────┘└────────────────┘
-//!  both · enforce · model · turn 3/20
-//! ```
+//! Drawing: the state in, a frame out. Transcript and input on the left, capabilities and
+//! kernel events on the right, the status line below.
 
 use std::fmt::Write as _;
 
@@ -24,7 +16,6 @@ use tessera_agent::{CapabilityRecord, KernelRecord, RefusedBy};
 use super::state::{Busy, Entry, Outcome, State};
 use crate::lines::plain;
 
-/// What the screen shows that is neither the run's nor the input line's.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct View {
     /// How many lines the transcript is scrolled up from its end.
@@ -33,7 +24,6 @@ pub(crate) struct View {
     pub(crate) tick: usize,
 }
 
-/// The spinner's frames.
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// The width of the column the transcript's labels stand in.
@@ -44,7 +34,7 @@ const BAD: Style = Style::new().fg(Color::Red);
 const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 const WORKING: Style = Style::new().fg(Color::Yellow);
 
-/// Draws the whole screen. Clamps `view.scroll` to what there is to scroll.
+/// Clamps `view.scroll` to what there is to scroll.
 pub(crate) fn draw(frame: &mut Frame<'_>, state: &State, input: &TextArea<'_>, view: &mut View) {
     let area = frame.area();
     if area.width < 40 || area.height < 10 {
@@ -118,7 +108,6 @@ fn draw_kernel(frame: &mut Frame<'_>, state: &State, area: Rect) {
     frame.render_widget(pane, area);
 }
 
-/// The transcript as lines no wider than `width`.
 fn transcript(state: &State, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for entry in &state.entries {
@@ -214,7 +203,6 @@ fn result(lines: &mut Vec<Line<'static>>, outcome: &Outcome, width: usize) {
     }
 }
 
-/// The capabilities pane: the session's, then those of the tool call in progress.
 fn capabilities(state: &State, width: usize) -> Vec<Line<'static>> {
     let mut lines = vec![Line::styled("Session", DIM)];
     if state.session.is_empty() {
@@ -307,7 +295,6 @@ fn width_of(text: &str) -> usize {
     Line::raw(text).width()
 }
 
-/// The first line of `text`, made [`plain`].
 fn first_line(text: &str) -> String {
     plain(text.lines().next().unwrap_or_default())
 }
@@ -349,12 +336,8 @@ fn cut_start(text: &str, width: usize) -> String {
     format!("...{rest}")
 }
 
-/// Breaks `text` into lines of at most `width` columns, at spaces where it can.
-///
-/// The text's own line breaks are kept, and so is the indentation of each line, which is what
-/// makes code in a model's answer readable. A word longer than a line is cut. Written by hand
-/// because the library's way of counting the lines of a wrapped paragraph is not stable yet,
-/// and the transcript needs the count to scroll.
+/// Keeps the text's line breaks and each line's indentation. Written by hand: the library's
+/// count of a wrapped paragraph's lines is not stable yet, and the transcript scrolls by it.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
@@ -402,7 +385,6 @@ mod tests {
         *,
     };
 
-    /// The screen as text, `width` by `height`.
     fn screen(state: &State, typed: &str, view: &mut View, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let mut input = new_input();

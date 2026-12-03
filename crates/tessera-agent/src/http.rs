@@ -8,11 +8,9 @@ use serde_json::Value;
 
 use crate::AgentError;
 
-/// How much of a server's error text is passed on.
 const ERROR_TEXT_LIMIT: usize = 500;
 
-/// An HTTP client that gives one answer `timeout`, from sending the request to the last byte
-/// of the response.
+/// `timeout` runs from sending the request to the last byte of the response.
 pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client, AgentError> {
     reqwest::Client::builder()
         .timeout(timeout)
@@ -20,10 +18,7 @@ pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client, AgentError> {
         .map_err(|error| AgentError::Model(format!("no HTTP client: {}", with_causes(&error))))
 }
 
-/// Sends a request to `url` and returns the body of a successful answer.
-///
-/// The request carries the key, the error never does: it names the address, the status and
-/// what the server said.
+/// The request carries the key; the error never does.
 pub(crate) async fn send(
     request: reqwest::RequestBuilder,
     url: &str,
@@ -49,8 +44,7 @@ pub(crate) async fn send(
     Ok(text)
 }
 
-/// The answer to `GET <base URL>/models`, as far as it is read. The OpenAI protocol and the
-/// Anthropic API both answer with `{"data": [{"id": ...}]}`.
+/// The OpenAI protocol and the Anthropic API both answer with `{"data": [{"id": ...}]}`.
 #[derive(Deserialize)]
 pub(crate) struct Models {
     data: Vec<ListedModel>,
@@ -62,7 +56,6 @@ struct ListedModel {
 }
 
 impl Models {
-    /// The names in the body `text` that `url` answered with.
     pub(crate) fn read(text: &str, url: &str) -> Result<Vec<String>, AgentError> {
         let listed: Self = serde_json::from_str(text).map_err(|error| {
             AgentError::Model(format!(
@@ -73,9 +66,8 @@ impl Models {
     }
 }
 
-/// What a server said went wrong: the message of an error body (`{"error": {"message": ...}}`,
-/// which is the shape of the OpenAI protocol and of the Anthropic API), or else the start of
-/// whatever it sent.
+/// The message of an error body (`{"error": {"message": ...}}`), or else the start of
+/// whatever the server sent.
 pub(crate) fn error_text(body: &str) -> String {
     let parsed: Option<Value> = serde_json::from_str(body).ok();
     let message = parsed
@@ -93,8 +85,7 @@ pub(crate) fn error_text(body: &str) -> String {
     message[..cut].to_owned()
 }
 
-/// An error and what caused it, in one line. The HTTP client's own message stops at "error
-/// sending request"; the reason, such as a refused connection, is further down.
+/// The HTTP client's own message stops at "error sending request"; the reason is further down.
 pub(crate) fn with_causes(error: &dyn Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
@@ -106,7 +97,6 @@ pub(crate) fn with_causes(error: &dyn Error) -> String {
     text
 }
 
-/// A stand-in for a server, for the tests of the providers.
 #[cfg(test)]
 pub(crate) mod testing {
     use tokio::{
@@ -115,8 +105,7 @@ pub(crate) mod testing {
         task::JoinHandle,
     };
 
-    /// A server on this machine that answers one request with `status` and `body` and hands
-    /// back what it was sent.
+    /// Answers one request with `status` and `body` and hands back what it was sent.
     pub(crate) async fn serve_once(
         status: &'static str,
         body: &'static str,

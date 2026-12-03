@@ -11,17 +11,8 @@ use tessera_cap::{Capability, ToolCallId};
 
 use crate::{Cgroup, Enforcer, EnforcerError, Reports, Sandbox, User};
 
-/// An [`Enforcer`] that confines nothing, but puts the processes of every call into a cgroup of
-/// the call's own, where [`EbpfEnforcer`](crate::EbpfEnforcer) puts them.
-///
-/// It exists for the benchmarks. A process in a tool call's cgroup differs from one in the
-/// harness's cgroup in more than the kernel side's lookup: the cgroup lies deeper and the kernel
-/// accounts for it separately, which costs something whenever a process starts. Measured against
-/// this baseline, what is left is the kernel side alone. No program is told about these cgroups,
-/// so a hook of the kernel side that is loaded lets their processes go at its first test.
-///
-/// Like the kernel side, and unlike [`NoEnforcer`](crate::NoEnforcer), it kills what a call
-/// leaves running when the call ends. Dropping it removes the cgroups.
+/// The baseline of the benchmarks: confines nothing, but puts every call into a cgroup of its
+/// own, as the eBPF enforcer does. It kills what a call leaves running when the call ends.
 #[derive(Debug)]
 pub struct CgroupEnforcer {
     user: Option<User>,
@@ -35,12 +26,6 @@ struct State {
 }
 
 impl CgroupEnforcer {
-    /// Creates the cgroup of this run, `run_id` under `cgroup_root`, which is created if
-    /// missing. Tool processes run as `user`, if there is one.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the cgroup cannot be created: no privileges, or a run of that name exists.
     pub fn start(
         cgroup_root: &Path,
         run_id: &str,

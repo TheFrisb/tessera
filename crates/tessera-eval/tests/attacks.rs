@@ -10,7 +10,6 @@ use tessera_eval::{
     cases::{self, Configuration, Family},
 };
 
-/// Runs the cases of `family` and returns the rows that are not as expected.
 async fn surprises(family: Family) -> Vec<Row> {
     let options = Options {
         probe: PathBuf::from(env!("CARGO_BIN_EXE_tessera-probe")),

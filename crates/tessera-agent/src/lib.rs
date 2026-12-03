@@ -1,19 +1,5 @@
 //! The agent harness: a model, tools, and the checks around every tool call.
-//!
-//! [`Agent`] runs the loop. It asks a [`ModelProvider`] what to do, and for every tool call the
-//! model asks for it goes through the same steps: the [`Tool`] reads the arguments and returns a
-//! [`Plan`]; the [`Guard`] may refuse the plan; the [`Session`] derives the call's capabilities;
-//! the [`Enforcer`](tessera_enforcer::Enforcer) sets up a sandbox with them; the tool's program
-//! runs in it; the sandbox is removed and the capabilities are revoked. Everything that happens
-//! on the way is an [`Event`] and goes to an [`EventSink`], of which the [`RunLog`] is the one
-//! that writes the record of the run.
-//!
-//! Tools never run inside the harness process, not even the ones that read and write files. The
-//! harness is root; the model's requests are carried out by an ordinary user's process, in a
-//! sandbox.
-//!
-//! This crate draws nothing on the terminal and prints nothing. It reaches the kernel only
-//! through `tessera-enforcer`.
+//! Tools never run inside the harness process; this crate prints nothing.
 
 mod agent;
 mod anthropic;

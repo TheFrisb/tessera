@@ -17,29 +17,23 @@ use crate::{
     Sandbox, User, prerequisites::lsm_modules,
 };
 
-/// Where the kernel lists the active security modules.
 pub(crate) const LSM_LIST: &str = "/sys/kernel/security/lsm";
 
-/// How an [`EbpfEnforcer`] is set up.
 #[derive(Clone, Debug)]
 pub struct EbpfConfig {
-    /// Directory under which this run's cgroups are created. It is created if missing.
+    /// Created if missing.
     pub cgroup_root: PathBuf,
-    /// A name for this run, unique among the runs that share `cgroup_root`.
+    /// Unique among the runs that share `cgroup_root`.
     pub run_id: String,
-    /// Whether operations no capability covers are refused or only reported.
     pub mode: Mode,
-    /// Whether allowed operations are reported too.
     pub report_allows: bool,
-    /// Whether tool processes may connect to Unix domain sockets.
     pub allow_unix_sockets: bool,
-    /// The user tool processes run as. `None` keeps the identity of the harness, which is root.
+    /// `None` keeps the identity of the harness, which is root.
     pub user: Option<User>,
 }
 
 impl EbpfConfig {
-    /// A configuration with the usual cgroup location and the safe defaults: audit mode, allowed
-    /// operations not reported, no Unix sockets.
+    /// The safe defaults: audit mode, allowed operations not reported, no Unix sockets.
     pub fn new(run_id: impl Into<String>, user: Option<User>) -> Self {
         Self {
             cgroup_root: PathBuf::from("/sys/fs/cgroup/tessera"),
@@ -52,8 +46,6 @@ impl EbpfConfig {
     }
 }
 
-/// An [`Enforcer`] backed by the eBPF programs.
-///
 /// Dropping it kills every tool process still running and removes the cgroups. The programs and
 /// maps go with it: nothing is pinned.
 #[derive(Debug)]
@@ -66,17 +58,16 @@ pub struct EbpfEnforcer {
 #[derive(Debug)]
 struct State {
     programs: LoadedPrograms,
-    /// The cgroup that holds this run's call cgroups. No process is ever in it directly.
+    /// No process is ever in it directly.
     run: Option<Cgroup>,
     calls: BTreeMap<ToolCallId, Call>,
-    /// Events read from the kernel and not yet taken by the harness.
+    /// Read from the kernel and not yet taken by the harness.
     pending: Vec<CallEvent>,
-    /// How many lost reports the harness has been told of. The kernel side counts from the
-    /// moment the programs were loaded.
+    /// How many lost reports the harness has been told of; the kernel side counts from the load.
     lost_told: u64,
 }
 
-/// One tool call: its cgroup, and exactly what the kernel maps hold for that cgroup.
+/// `paths` and `endpoints` are exactly what the kernel maps hold for the cgroup.
 #[derive(Debug)]
 struct Call {
     cgroup: Cgroup,
@@ -85,13 +76,6 @@ struct Call {
 }
 
 impl EbpfEnforcer {
-    /// Loads and attaches the programs and creates the cgroup for this run.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the kernel's BPF security module is not active, if the process may not load eBPF
-    /// programs, if the verifier rejects one, or if the run's cgroup cannot be created, for
-    /// example because a run of the same name exists.
     pub fn start(config: &EbpfConfig) -> Result<Self, EnforcerError> {
         require_bpf_lsm(Path::new(LSM_LIST))?;
         let offsets = KernelOffsets::from_running_kernel()?;
@@ -234,8 +218,6 @@ impl Drop for EbpfEnforcer {
 }
 
 impl State {
-    /// Moves everything in the kernel's event buffer to `pending`, naming the call each event
-    /// belongs to.
     fn read_events(&mut self) -> Result<(), EnforcerError> {
         while let Some(event) = self.programs.next_event()? {
             let call = self
@@ -250,17 +232,8 @@ impl State {
 }
 
 impl LoadedPrograms {
-    /// Makes the kernel maps hold exactly what `capabilities` compile to for the cgroup of
-    /// `call`, by writing only the difference to what they hold now.
-    ///
-    /// New and changed entries are written before stale ones are removed, and the longest
-    /// pattern first. In between, a process may still be judged by an entry that is about to
-    /// go, but never by less than both the old and the new set allow.
-    ///
-    /// The order matters when one change narrows a directory and adds an entry below it
-    /// (`/work` from read and write to read, `/work/out` new with both). The kernel lets the
-    /// longest matching entry decide alone, so the entry below must be there before the one
-    /// above is narrowed, or a write to `/work/out` would be refused for an instant.
+    /// Writes only the difference. New and changed entries go in before stale ones are removed, the
+    /// longest pattern first: a process is never judged by less than both old and new sets allow.
     fn sync(&mut self, call: &mut Call, capabilities: &[Capability]) -> Result<(), EnforcerError> {
         let cgroup = call.cgroup.id();
 
@@ -306,8 +279,7 @@ impl LoadedPrograms {
         Ok(())
     }
 
-    /// Removes every trace of a call from the kernel: its map entries, its "managed" mark and
-    /// its cgroup. Best effort, because it is also the clean-up after a failure.
+    /// Best effort, because it is also the clean-up after a failure.
     fn forget(&mut self, call: Call) {
         let cgroup = call.cgroup.id();
         self.unmanage(cgroup).ok();
@@ -321,7 +293,6 @@ impl LoadedPrograms {
     }
 }
 
-/// Checks that the kernel calls BPF programs on its security hooks.
 fn require_bpf_lsm(list: &Path) -> Result<(), EnforcerError> {
     // A list that cannot be read is treated as one without `bpf`: either way the programs
     // must not be loaded.

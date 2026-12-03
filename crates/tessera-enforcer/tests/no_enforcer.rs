@@ -48,9 +48,8 @@ fn nothing_is_confined_and_nothing_is_reported() {
     enforcer.end_call(sandbox).unwrap();
 }
 
-/// The kernel sends the "parent died" signal when the *thread* that started a process exits, not
-/// only when the whole harness does. The harness must therefore start tools from a thread that
-/// outlives the call. This test pins that behaviour down, and shows that the signal is armed.
+/// The kernel sends the "parent died" signal when the thread that started a process exits, not
+/// only the harness: tools must be started from a thread that outlives the call.
 #[test]
 fn a_process_is_killed_when_the_thread_that_started_it_ends() {
     let enforcer = NoEnforcer::new(None);

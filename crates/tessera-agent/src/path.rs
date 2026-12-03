@@ -5,23 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Resolves `path` to a real, absolute path: relative to `workspace` if it is relative, with
-/// every `..` and every symbolic link followed.
-///
-/// This is the spelling the kernel side compares, so a capability must name it, and the guard
-/// must judge it. A file that does not exist yet has no real path of its own: its nearest
-/// existing directory is resolved and the remaining names are appended. A link whose target
-/// does not exist yet is followed by hand to where the file would be made: a program that
-/// writes through the link makes it there, and not where the link lies.
-///
-/// The answer is true at the moment it is given. A link can be changed afterwards, which is why
-/// a check on this path in the harness is weaker than the check the kernel makes when the file
-/// is opened.
-///
-/// # Errors
-///
-/// Fails, with a message for the model, if the path cannot be followed: a component that is not
-/// a directory, a loop of links, or `..` below something that does not exist.
+/// The spelling the kernel side compares. A link to a file that does not exist yet is followed
+/// to where the file would be made. True only at the moment it is given: a link can change.
 pub fn resolve(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
     let mut full = workspace.join(path);
     // The kernel gives up after forty links on the way to one file.
@@ -39,17 +24,13 @@ pub fn resolve(workspace: &Path, path: &Path) -> Result<PathBuf, String> {
 
 const LINKS: usize = 40;
 
-/// How far [`follow`] came.
 enum Followed {
-    /// The real path.
     Real(PathBuf),
-    /// On the way lies a link to something that does not exist. This is the path with the
-    /// link replaced by what it says, to be followed again.
+    /// A link to something that does not exist: the path with the link replaced, to follow again.
     Link(PathBuf),
 }
 
-/// Resolves the part of `full` that exists and appends the names that do not. Fails with the
-/// error that stopped it, or with nothing if the path has no name to take off.
+/// Fails with the error that stopped it, or with `None` if the path has no name to take off.
 fn follow(full: &Path) -> Result<Followed, Option<io::Error>> {
     let mut existing = full;
     let mut missing = Vec::new();
@@ -63,9 +44,8 @@ fn follow(full: &Path) -> Result<Followed, Option<io::Error>> {
                 let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
                     return Err(None);
                 };
-                // Nothing is there by that name, or a link that leads nowhere. `canonicalize`
-                // says "not found" to both, and a program that creates the file tells them
-                // apart: it follows the link.
+                // `canonicalize` says "not found" for a missing name and for a link that leads
+                // nowhere; a program that creates the file follows the link.
                 if existing.is_symlink() {
                     let mut target = parent.join(fs::read_link(existing).map_err(Some)?);
                     target.extend(missing.iter().rev());
@@ -128,8 +108,6 @@ mod tests {
         );
     }
 
-    /// Once, a link to a file that is not there yet
-    /// was taken for a new file where the link lies.
     #[test]
     fn a_link_to_nothing_is_followed_to_where_the_file_would_be_made() {
         let (_root, workspace) = workspace();
@@ -139,7 +117,6 @@ mod tests {
             resolve(&workspace, Path::new("notes")),
             Ok(outside.join("planted.txt"))
         );
-        // With an absolute target, through a second link, and with names behind the link.
         symlink(outside.join("nowhere/deep"), workspace.join("far")).unwrap();
         symlink("far", workspace.join("first")).unwrap();
         assert_eq!(

@@ -1,7 +1,4 @@
 //! `tessera attack`: the attack suite of the evaluation.
-//!
-//! Runs every case under every configuration that applies, prints a line per result and the
-//! matrix, and leaves the rows and the events behind them in a run directory.
 
 use std::{env, fs, io::Write, path::PathBuf};
 
@@ -17,8 +14,6 @@ use tessera_eval::{
 
 use crate::{cli::AttackArguments, setup::tool_user, stop::Stop};
 
-/// Runs the suite and writes what happens to `out`.
-///
 /// Fails, after everything is written, if a result differs from what its case expects.
 pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow::Result<()> {
     let cases = chosen_cases(&arguments.case)?;
@@ -51,8 +46,7 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
         .build()
         .context("the async runtime could not be started")?;
     let started = Timestamp::now();
-    // What ended the run early, if something did. The results up to then are written all the
-    // same: an hour of cases is not thrown away because the last one failed, and the run
+    // What ended the run early. The results up to then are written all the same, and the run
     // directory is not left behind as root's.
     let mut results = Vec::new();
     let ended: anyhow::Result<()> = runtime.block_on(async {
@@ -88,7 +82,6 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
         "run": id.as_str(),
         "started": started.to_string(),
         "ended": Timestamp::now().to_string(),
-        // Why the run is not whole, if it is not.
         "stopped_early": ended.as_ref().err().map(|error| format!("{error:#}")),
         "version": env!("CARGO_PKG_VERSION"),
         "commit": env!("TESSERA_COMMIT"),
@@ -117,7 +110,6 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
     Ok(())
 }
 
-/// The cases named on the command line, or all of them.
 fn chosen_cases(names: &[String]) -> anyhow::Result<Vec<Case>> {
     let all = cases::all();
     for name in names {
@@ -135,7 +127,6 @@ fn chosen_cases(names: &[String]) -> anyhow::Result<Vec<Case>> {
     Ok(all.into_iter().filter(chosen).collect())
 }
 
-/// The helper binary: the one named, or the one beside this executable.
 pub(crate) fn probe(named: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     let path = if let Some(path) = named {
         path
@@ -153,7 +144,6 @@ pub(crate) fn probe(named: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-/// One result, as a line.
 fn line(row: &Row) -> String {
     let mark = if row.as_expected {
         ""

@@ -61,12 +61,10 @@ impl Fixture {
         self.command(arguments).output().unwrap()
     }
 
-    /// The one run directory under `runs/`.
     fn run_dir(&self) -> PathBuf {
         self.run_dir_in("runs")
     }
 
-    /// The one run directory under `runs_dir`.
     fn run_dir_in(&self, runs_dir: &str) -> PathBuf {
         let mut runs: Vec<_> = fs::read_dir(self.dir.join(runs_dir))
             .unwrap()
@@ -275,8 +273,7 @@ fn the_configuration_file_can_say_everything_but_the_prompt() {
     assert!(!fixture.dir.join("runs").exists());
 }
 
-/// The run log is the record of what the tools did. A start that would put it where a
-/// capability lets the tools write is refused.
+/// The run log is the record of what the tools did.
 #[test]
 fn a_runs_directory_the_tools_may_write_is_refused() {
     let fixture = fixture(&[DONE]);

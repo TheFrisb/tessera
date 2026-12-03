@@ -1,16 +1,11 @@
-//! The benchmarks with the kernel side, with few repetitions: every condition is measured in
-//! every round, every refused open is refused and reported, every revocation and grant reaches
-//! the running probe, a change of other capabilities reaches nothing it should not, the whole
-//! programs are refused nothing, and the kernel's own count of the programs' runs is taken.
-//!
-//! These tests load eBPF programs and need root. `just test-kernel` runs them in a VM.
+//! The benchmarks with the kernel side, with few repetitions: the parts fit and every change
+//! reaches the probe. Loads eBPF and needs root: `just test-kernel` runs it in a VM.
 
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 use tessera_enforcer::{LandlockEnforcer, User};
 use tessera_eval::bench::{self, Counts, Flip, Options, Part};
 
-/// The user the probe runs as: `nobody`, who owns nothing and may enter no home directory.
 const NOBODY: User = User::new(65534, 65534);
 
 #[test]

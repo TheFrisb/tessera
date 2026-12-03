@@ -1,32 +1,23 @@
-//! Splitting a shell command line into the words a shell would see.
-//!
-//! The guard uses this to look at a command before it runs. It is a reading aid, not a shell: it
-//! knows quoting, command separators and redirections, and it gives up on what it cannot follow
-//! (command substitution, here-documents). What a command does once it runs is beyond anything
-//! this can tell, and that is the limit of every check of this kind.
+//! Splitting a shell command line into the words a shell would see. A reading aid, not a
+//! shell: it gives up on what it cannot follow (command substitution, here-documents).
 
 use std::mem;
 
-/// One word of a command line, with quotes and escapes removed.
+/// Quotes and escapes are removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Word {
     pub(crate) text: String,
     pub(crate) role: Role,
-    /// Whether the word contains a `$` the shell would expand, so that its text here is not what
-    /// the program will receive.
+    /// Contains a `$` the shell would expand: the text is not what the program receives.
     pub(crate) expands: bool,
-    /// Whether the word contains a `*`, `?` or `[` outside quotes: the shell replaces such a
-    /// word by the names of the files it matches.
+    /// Contains `*`, `?` or `[` outside quotes: the shell replaces the word by matching names.
     pub(crate) globs: bool,
-    /// Whether the word contains braces with a comma between them outside quotes, as in
-    /// `{a,b}`: `bash` makes several words of it.
+    /// Contains `{a,b}` outside quotes: `bash` makes several words of it.
     pub(crate) braces: bool,
 }
 
-/// What a word is to the command it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
-    /// The command name or an argument.
     Plain,
     /// The file after `<`.
     ReadFrom,
@@ -34,12 +25,8 @@ pub(crate) enum Role {
     WriteTo,
 }
 
-/// Splits `line` into simple commands, each a list of words. `a | b && c; d` gives four.
-///
-/// # Errors
-///
-/// Fails, with a message for the model, on an unfinished quote and on constructs whose effect
-/// cannot be read off the text.
+/// Splits `line` into simple commands: `a | b && c; d` gives four. Fails, with a message for
+/// the model, on what cannot be read off the text.
 pub(crate) fn split(line: &str) -> Result<Vec<Vec<Word>>, String> {
     let mut splitter = Splitter::default();
     let mut chars = line.chars().peekable();
@@ -123,7 +110,6 @@ enum Pending {
     DescriptorOrFile,
 }
 
-/// A word while it is read.
 #[derive(Default)]
 struct Reading {
     text: String,
@@ -218,9 +204,8 @@ fn is_descriptor(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The commands of `line`, each word shown with a mark for its role: `<` read, `>` write,
-    /// `$` if it expands, `*` if the shell matches it against file names, `{` if it makes
-    /// several words of it.
+    /// Each word with a mark: `<` read, `>` write, `$` expands, `*` matches file names, `{`
+    /// makes several words.
     fn shown(line: &str) -> Vec<Vec<String>> {
         split(line)
             .unwrap()

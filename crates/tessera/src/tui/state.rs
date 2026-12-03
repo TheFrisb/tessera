@@ -1,86 +1,64 @@
-//! What the screen shows that comes from the run's events.
-//!
-//! No terminal types here: events go in, plain data comes out, and the view draws it.
+//! What the screen shows that comes from the run's events. No terminal types here: the view
+//! draws this plain data.
 
 use std::collections::VecDeque;
 
 use tessera_agent::{CapabilityRecord, Event, KernelRecord, RefusedBy, Stop};
 use tessera_cap::Rights;
 
-/// How many decisions of the kernel are kept for the kernel pane.
 const KERNEL_KEPT: usize = 500;
 
 /// How many lines of a tool's result are shown under the call, after the first.
 const RESULT_LINES: usize = 8;
 
-/// One item of the transcript.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
-    /// What the user asked.
     You(String),
-    /// What the model said.
     Agent(String),
-    /// A tool call that was started.
     Call {
         call: u64,
         tool: String,
         summary: String,
-        /// How it ended, once it has.
         outcome: Option<Outcome>,
     },
-    /// A tool call that was turned down before any process started.
     Refused {
         tool: String,
         by: RefusedBy,
         reason: String,
     },
-    /// Something the harness or the UI has to say.
     Note(String),
 }
 
-/// How a tool call ended, cut down to what fits under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Outcome {
     /// The first line of the result: `exit code 0`, `timed out ...`.
     pub(crate) headline: String,
     pub(crate) duration_ms: u64,
     pub(crate) failed: bool,
-    /// The first lines of what followed.
     pub(crate) lines: Vec<String>,
     /// How many lines were left out.
     pub(crate) more: usize,
 }
 
-/// What the agent is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Busy {
-    /// Waiting for the user.
     Idle,
-    /// Waiting for the model.
     Model,
-    /// Waiting for a tool call.
     Tool(u64),
 }
 
-/// What the status line says that does not change during a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Status {
     /// Which of the four configurations this is: `both`, `ebpf`, `userspace`, `none`.
     pub(crate) label: &'static str,
     /// `enforce` or `audit`, if the kernel side is on.
     pub(crate) mode: Option<&'static str>,
-    /// The model's name.
     pub(crate) model: String,
     pub(crate) max_turns: u32,
 }
 
-/// What `/allow` would grant: what the kernel side last refused a tool, in the words of
-/// `/grant`.
-///
-/// This is the approval prompt a kernel hook can offer. A program on a security hook cannot
-/// hold an operation back while a person decides: it must answer at once, so the first
-/// attempt fails. What the user can do is grant it for the next attempt, which a tool that
-/// is still running makes without being started again.
+/// What `/allow` would grant, in the words of `/grant`. A hook cannot hold an operation back
+/// while a person decides, so the first attempt fails and the grant serves the next one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Offer {
     /// A path, or an address and port.
@@ -90,7 +68,6 @@ pub(crate) struct Offer {
 }
 
 impl Offer {
-    /// What granting would let `record`'s operation through, if a grant can.
     fn of(record: &KernelRecord) -> Option<Self> {
         if !record.is_denial() || record.call.is_none() {
             return None;
@@ -112,7 +89,6 @@ impl Offer {
     }
 }
 
-/// Everything the screen shows, apart from the input line and the scroll position.
 #[derive(Clone, Debug)]
 pub(crate) struct State {
     pub(crate) entries: Vec<Entry>,
@@ -122,10 +98,8 @@ pub(crate) struct State {
     pub(crate) call: Vec<CapabilityRecord>,
     /// The kernel's latest decisions, oldest first.
     pub(crate) kernel: VecDeque<KernelRecord>,
-    /// What `/allow` would grant, if the kernel side has refused a tool something.
     pub(crate) offer: Option<Offer>,
     pub(crate) busy: Busy,
-    /// The turn of the current prompt.
     pub(crate) turn: u32,
     pub(crate) status: Status,
     /// Whether a change to the session's capabilities is worth a line in the transcript. Not
@@ -153,12 +127,10 @@ impl State {
         self.announce = true;
     }
 
-    /// Adds a line of the UI's own to the transcript.
     pub(crate) fn note(&mut self, text: impl Into<String>) {
         self.entries.push(Entry::Note(text.into()));
     }
 
-    /// Takes one event of the run.
     pub(crate) fn apply(&mut self, event: &Event) {
         match event {
             Event::Prompt { text } => {

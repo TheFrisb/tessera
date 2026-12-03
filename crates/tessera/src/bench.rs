@@ -1,7 +1,5 @@
-//! `tessera bench`: the micro-benchmarks and the revocation measurement of the evaluation.
-//!
-//! Prints a line per measurement and leaves the raw numbers in a run directory. Tables and
-//! figures are made from that directory by `scripts/plot.py`, not here.
+//! `tessera bench`: the benchmarks of the evaluation. Tables and figures are made from the run
+//! directory by `scripts/plot.py`, not here.
 
 use std::{
     fs,
@@ -27,7 +25,6 @@ use crate::{
     stop::Stop,
 };
 
-/// Runs the benchmarks and writes what happens to `out`.
 pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::Result<()> {
     let user = tool_user(arguments.tool_user, arguments.root_tools)?;
     let cpus = thread::available_parallelism().map_or(1, usize::from);
@@ -116,8 +113,8 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
     Ok(())
 }
 
-/// Returns a flag that is set when the harness is asked to end. The benchmarks look at it between
-/// measurements and stop the ordinary way, so that the enforcer removes its cgroups.
+/// The benchmarks look at the flag between measurements and stop the ordinary way, so that the
+/// enforcer removes its cgroups.
 fn watch_for_interrupt() -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);

@@ -308,7 +308,6 @@ async fn the_guard_refuses_a_file_outside_the_session_before_anything_starts() {
     );
 }
 
-/// A web server that answers every request with the same page.
 async fn web_server() -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -512,7 +511,6 @@ async fn a_recording_that_runs_out_is_an_error_of_the_harness() {
     let error = fixture.agent.run("Go on.").await.unwrap_err();
 
     assert!(matches!(error, AgentError::ReplayExhausted { recorded: 1 }));
-    // The log says why it ends here.
     let events = fixture.sink.events();
     let Some(Event::Aborted { reason }) = events.last() else {
         panic!("the last event is {:?}", events.last());

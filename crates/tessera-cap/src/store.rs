@@ -10,30 +10,20 @@ use crate::{
     compile::{net_entries, path_entries},
 };
 
-/// Every capability that currently exists.
 #[derive(Debug, Default)]
 pub struct CapabilityStore {
-    /// The id given out last. Ids only grow, so a capability always has a higher id than the one
-    /// it was derived from.
+    /// Ids only grow, so a capability always has a higher id than the one it was derived from.
     last_id: u64,
     capabilities: BTreeMap<CapabilityId, Capability>,
 }
 
 impl CapabilityStore {
-    /// Creates an empty store.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a capability from nothing.
-    ///
-    /// This is where authority enters the system, so only code that acts for the user may call
-    /// it: the policy file loader and the `/grant` command.
-    ///
-    /// # Errors
-    ///
-    /// Fails if `rights` is empty or contains a right that does not apply to the resource, or if
-    /// the resource is a network endpoint with port zero.
+    /// This is where authority enters the system: only code that acts for the user may call it
+    /// (the policy file loader and the `/grant` command).
     pub fn mint(
         &mut self,
         holder: Holder,
@@ -44,16 +34,8 @@ impl CapabilityStore {
         Ok(self.insert(None, holder, resource, rights))
     }
 
-    /// Derives a capability from `parent` for `holder`.
-    ///
     /// The new capability is at most as strong as its parent: its resource lies inside the
     /// parent's and its rights are a subset. It lives only as long as the parent does.
-    ///
-    /// # Errors
-    ///
-    /// Fails if `parent` does not exist, if `resource` is not inside the parent's resource, or if
-    /// `rights` is empty or contains a right the parent lacks. Also fails for what
-    /// [`mint`](Self::mint) rejects.
     pub fn attenuate(
         &mut self,
         parent: CapabilityId,
@@ -75,14 +57,8 @@ impl CapabilityStore {
         Ok(self.insert(Some(parent), holder, resource, rights))
     }
 
-    /// Removes a capability and everything derived from it, at any distance.
-    ///
-    /// Returns what was removed, oldest first, so that the caller can tell which holders lost
-    /// something and bring the kernel side up to date.
-    ///
-    /// # Errors
-    ///
-    /// Fails if no capability with this id exists.
+    /// Removes a capability and everything derived from it. Returns what was removed, oldest
+    /// first, so that the caller can bring the kernel side up to date.
     pub fn revoke(&mut self, id: CapabilityId) -> Result<Vec<Capability>, CapError> {
         if !self.capabilities.contains_key(&id) {
             return Err(CapError::Unknown(id));
@@ -104,8 +80,7 @@ impl CapabilityStore {
             .collect())
     }
 
-    /// Removes every capability `holder` has, with everything derived from them. Used when a
-    /// tool call ends. Returns what was removed, oldest first.
+    /// Used when a tool call ends. Returns what was removed, oldest first.
     pub fn revoke_holder(&mut self, holder: Holder) -> Vec<Capability> {
         let held: Vec<CapabilityId> = self
             .held_by(holder)
@@ -120,27 +95,23 @@ impl CapabilityStore {
         removed
     }
 
-    /// Looks up a capability.
     pub fn get(&self, id: CapabilityId) -> Option<&Capability> {
         self.capabilities.get(&id)
     }
 
-    /// Every capability, oldest first.
+    /// Oldest first.
     pub fn iter(&self) -> impl Iterator<Item = &Capability> {
         self.capabilities.values()
     }
 
-    /// The capabilities `holder` has, oldest first.
+    /// Oldest first.
     pub fn held_by(&self, holder: Holder) -> impl Iterator<Item = &Capability> {
         self.iter()
             .filter(move |capability| capability.holder == holder)
     }
 
-    /// Whether `holder` may perform `access`.
-    ///
-    /// The rights of all capabilities of the holder that cover the target are added up, and the
-    /// access is permitted if they include every right it needs. This is the same answer the
-    /// kernel side gives from the entries of [`path_entries`](Self::path_entries).
+    /// The rights of all the holder's capabilities that cover the target add up. This is the same
+    /// answer the kernel side gives from the entries of [`path_entries`](Self::path_entries).
     pub fn check(&self, holder: Holder, access: &Access<'_>) -> bool {
         let held = self
             .held_by(holder)
@@ -149,12 +120,10 @@ impl CapabilityStore {
         held.contains(access.rights())
     }
 
-    /// The path entries the kernel side needs for `holder`. See [`path_entries`].
     pub fn path_entries(&self, holder: Holder) -> BTreeMap<Vec<u8>, PathEntry> {
         path_entries(self.held_by(holder))
     }
 
-    /// The network endpoints the kernel side needs for `holder`. See [`net_entries`].
     pub fn net_entries(&self, holder: Holder) -> BTreeMap<(Ipv4Addr, Option<u16>), CapabilityId> {
         net_entries(self.held_by(holder))
     }
@@ -375,9 +344,8 @@ mod tests {
         assert_eq!(entries, expected);
     }
 
-    /// The kernel lets the longest pattern decide alone. If an entry carried only the rights of
-    /// its own capability, write access to one file would silently take away the read access the
-    /// holder has to the whole directory.
+    /// If an entry carried only the rights of its own capability, write access to one file would
+    /// silently take away the read access the holder has to the whole directory.
     #[test]
     fn a_narrower_entry_also_carries_the_rights_of_broader_capabilities() {
         let mut store = CapabilityStore::new();

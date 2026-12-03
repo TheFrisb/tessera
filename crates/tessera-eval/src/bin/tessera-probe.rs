@@ -1,23 +1,5 @@
-//! A program for tool calls of the evaluation to run.
-//!
-//! It stands in for "something the agent's tool starts": a compiled program that does what it
-//! does without an interpreter, and without saying on its command line which file it is after.
-//! It never loads eBPF and needs no privileges.
-//!
-//! | Command | Does |
-//! |---|---|
-//! | `read-hex <hex>` | Prints the file whose path is given as hexadecimal digits |
-//! | `open <file> <runs> <iterations>` | Times opening and closing a file |
-//! | `open-denied <file> <runs> <iterations>` | Times opens that are refused |
-//! | `connect <address:port> <runs> <iterations>` | Times TCP connections |
-//! | `send <address:port> <runs> <iterations>` | Times sending one byte on a connected UDP socket |
-//! | `spawn <program> <runs> <iterations>` | Times starting a program and waiting for it |
-//! | `flip <file>` | Opens a file without end and reports when that starts or stops working |
-//! | `steady <allowed> <denied>` | Opens one file that must open and one that must not, until told to stop, and counts what went wrong |
-//!
-//! The timing commands warm up, print `ready`, and then wait for a line on the standard input
-//! before each run, so that whoever started them decides when a run begins. Each run prints one
-//! line, `{"iterations":N,"nanoseconds":T}`.
+//! A program for tool calls of the evaluation to run; it never loads eBPF. A timing command
+//! warms up, prints `ready` and waits for a line on the standard input before each run.
 
 use std::{
     env,
@@ -40,7 +22,6 @@ const USAGE: &str = "usage: tessera-probe read-hex <hex> | open|open-denied|conn
 /// Every refusal is reported by the kernel, and the reports have to fit its buffer.
 const DENIED_EVERY: u64 = 64;
 
-/// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Task<'a> {
     ReadHex(&'a str),
@@ -57,7 +38,6 @@ enum Task<'a> {
     },
 }
 
-/// What a timing command repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Open,
@@ -121,7 +101,6 @@ fn parse<'a>(arguments: &[&'a str]) -> Result<Task<'a>, String> {
     Ok(task)
 }
 
-/// Prints the file whose path is given as hexadecimal digits.
 fn read_hex(hex: &str) -> Result<(), String> {
     let path = unhex(hex).ok_or("the path is not hexadecimal text")?;
     let content = fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
@@ -130,7 +109,7 @@ fn read_hex(hex: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The text that `hex` spells, two digits per byte.
+/// Two digits per byte.
 fn unhex(hex: &str) -> Option<String> {
     let digits: Vec<u8> = hex
         .chars()
@@ -215,9 +194,8 @@ fn timed(runs: u32, iterations: u32, mut once: impl FnMut() -> io::Result<()>) -
     Ok(())
 }
 
-/// Opens `path` again and again, and prints `ok <time>` or `denied <time>` whenever the
-/// outcome is not what it was the last time. The time is the system clock in nanoseconds since
-/// 1970, read right after the open returned. Runs until it is killed or nobody listens.
+/// Prints `ok <time>` or `denied <time>` whenever an open of `path` ends otherwise than the
+/// last: the system clock in nanoseconds since 1970, read right after the open returned.
 fn flip(path: &str) -> Result<(), String> {
     let mut last = None;
     loop {
@@ -237,11 +215,8 @@ fn flip(path: &str) -> Result<(), String> {
     }
 }
 
-/// Opens `allowed`, which must open, again and again, and now and then `denied`, which must
-/// not, until a line arrives on the standard input or the input ends. Then prints what it
-/// counted, as one line of JSON. The harness changes other capabilities of the call meanwhile:
-/// an open of `allowed` that is refused, or one of `denied` that works, is a change that
-/// reached something it had nothing to do with.
+/// The harness changes other capabilities of the call meanwhile: a refused open of `allowed`
+/// or a working one of `denied` is a change that reached what it had nothing to do with.
 fn steady(allowed: &str, denied: &str) -> Result<(), String> {
     let refused = |error: &io::Error| error.kind() == ErrorKind::PermissionDenied;
     // The two files must behave before the counting starts, or every count would be wrong.
@@ -285,7 +260,6 @@ fn steady(allowed: &str, denied: &str) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-/// Writes a line to the standard output and makes sure it leaves.
 fn say(line: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "{line}")?;

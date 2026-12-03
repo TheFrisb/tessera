@@ -1,28 +1,5 @@
-//! The run directory: what a session leaves behind on disk.
-//!
-//! | File | Content |
-//! |---|---|
-//! | `meta.json` | What ran: configuration, versions, start and end time |
-//! | `events.jsonl` | Every [`Event`], one JSON object per line, numbered and timestamped |
-//! | `recording.jsonl` | What the model answered, one response per line |
-//! | `transcript.md` | The same run for people to read, written when the run ends |
-//!
-//! `events.jsonl` is the source of truth. Each event is written and flushed before the agent
-//! goes on, so the file is complete up to the moment of a crash. The evaluation reads its
-//! numbers from here.
-//!
-//! `recording.jsonl` is what makes a run with a live model repeatable. It is in the format
-//! [`ReplayProvider`](crate::ReplayProvider) reads, so the run can be played back without the
-//! model: same tool calls, in the same order, whatever the model would say today. Every run
-//! leaves one; nothing has to be switched on before the run that turns out to be worth keeping.
-//!
-//! **Who may write here.** The harness runs as root and its tools as the user, and without
-//! the kernel side nothing keeps a tool out of the run directory. So all four files are made
-//! when the run starts, in a directory that is new and root's, and from then on they are
-//! written through the descriptors that were opened then, never by name: a link that a tool
-//! puts where `transcript.md` will be written is not followed, because nothing is looked up
-//! any more. The directory and the files stay root's while tools run, so a tool cannot
-//! rewrite the record of what it did either. They are handed to the user when the run ends.
+//! The run directory: `meta.json`, `events.jsonl` (the source of truth), `recording.jsonl`,
+//! `transcript.md`. Written through descriptors opened at the start; root's until the end.
 
 use std::{
     fmt::{self, Write as _},
@@ -48,7 +25,6 @@ use crate::{AgentError, ChatResponse, Event, EventSink};
 pub struct RunId(String);
 
 impl RunId {
-    /// A new id for a run that starts now.
     pub fn new() -> Self {
         let started = Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
         // The last digits of a version 7 UUID are random; the first are the time again.
@@ -56,7 +32,7 @@ impl RunId {
         Self(format!("{started}-{random:08x}"))
     }
 
-    /// The id as text. It is safe as a file name.
+    /// Safe as a file name.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -77,15 +53,11 @@ impl fmt::Display for RunId {
 /// What a run records about itself in `meta.json`, apart from its times.
 #[derive(Clone, Debug, Serialize)]
 pub struct RunInfo {
-    /// The version of the harness.
     pub version: String,
-    /// The git commit the harness was built from.
     pub commit: String,
-    /// The kernel release the run was made on.
     pub kernel: String,
     /// The model, or the recording played back in its place.
     pub model: String,
-    /// The settings the run was started with.
     pub configuration: Value,
 }
 
@@ -106,7 +78,6 @@ struct Line<'a> {
     event: &'a Event,
 }
 
-/// The run directory of one run, and the sink that fills it.
 #[derive(Debug)]
 pub struct RunLog {
     dir: PathBuf,
@@ -129,20 +100,12 @@ struct State {
     directory: File,
     written: u64,
     transcript: String,
-    /// Whether the files have been handed to the owner.
     handed_over: bool,
 }
 
 impl RunLog {
-    /// Creates `runs_dir/<id>/` with `meta.json` and the other three files, empty.
-    ///
-    /// The harness runs as root, and a directory full of root's files inside someone's project
-    /// is a nuisance, so everything is handed to `owner`, if there is one, when the run ends
-    /// ([`finish`](Self::finish), or when this is dropped). Not before: see the module.
-    ///
-    /// # Errors
-    ///
-    /// Fails if a directory or file cannot be created: the run directory must be new.
+    /// The run directory must be new. Everything is handed to `owner` when the run ends
+    /// ([`finish`](Self::finish) or drop), not before: a tool must not rewrite the record.
     pub fn create(
         runs_dir: &Path,
         id: &RunId,
@@ -186,17 +149,11 @@ impl RunLog {
         Ok(log)
     }
 
-    /// The run directory.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// Closes the run: writes `transcript.md`, adds the end time to `meta.json`, and hands the
-    /// directory and its files to the owner.
-    ///
-    /// # Errors
-    ///
-    /// Fails if a file cannot be written.
+    /// Writes `transcript.md`, adds the end time to `meta.json`, and hands all to the owner.
     pub fn finish(&self) -> Result<(), AgentError> {
         let mut state = self.state();
         let transcript = mem::take(&mut state.transcript);
@@ -221,7 +178,7 @@ impl RunLog {
         rewrite(&mut state.meta, &text).map_err(at(&path))
     }
 
-    /// Gives the files and then the directory to the owner, by their descriptors.
+    /// By their descriptors, not by name.
     fn hand_over(&self, state: &mut State) -> Result<(), AgentError> {
         if let Some(user) = self.owner
             && !state.handed_over
@@ -280,7 +237,6 @@ impl EventSink for RunLog {
     }
 }
 
-/// Makes the error for a failed write to `path`.
 fn at(path: &Path) -> impl Fn(io::Error) -> AgentError {
     move |source| AgentError::Log {
         path: path.to_owned(),
@@ -288,7 +244,7 @@ fn at(path: &Path) -> impl Fn(io::Error) -> AgentError {
     }
 }
 
-/// Gives `path`, a directory this process has just made, to `owner`.
+/// `path` must be a directory this process has just made.
 fn chown_to(path: &Path, owner: Option<User>) -> Result<(), AgentError> {
     match owner {
         Some(user) => chown(path, Some(user.uid()), Some(user.gid())).map_err(at(path)),
@@ -296,7 +252,6 @@ fn chown_to(path: &Path, owner: Option<User>) -> Result<(), AgentError> {
     }
 }
 
-/// Replaces what `file` holds by `text`.
 fn rewrite(file: &mut File, text: &str) -> io::Result<()> {
     file.set_len(0)?;
     file.rewind()?;
@@ -312,8 +267,7 @@ impl Drop for RunLog {
     }
 }
 
-/// Adds what `event` means for a reader to the transcript. Events that only matter to a program
-/// are left out.
+/// Events that only matter to a program are left out.
 fn transcribe(event: &Event, transcript: &mut String) {
     // Writing to a `String` cannot fail.
     let written = match event {
@@ -415,7 +369,7 @@ fn transcribe(event: &Event, transcript: &mut String) {
     debug_assert!(written.is_ok(), "writing to a string failed");
 }
 
-/// `text` as a Markdown code block, with a fence longer than any run of backticks inside it.
+/// The fence is longer than any run of backticks in `text`.
 fn fenced(text: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
@@ -462,8 +416,6 @@ mod tests {
         );
     }
 
-    /// Once, the transcript was written by name when
-    /// the run ended, and a link put at that name by a tool was followed, by root.
     #[test]
     fn a_link_put_where_a_file_of_the_run_is_written_is_not_followed() {
         use std::os::unix::fs::symlink;

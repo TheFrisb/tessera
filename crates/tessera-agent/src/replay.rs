@@ -1,14 +1,4 @@
-//! A model provider that plays back recorded responses.
-//!
-//! This is what makes a run repeatable. A live model answers differently every time; a recording
-//! does not, so every test and every measurement that involves the agent loop runs against one.
-//! A recording is a text file with one [`ChatResponse`] per line, as JSON. It can come from a
-//! recorded session or be written by hand:
-//!
-//! ```text
-//! {"text": "I will look.", "tool_calls": [{"name": "read_file", "arguments": {"path": "a.txt"}}]}
-//! {"text": "The file says hello."}
-//! ```
+//! A model provider that plays back recorded responses: one `ChatResponse` per line, as JSON.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -29,7 +19,6 @@ pub struct ReplayProvider {
 }
 
 impl ReplayProvider {
-    /// A provider that plays back `responses` in order.
     pub fn new(responses: Vec<ChatResponse>) -> Self {
         Self {
             recorded: responses.len(),
@@ -37,11 +26,7 @@ impl ReplayProvider {
         }
     }
 
-    /// Reads a recording. Empty lines are skipped.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the file cannot be read or a line is not a response.
+    /// Empty lines are skipped.
     pub fn from_file(path: &Path) -> Result<Self, AgentError> {
         let text = fs::read_to_string(path).map_err(|source| AgentError::Read {
             path: path.to_owned(),
@@ -64,19 +49,8 @@ impl ReplayProvider {
     }
 }
 
-/// What the tool calls of a recorded run returned: for each call's number, what the model was
-/// told about it.
-///
-/// A recording holds the model's side of a run only, and [`ReplayProvider`] gives the next
-/// answer whatever it is asked. So a replay repeats the tool *calls* of a run. Whether it
-/// repeats the *run* shows only if the results are compared too, and they are in the
-/// `events.jsonl` that lies beside a `recording.jsonl` in a run directory. A recording written
-/// by hand has no such neighbour: then there is nothing to compare with, and the answer is
-/// `None`.
-///
-/// # Errors
-///
-/// Fails if the events are there and cannot be read.
+/// For each call's number, what the model was told about it, from the `events.jsonl` beside
+/// a `recording.jsonl`. `None` for a recording without that neighbour.
 pub fn recorded_results(recording: &Path) -> Result<Option<BTreeMap<u64, String>>, AgentError> {
     let events = recording.with_file_name("events.jsonl");
     if recording
@@ -110,7 +84,6 @@ pub fn recorded_results(recording: &Path) -> Result<Option<BTreeMap<u64, String>
     Ok(Some(results))
 }
 
-/// What the model is told about a call that was refused before anything started.
 pub(crate) fn refused(reason: &str) -> String {
     format!("Refused before anything was started: {reason}")
 }

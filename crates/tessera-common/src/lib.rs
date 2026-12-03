@@ -1,52 +1,40 @@
-//! Types shared between the eBPF programs and the harness.
-//!
-//! Everything here crosses the kernel boundary as raw bytes, so every type is `#[repr(C)]`, has no
-//! implicit padding, and has its size pinned by a test. This crate must not depend on `std` or on
-//! any other crate: the eBPF programs are built for a target that has neither.
+//! Types shared between the eBPF programs and the harness. Each crosses the kernel boundary as
+//! raw bytes: `#[repr(C)]`, no implicit padding, no dependency on `std` or any other crate.
 
 #![no_std]
 
-/// Rights a capability can grant, as bits. A capability holds a set of them in one byte.
 pub mod rights {
-    /// Read the contents of a file or list a directory.
     pub const READ: u8 = 1 << 0;
-    /// Change the contents of a file.
     pub const WRITE: u8 = 1 << 1;
-    /// Run a file as a program.
     pub const EXEC: u8 = 1 << 2;
-    /// Open a network connection to an address.
     pub const CONNECT: u8 = 1 << 3;
 }
 
-/// Longest path, in bytes, that an [`Event`] carries. Longer paths are cut to this length.
+/// Longer paths are cut to this length.
 pub const EVENT_PATH_LEN: usize = 256;
 
-/// Length of the process name the kernel keeps for a task (`TASK_COMM_LEN`).
+/// The kernel's `TASK_COMM_LEN`.
 pub const COMM_LEN: usize = 16;
 
-/// Most cgroups the kernel side can manage at once.
 pub const MAX_MANAGED_CGROUPS: u32 = 1024;
 
-/// Most path capability entries the kernel side can hold, summed over all cgroups.
+/// Summed over all cgroups.
 pub const MAX_PATH_CAPS: u32 = 16384;
 
-/// Most network capability entries the kernel side can hold, summed over all cgroups.
+/// Summed over all cgroups.
 pub const MAX_NET_CAPS: u32 = 4096;
 
-/// Bits in the value of a `MANAGED` entry: how one managed cgroup is treated.
+/// Bits in the value of a `MANAGED` entry.
 pub mod managed {
-    /// Let processes connect to Unix domain sockets. Off by default: local services listen on
-    /// them, and some of those hand out more than the sandbox should have.
+    /// Off by default: local services listen on Unix domain sockets, and some of those hand out
+    /// more than the sandbox should have.
     pub const ALLOW_UNIX_SOCKETS: u8 = 1 << 0;
 }
 
-/// Socket address families, as the kernel numbers them.
 pub mod family {
-    /// `AF_UNSPEC`. Connecting to it dissolves a connection; it has no destination.
+    /// Connecting to it dissolves a connection; it has no destination.
     pub const UNSPEC: u16 = 0;
-    /// `AF_UNIX`: Unix domain sockets.
     pub const UNIX: u16 = 1;
-    /// `AF_INET`: IPv4.
     pub const INET: u16 = 2;
 }
 
@@ -57,53 +45,39 @@ pub const PATH_KEY_LEN: usize = PATH_KEY_LEN_U32 as usize;
 /// [`PATH_KEY_LEN`] in the type the kernel uses for lengths.
 const PATH_KEY_LEN_U32: u32 = 248;
 
-/// Size of the data part of a `PATH_CAPS` key: the cgroup id followed by the path bytes.
+/// The cgroup id followed by the path bytes.
 pub const PATH_CAP_KEY_LEN: usize = size_of::<u64>() + PATH_KEY_LEN;
 
 /// Bits in the single entry of the `SETTINGS` map. All clear is the safe default: audit mode.
 pub mod settings {
-    /// Deny what no capability allows. When clear, such operations are only reported.
+    /// When clear, what no capability allows is only reported.
     pub const ENFORCE: u32 = 1 << 0;
-    /// Report allowed operations too. Off by default: `file_open` fires constantly.
+    /// Off by default: `file_open` fires constantly.
     pub const REPORT_ALLOWS: u32 = 1 << 1;
 }
 
-/// The kernel hook that produced an [`Event`].
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Hook {
-    /// `file_open`: a file is being opened, or the kernel is opening it to execute it.
     FileOpen = 1,
-    /// `socket_connect`: a socket is being connected to an address.
     SocketConnect = 2,
-    /// `bpf`: the `bpf` system call, in any of its uses.
     Bpf = 3,
-    /// `userns_create`: a new user namespace is being created.
     UsernsCreate = 4,
-    /// `path_unlink`: a file is being deleted from a directory.
     PathUnlink = 5,
-    /// `path_rmdir`: an empty directory is being removed from a directory.
     PathRmdir = 6,
-    /// `path_mkdir`: a directory is being created in a directory.
     PathMkdir = 7,
-    /// `path_rename`: an entry is being moved out of one directory and into another.
     PathRename = 8,
-    /// `path_symlink`: a symbolic link is being created in a directory.
     PathSymlink = 9,
-    /// `path_truncate`: a file is being cut to a length, by its path.
     PathTruncate = 10,
-    /// `path_link`: an existing file is being given a second name (a hard link).
     PathLink = 11,
-    /// `ptrace_access_check`: a process asks for control over another process.
     PtraceAccessCheck = 12,
-    /// `socket_sendmsg`: something is being sent on a socket. What matters is a send that
-    /// names its destination, because that one has not been through `socket_connect`.
+    /// What matters is a send that names its destination: it has not been through
+    /// `socket_connect`.
     SocketSendmsg = 13,
 }
 
 impl Hook {
-    /// Every hook the kernel side has a program for.
     pub const ALL: [Self; 13] = [
         Self::FileOpen,
         Self::SocketConnect,
@@ -120,8 +94,7 @@ impl Hook {
         Self::SocketSendmsg,
     ];
 
-    /// The kernel's name for the hook. The eBPF program for a hook has the same name, and so
-    /// has the hook in the run log.
+    /// The kernel's name for the hook, also the name of its eBPF program and in the run log.
     pub const fn name(self) -> &'static str {
         match self {
             Self::FileOpen => "file_open",
@@ -140,7 +113,6 @@ impl Hook {
         }
     }
 
-    /// Converts the byte stored in [`Event::hook`] back into a hook.
     pub const fn from_raw(raw: u8) -> Option<Self> {
         match raw {
             1 => Some(Self::FileOpen),
@@ -160,8 +132,8 @@ impl Hook {
         }
     }
 
-    /// Whether an event of this hook carries a path: the file for `file_open` and
-    /// `path_truncate`, the directory concerned for the other `path_*` hooks that look one up.
+    /// The file for `file_open` and `path_truncate`, the directory concerned for the other
+    /// `path_*` hooks that look one up.
     pub const fn has_path(self) -> bool {
         matches!(
             self,
@@ -175,28 +147,23 @@ impl Hook {
         )
     }
 
-    /// Whether an event of this hook carries a destination: the address family, and for IPv4
-    /// the address and the port.
     pub const fn has_peer(self) -> bool {
         matches!(self, Self::SocketConnect | Self::SocketSendmsg)
     }
 }
 
-/// What the kernel side decided about an operation.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Verdict {
-    /// A capability covers the operation. It proceeds.
     Allow = 0,
-    /// No capability covers the operation. It fails with "operation not permitted".
+    /// The operation fails with "operation not permitted".
     Deny = 1,
-    /// No capability covers the operation, but the kernel side is in audit mode, so it proceeds.
+    /// No capability covers the operation, but audit mode lets it proceed.
     WouldDeny = 2,
 }
 
 impl Verdict {
-    /// Converts the byte stored in [`Event::verdict`] back into a verdict.
     pub const fn from_raw(raw: u8) -> Option<Self> {
         match raw {
             0 => Some(Self::Allow),
@@ -207,8 +174,7 @@ impl Verdict {
     }
 }
 
-/// The decision every hook makes once it knows which rights the cgroup holds on the resource
-/// (`held`, zero if no entry matched) and which rights the operation needs.
+/// `held` is zero if no entry matched.
 pub const fn decide(held: u8, needed: u8, settings: u32) -> Verdict {
     if held & needed == needed {
         Verdict::Allow
@@ -217,8 +183,8 @@ pub const fn decide(held: u8, needed: u8, settings: u32) -> Verdict {
     }
 }
 
-/// The verdict for an operation that no capability covers, or that is never permitted inside a
-/// sandbox: a denial in enforce mode, a report in audit mode.
+/// For an operation that no capability covers, or that is never permitted in a sandbox: a
+/// denial in enforce mode, a report in audit mode.
 pub const fn refuse(settings: u32) -> Verdict {
     if settings & settings::ENFORCE != 0 {
         Verdict::Deny
@@ -227,21 +193,18 @@ pub const fn refuse(settings: u32) -> Verdict {
     }
 }
 
-/// The value stored in the `PATH_CAPS` and `NET_CAPS` maps: what a cgroup holds on one path
-/// pattern or one network endpoint.
+/// The value stored in the `PATH_CAPS` and `NET_CAPS` maps.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapEntry {
-    /// Id of the capability this entry was compiled from, so a decision can be traced back to it.
+    /// So that a decision can be traced back to the capability.
     pub capability_id: u64,
-    /// The [`rights`] granted.
     pub rights: u8,
     /// Explicit padding. Always zero.
     pub reserved: [u8; 7],
 }
 
 impl CapEntry {
-    /// Creates an entry.
     pub const fn new(capability_id: u64, rights: u8) -> Self {
         Self {
             capability_id,
@@ -250,8 +213,7 @@ impl CapEntry {
         }
     }
 
-    /// The entry as the bytes the kernel side reads. User space writes map values this way so
-    /// that it needs no `unsafe` code.
+    /// User space writes map values as bytes so that it needs no `unsafe` code.
     pub const fn to_bytes(self) -> [u8; size_of::<Self>()] {
         let id = self.capability_id.to_ne_bytes();
         let mut bytes = [0; size_of::<Self>()];
@@ -265,12 +227,8 @@ impl CapEntry {
     }
 }
 
-/// How many leading bits of a `PATH_CAPS` key are significant for a path of `path_len` bytes.
-///
-/// The key is the cgroup id followed by the path. The id always counts in full; of the path, at
-/// most [`PATH_KEY_LEN`] bytes do. Both sides use this function: the harness with the length of a
-/// pattern when it writes an entry, the kernel with the length of the resolved path when it looks
-/// one up.
+/// The cgroup id always counts in full; of the path, at most [`PATH_KEY_LEN`] bytes do. The
+/// harness passes the length of a pattern, the kernel that of the resolved path.
 pub const fn path_key_prefix_bits(path_len: u32) -> u32 {
     let path_len = if path_len > PATH_KEY_LEN_U32 {
         PATH_KEY_LEN_U32
@@ -280,26 +238,22 @@ pub const fn path_key_prefix_bits(path_len: u32) -> u32 {
     u64::BITS + path_len * u8::BITS
 }
 
-/// The key of the `NET_CAPS` map: one IPv4 endpoint as seen from one cgroup.
+/// The key of the `NET_CAPS` map.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NetKey {
-    /// Id of the cgroup the entry belongs to.
     pub cgroup_id: u64,
-    /// The IPv4 address, in the order it is written: `[192, 0, 2, 1]`.
+    /// In the order it is written: `[192, 0, 2, 1]`.
     pub addr: [u8; 4],
-    /// The port, as an ordinary number. Zero stands for "any port": no connection goes to port
-    /// zero, and no capability may name it.
+    /// Zero stands for any port: no connection goes to port zero.
     pub port: u16,
     /// Explicit padding. Always zero.
     pub reserved: u16,
 }
 
 impl NetKey {
-    /// The port value of an entry that covers every port of its address.
     pub const ANY_PORT: u16 = 0;
 
-    /// Creates a key.
     pub const fn new(cgroup_id: u64, addr: [u8; 4], port: u16) -> Self {
         Self {
             cgroup_id,
@@ -309,7 +263,6 @@ impl NetKey {
         }
     }
 
-    /// The key as the bytes the kernel side hashes. See [`CapEntry::to_bytes`].
     pub const fn to_bytes(self) -> [u8; size_of::<Self>()] {
         let id = self.cgroup_id.to_ne_bytes();
         let port = self.port.to_ne_bytes();
@@ -330,41 +283,38 @@ impl NetKey {
     }
 }
 
-/// One record in the `EVENTS` ring buffer: something a managed process tried to do.
-///
-/// Fields are ordered from largest to smallest so the layout has no implicit padding.
+/// One record in the `EVENTS` ring buffer. Fields go from largest to smallest so the layout has
+/// no implicit padding.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
-    /// Kernel monotonic clock at the time of the event, in nanoseconds.
+    /// Kernel monotonic clock, in nanoseconds.
     pub timestamp_ns: u64,
-    /// Id of the cgroup the process belongs to.
     pub cgroup_id: u64,
-    /// Id of the capability that allowed the operation, or zero if none did.
+    /// Zero if no capability allowed the operation.
     pub capability_id: u64,
-    /// Process id (thread group id) of the process.
+    /// The thread group id.
     pub pid: u32,
-    /// Length of the resolved path in bytes, including its terminating NUL. May exceed
-    /// [`EVENT_PATH_LEN`], in which case `path` holds only the beginning. Zero if `error` is set.
+    /// Includes the terminating NUL. May exceed [`EVENT_PATH_LEN`]: then `path` holds only the
+    /// beginning. Zero if `error` is set.
     pub path_len: u32,
     /// Zero, or the negative errno of the kernel helper that failed while building this event.
     pub error: i32,
-    /// For the socket hooks ([`Hook::has_peer`]) and an IPv4 destination: the address.
-    /// Otherwise zero.
+    /// Zero unless a socket hook saw an IPv4 destination.
     pub addr: [u8; 4],
-    /// For the socket hooks: the address [`family`] of the destination. Otherwise zero.
+    /// The address [`family`] of the destination for the socket hooks, otherwise zero.
     pub family: u16,
-    /// For the socket hooks and an IPv4 destination: the port. Otherwise zero.
+    /// Zero unless a socket hook saw an IPv4 destination.
     pub port: u16,
-    /// Which hook fired, as a [`Hook`] discriminant.
+    /// A [`Hook`] discriminant.
     pub hook: u8,
-    /// What was decided, as a [`Verdict`] discriminant.
+    /// A [`Verdict`] discriminant.
     pub verdict: u8,
     /// The [`rights`] the operation needs.
     pub rights: u8,
     /// Explicit padding. Always zero.
     pub reserved: u8,
-    /// Name of the process, NUL-padded.
+    /// NUL-padded.
     pub comm: [u8; COMM_LEN],
     /// The resolved path, NUL-terminated if it fits. Bytes after the NUL are unspecified.
     pub path: [u8; EVENT_PATH_LEN],
@@ -380,11 +330,8 @@ const O_TRUNC: u32 = 0o1000;
 /// execute it (`execve`, and the interpreter named by an ELF file or a `#!` line).
 const FMODE_EXEC: u32 = 0x20;
 
-/// Works out which [`rights`] an open needs from the flags the kernel recorded for it.
-///
-/// An open for execution needs [`rights::EXEC`] and nothing else, so a program can be made
-/// runnable without being readable. Truncation counts as writing even when the file is opened
-/// read-only, because it destroys the contents.
+/// An open for execution needs only [`rights::EXEC`], so a program can be runnable without being
+/// readable. Truncation counts as writing even on a read-only open: it destroys the contents.
 pub const fn rights_for_open(f_flags: u32) -> u8 {
     if f_flags & FMODE_EXEC != 0 {
         return rights::EXEC;

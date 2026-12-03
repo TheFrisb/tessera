@@ -1,9 +1,5 @@
 //! `tessera doctor`: whether this machine can run the harness, and what to do where it cannot.
-//!
-//! Every other command finds a missing prerequisite when it trips over it, one at a time. This
-//! one asks for all of them and prints a line each. It changes nothing on the machine, with one
-//! exception that has to be asked for: `--load` puts the eBPF programs into the kernel and takes
-//! them out again, which is the only way to learn whether this kernel's verifier accepts them.
+//! Changes nothing, except that `--load` loads the eBPF programs and removes them again.
 
 use std::{fmt::Write as _, io::Write, path::Path, time::Duration};
 
@@ -20,8 +16,6 @@ use crate::{
 /// How long a model server may take to say which models it has.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// Runs the checks and writes a line for each to `out`.
-///
 /// Fails, after everything is written, if a check failed. A warning is not a failure.
 pub(crate) fn doctor(arguments: &DoctorArguments, mut out: impl Write) -> anyhow::Result<()> {
     let mut checks = prerequisites();
@@ -67,7 +61,6 @@ pub(crate) fn doctor(arguments: &DoctorArguments, mut out: impl Write) -> anyhow
     Ok(())
 }
 
-/// One check as a line, and what to do about it on a second one.
 fn line(check: &Check) -> String {
     let mark = match check.status {
         Status::Ok => "ok",
@@ -81,7 +74,6 @@ fn line(check: &Check) -> String {
     text
 }
 
-/// Who the harness is, and who its tools would be.
 fn privileges(user: &anyhow::Result<Option<User>>) -> Check {
     const NAME: &str = "privileges";
     match user {
@@ -102,7 +94,6 @@ fn privileges(user: &anyhow::Result<Option<User>>) -> Check {
     }
 }
 
-/// Whether the programs the tools start are where tool processes look for them.
 fn tool_programs(path: &str) -> Check {
     const NAME: &str = "tool programs";
     let found = |program: &&str| {
@@ -124,7 +115,6 @@ fn tool_programs(path: &str) -> Check {
     }
 }
 
-/// Loads the programs as a run would, with nothing for them to judge, and removes them.
 fn load(user: Option<User>) -> Check {
     const NAME: &str = "loading";
     if !User::harness_is_root() {
@@ -157,7 +147,6 @@ fn load(user: Option<User>) -> Check {
     }
 }
 
-/// What a configuration file names: its policy, and its model.
 fn configuration(path: &Path, arguments: &DoctorArguments) -> Vec<Check> {
     match Config::load(path) {
         Ok(config) => vec![policy(&config), model(&config, arguments)],
@@ -209,8 +198,6 @@ fn policy(config: &Config) -> Check {
     }
 }
 
-/// Whether the model of the configuration can answer: a recording must be readable, a server
-/// must be there and take the key.
 fn model(config: &Config, arguments: &DoctorArguments) -> Check {
     const NAME: &str = "model";
     const FIX: &str = "start the model server (docs/prerequisites.md, step 3), or correct \
@@ -269,7 +256,6 @@ fn model(config: &Config, arguments: &DoctorArguments) -> Check {
     }
 }
 
-/// The names of the models a server says it has.
 fn offered(model: &Model) -> anyhow::Result<Vec<String>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

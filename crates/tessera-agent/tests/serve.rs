@@ -162,7 +162,6 @@ fn fixture(script: Vec<ChatResponse>) -> Fixture {
     fixture_with(Arc::new(ReplayProvider::new(script)))
 }
 
-/// The names of the events so far, as they appear in the log.
 fn types(sink: &MemorySink) -> Vec<String> {
     sink.events()
         .iter()
@@ -186,7 +185,6 @@ async fn seen<T>(sink: &MemorySink, wanted: impl Fn(&Event) -> Option<T>) -> T {
     unreachable!("the event never came: {:#?}", sink.events());
 }
 
-/// Waits until `count` events of type `name` have been emitted.
 async fn counted(sink: &MemorySink, name: &str, count: usize) {
     for _ in 0..1000 {
         if types(sink).iter().filter(|kind| *kind == name).count() >= count {

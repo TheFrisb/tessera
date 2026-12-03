@@ -1,26 +1,5 @@
-//! The benchmarks: what kernel enforcement costs per operation and how that grows with the
-//! number of capabilities held and the length of a path (experiment E3), what it costs whole
-//! programs and the start of a tool call (E4), and how fast a change of capabilities reaches a
-//! process that is already running, and whether it reaches only what it should (E2).
-//!
-//! None involves the agent or a model. The harness side here drives an [`Enforcer`]
-//! directly, and the measured loop runs in a child process, `tessera-probe`, because the thing
-//! to measure is what a process inside a tool call's cgroup pays. That is also why the loops
-//! are written by hand: a benchmark library times code in its own process.
-//!
-//! **Rounds.** Whatever is compared between conditions is measured in rounds. A round goes
-//! through the conditions once, in an order drawn anew for each round, and the kernel side is
-//! loaded afresh for each condition that needs it. The statistics are made over rounds, not
-//! over the runs inside one: runs of one round share a process, a load of the programs and
-//! whatever the machine was doing at the time, so they are not independent, and the difference
-//! between two conditions can change its sign from one round to the next.
-//!
-//! **The baseline's cgroup.** Under `unloaded` and `outside` the probe runs in a cgroup of its
-//! own beside the ones the kernel side makes ([`CgroupEnforcer`]), so that `inside` differs
-//! from `outside` by the lookup and by nothing else.
-//!
-//! Everything here blocks, and runs on the thread that calls it: the kernel kills a tool
-//! process when the thread that started it ends.
+//! The benchmarks of `docs/evaluation.md`; the measured loop runs in a child, `tessera-probe`.
+//! All of it blocks: the kernel kills a tool process when the thread that started it ends.
 
 use std::{
     fs,
@@ -49,45 +28,31 @@ use tessera_enforcer::{
 
 use crate::machine::is_virtual;
 
-/// How long the probe may take to say something before the benchmark gives up on it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// How many capabilities a call holds in the scaling measurements. The smallest is what the
-/// probe needs to start and to open its file.
+/// The smallest is what the probe needs to start and to open its file.
 pub const HELD: [usize; 4] = [4, 10, 100, 1_000];
 
-/// How long the path of the opened file is in the scaling measurement, in bytes, beside the
-/// path the test file has anyway. A rule holds at most 248.
+/// In bytes, beside the path the test file has anyway. A rule holds at most 248.
 pub const PATH_BYTES: [usize; 2] = [120, 240];
 
-/// How many capabilities the call holds while others are granted and revoked around a
-/// running probe.
 pub const CHURNED: [usize; 2] = [4, 100];
 
-/// Where the kernel's switch for counting the run time of BPF programs is.
 const KERNEL_STATS: &str = "/proc/sys/kernel/bpf_stats_enabled";
 
-/// The whole programs that are timed: a name, a command to run before each timed run, and the
-/// command. `hyperfine` runs them as written, without a shell, in the directory of the tree.
-/// The first three do little but make system calls, each of which the kernel side sees: they
-/// are the upper end of what enforcement can cost a program. The last one computes, and is the
-/// lower end.
+/// A name, a command to run before each timed run, and the command, which `hyperfine` runs
+/// without a shell. The first three mostly make system calls; the last one computes.
 const WORKLOADS: [(&str, Option<&str>, &str); 4] = [
-    // Many files and directories created. Numeric owners: asked for names, `tar` looks them
-    // up, and on a machine with systemd that is a connection to a Unix socket under
-    // `/run/systemd/userdb`, which a call is refused. The program would then do other work
-    // inside a call than outside, and other work on one machine than on the next.
+    // Numeric owners: asked for names, `tar` looks them up through a Unix socket under
+    // `/run/systemd/userdb`, which a call is refused, and would do other work inside a call.
     (
         "unpack",
         Some("rm -rf out"),
         "tar -xf tree.tar --one-top-level=out --numeric-owner",
     ),
-    // Many files opened by one process.
     ("search", None, "grep -r tessera-needle tree"),
-    // Many programs started, each opening a file. On one part of the tree: a start costs a
-    // thousand times what an open does.
+    // On one part of the tree: a start costs a thousand times what an open does.
     ("run-per-file", None, "find tree/p00 -type f -exec cat {} ;"),
-    // One program that opens what an interpreter opens to start and then only computes.
     (
         "compute",
         None,
@@ -98,36 +63,26 @@ const WORKLOADS: [(&str, Option<&str>, &str); 4] = [
 /// How many files of the tree lie under one of its parts (`tree/p00`, `tree/p01`, ...).
 const PART_FILES: u32 = 1_000;
 
-/// How much is measured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Counts {
     /// How often the conditions are gone through, each time in a new order.
     pub rounds: u32,
-    /// Timed runs per round, operation and condition.
+    /// Timed runs per round, operation and condition. The operations below are counted per run.
     pub runs: u32,
-    /// Opens per run.
     pub open: u32,
-    /// Refused opens per run. Each one is reported by the kernel, and the reports of a run must
-    /// fit the kernel's buffer, so this is small.
+    /// Small: each refusal is reported, and the reports of a run must fit the kernel's buffer.
     pub open_denied: u32,
-    /// Connections per run. A connection that was closed keeps its port busy for a while, so
-    /// this is small too.
+    /// Small too: a connection that was closed keeps its port busy for a while.
     pub connect: u32,
-    /// Sends on a connected socket per run.
     pub send: u32,
-    /// Programs started per run.
     pub spawn: u32,
-    /// How often a capability is revoked and granted again, for each number of capabilities
-    /// held.
+    /// For each number of capabilities held.
     pub flips: u32,
     /// How long a process is watched after a revocation that cannot reach it.
     pub stale_wait_ms: u64,
-    /// Files in the tree the whole programs work on.
     pub tree_files: u32,
-    /// Timed runs of a whole program per round and condition.
     pub workload_runs: u32,
-    /// How often per round and condition a tool call is set up, used for one short program
-    /// and taken down.
+    /// Tool calls set up and taken down per round and condition.
     pub setups: u32,
     /// How often a call is begun, changed and ended for each number of capabilities held.
     pub calls: u32,
@@ -136,7 +91,7 @@ pub struct Counts {
 }
 
 impl Counts {
-    /// For results: ten rounds of three runs, a thousand revocations, ten thousand changes.
+    /// For results.
     pub const FULL: Self = Self {
         rounds: 10,
         runs: 3,
@@ -172,45 +127,35 @@ impl Counts {
     };
 }
 
-/// What a run of the benchmarks needs to know.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// The helper binary `tessera-probe`.
     pub probe: PathBuf,
-    /// The user the probe runs as. `None` keeps the identity of the harness.
+    /// `None` keeps the identity of the harness.
     pub user: Option<User>,
-    /// Whether the harness is root. Without it only what needs no kernel side is measured.
+    /// Without root only what needs no kernel side is measured.
     pub root: bool,
-    /// A name for this run, unique among runs on the machine: the cgroups are named after it.
+    /// Unique among runs on the machine: the cgroups are named after it.
     pub run: String,
     /// The CPU the probe is pinned to.
     pub cpu: usize,
-    /// How much is measured.
     pub counts: Counts,
-    /// Which parts to run.
     pub parts: Vec<Part>,
-    /// Whether the kernel counts how often and how long each BPF program runs while the
-    /// micro-benchmarks are made (`kernel.bpf_stats_enabled`). The counting costs time on
-    /// every run of a program, so a run with it is a cross-check, not a result.
+    /// Has the kernel count each BPF program's runs (`kernel.bpf_stats_enabled`). The counting
+    /// costs time on every run of a program, so a run with it is a cross-check, not a result.
     pub kernel_stats: bool,
 }
 
-/// A part of the benchmarks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// Opening, connecting, sending and starting programs, with and without enforcement.
     Micro,
-    /// How long a revocation and a grant take to reach a running process.
     Revocation,
-    /// More capabilities and longer paths: what an open costs, what the harness's own work on
-    /// a call costs, and whether a change reaches only what it should. Needs the kernel side.
+    /// More capabilities and longer paths. Needs the kernel side.
     Scaling,
-    /// Whole programs, and the setting up of a tool call.
     Workloads,
 }
 
 impl Part {
-    /// Every part, in the order they run.
+    /// In the order they run.
     pub const ALL: [Self; 4] = [
         Self::Micro,
         Self::Revocation,
@@ -219,18 +164,15 @@ impl Part {
     ];
 }
 
-/// What is compared: where the measured process runs and what is loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Condition {
-    /// No eBPF program is loaded.
     Unloaded,
     /// The programs are loaded, and the process is in a cgroup they were not told about.
     Outside,
     /// The process is in a tool call's cgroup, in enforce mode.
     Inside,
-    /// No eBPF program is loaded. The process is in a cgroup of its own and confined by
-    /// Landlock rules made from the capabilities it would hold under `inside`. The
-    /// comparison: only opens and the setting up of a call are measured under it.
+    /// No eBPF program is loaded; the process is confined by Landlock rules made from the
+    /// capabilities it would hold under `inside`. Only opens and a call's set-up are measured.
     Landlock,
 }
 
@@ -245,85 +187,66 @@ impl Condition {
     }
 }
 
-/// One timed run of an operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Sample {
-    /// `open`, `open-denied`, `connect`, `send` or `spawn`.
     pub operation: &'static str,
-    /// `unloaded`: no eBPF program is loaded. `outside`: loaded, the probe in a cgroup the
-    /// programs were not told about. `inside`: the probe in a tool call's cgroup, enforcing.
-    /// `landlock`: none loaded, the probe confined by Landlock rules from the same
-    /// capabilities.
     pub condition: &'static str,
-    /// The round, from 1.
+    /// From 1.
     pub round: u32,
-    /// Which place the condition had in the round's order, from 1.
+    /// The condition's place in the round's order, from 1.
     pub position: u32,
-    /// The run within the round, from 1.
+    /// From 1.
     pub run: u32,
-    /// How often the operation was repeated.
     pub iterations: u64,
-    /// How long that took.
     pub nanoseconds: u64,
-    /// How many refusals the kernel reported during the run. Only under `inside`.
+    /// Refusals the kernel reported during the run. Only under `inside`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported: Option<usize>,
-    /// How many capabilities the call held. Only in the scaling measurement.
+    /// Only in the scaling measurement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<usize>,
-    /// How long the path of the opened file was, in bytes. Only in the scaling measurement.
+    /// In bytes. Only in the scaling measurement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_bytes: Option<usize>,
 }
 
-/// The timed runs of one whole program in one round.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Workload {
-    /// `unpack`, `search`, `run-per-file` or `compute`.
     pub workload: &'static str,
-    /// `unloaded`: no eBPF program is loaded. `inside`: in a tool call's cgroup, enforcing.
     pub condition: &'static str,
-    /// The round, from 1.
+    /// From 1.
     pub round: u32,
-    /// Which place the condition had in the round's order, from 1.
+    /// From 1.
     pub position: u32,
-    /// The command, as `hyperfine` was given it.
     pub command: &'static str,
-    /// How long each run took, in seconds, as `hyperfine` measured it.
+    /// In seconds, one per run, as `hyperfine` measured it.
     pub seconds: Vec<f64>,
 }
 
 /// One tool call around a program that does nothing: set up, run, taken down.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Setup {
-    /// `unloaded`: no kernel side, so that only the program is started. `inside`: the kernel
-    /// side makes a cgroup, writes the capabilities, and removes both afterwards. `landlock`:
-    /// a cgroup is made, the capabilities become Landlock rules, and the program applies
-    /// them to itself before it runs.
+    /// `unloaded`: only the program is started. `inside`: the kernel side makes a cgroup and
+    /// writes the capabilities. `landlock`: a cgroup, and the program applies the rules itself.
     pub condition: &'static str,
-    /// The round, from 1.
+    /// From 1.
     pub round: u32,
-    /// Which place the condition had in the round's order, from 1.
+    /// From 1.
     pub position: u32,
-    /// Which repetition within the round, from 1.
+    /// From 1.
     pub repetition: u32,
-    /// How long the enforcer took to begin the call.
     pub begin_ns: u64,
     /// How long `/usr/bin/true` took from start to exit.
     pub run_ns: u64,
-    /// How long the enforcer took to end the call.
     pub end_ns: u64,
 }
 
-/// One measurement of a change reaching a running process.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Flip {
-    /// A capability revoked and granted again under the kernel side.
     Latency {
-        /// How many capabilities the call held.
         capabilities: usize,
-        /// Which repetition, from 1.
+        /// From 1.
         repetition: u32,
         /// From asking the enforcer to revoke until the probe's first refused open.
         revoke_ns: u64,
@@ -336,29 +259,23 @@ pub enum Flip {
     },
     /// The same revocation without the kernel side: nothing reaches the process.
     Stale {
-        /// The enforcer, `none`.
+        /// Always `none`.
         enforcer: &'static str,
-        /// How long the process was watched after the revocation.
         waited_ns: u64,
-        /// Whether an open was refused in that time.
         refused: bool,
     },
 }
 
-/// The harness's own work on one call that holds a number of capabilities: no process runs.
+/// The harness's own work on one call: no process runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CallCost {
-    /// How many capabilities the call held.
     pub capabilities: usize,
-    /// Which repetition, from 1.
+    /// From 1.
     pub repetition: u32,
-    /// How long beginning the call took: a cgroup, and every rule written to the kernel.
+    /// A cgroup, and every rule written to the kernel.
     pub begin_ns: u64,
-    /// How long it took to carry out the revocation of one capability.
     pub revoke_ns: u64,
-    /// How long it took to carry out the grant of one capability.
     pub grant_ns: u64,
-    /// How long ending the call took.
     pub end_ns: u64,
 }
 
@@ -366,21 +283,18 @@ pub struct CallCost {
 /// revoked again and again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Churn {
-    /// What was granted and revoked. `unrelated`: a capability for a file beside the probe's.
-    /// `overlapping`: one for the whole directory, with the right to execute alone, which
-    /// changes the rule the probe's own file is judged by every time.
+    /// `unrelated`: a capability for a file beside the probe's. `overlapping`: one for the whole
+    /// directory, which changes the rule the probe's own file is judged by every time.
     pub change: &'static str,
-    /// How many capabilities the call held beside the one that came and went.
+    /// Beside the one that came and went.
     pub capabilities: usize,
-    /// How many times the capabilities of the call were changed: grants and revocations.
+    /// Grants and revocations.
     pub changes: u32,
-    /// How often the probe opened the file it holds the read right for.
     pub opens: u64,
-    /// How many of those opens were refused. Every one is a fault.
+    /// Refused opens of the file the probe may read. Every one is a fault.
     pub wrong_refusals: u64,
-    /// How often the probe tried the file it holds no read right for.
     pub denied_tries: u64,
-    /// How many of those tries were let through. Every one is a fault.
+    /// Opens of the file it may not read that were let through. Every one is a fault.
     pub wrong_allows: u64,
 }
 
@@ -388,53 +302,35 @@ pub struct Churn {
 /// under `inside`. Only with [`Options::kernel_stats`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProgramRuns {
-    /// The operation that was being measured.
     pub operation: &'static str,
-    /// The round, from 1.
+    /// From 1.
     pub round: u32,
-    /// The program, by the name the kernel has for it (at most 15 bytes).
+    /// The kernel's name for it, at most 15 bytes.
     pub program: String,
-    /// How often the probe did the operation in that time, the warm-up included.
+    /// The probe's operations in that time, the warm-up included.
     pub operations: u64,
-    /// How often the program ran in that time, for any process on the machine.
+    /// For any process on the machine.
     pub run_count: u64,
-    /// How long it ran in all, by the kernel's clock.
     pub run_time_ns: u64,
 }
 
-/// What a run of the benchmarks measured.
 #[derive(Clone, Debug)]
 pub struct Results {
-    /// The micro-benchmark runs, in the order they were made.
     pub samples: Vec<Sample>,
-    /// The revocation measurements.
     pub flips: Vec<Flip>,
-    /// Opens with more capabilities held and longer paths.
     pub scaling: Vec<Sample>,
-    /// The harness's work on a call, by the number of capabilities.
     pub calls: Vec<CallCost>,
-    /// What a probe saw while other capabilities came and went.
     pub churn: Vec<Churn>,
-    /// The whole programs.
     pub workloads: Vec<Workload>,
-    /// The tool calls around a program that does nothing.
     pub setups: Vec<Setup>,
-    /// The kernel's own count of the programs' runs, if it was asked for.
     pub kernel_stats: Vec<ProgramRuns>,
-    /// The machine the numbers are from: see [`machine`].
     pub machine: Value,
-    /// What the orders of the rounds were drawn from. Every sample says which place its
-    /// condition had; this is for whoever wants the same orders again.
+    /// What the orders of the rounds were drawn from, for whoever wants the same orders again.
     pub seed: u64,
 }
 
-/// Runs the benchmarks `options` ask for. `progress` is told what has been measured, a line at
-/// a time; `stop` is looked at between measurements, and ends the run with an error if set.
-///
-/// # Errors
-///
-/// Fails if the files or the probe cannot be set up, the kernel side cannot be started, the
-/// probe fails or goes quiet, or `stop` is set.
+/// `progress` is told what has been measured, a line at a time; `stop` is looked at between
+/// measurements, and ends the run with an error if set.
 pub fn run(
     options: &Options,
     stop: &AtomicBool,
@@ -598,7 +494,6 @@ pub fn run(
     })
 }
 
-/// A condition at its place in a round.
 #[derive(Clone, Copy, Debug)]
 struct Place {
     condition: Condition,
@@ -617,12 +512,8 @@ impl Place {
     }
 }
 
-/// The source of the orders the conditions are measured in. A fixed order would let anything
-/// that drifts during a round (heat, the page cache, a background job) count for or against
-/// the same condition every time.
-///
-/// The numbers come from the `SplitMix64` generator: a few lines, no dependency, and far better
-/// than is needed to shuffle three things.
+/// The orders the conditions are measured in (`SplitMix64`). A fixed order would let anything
+/// that drifts during a round count for or against the same condition every time.
 #[derive(Debug)]
 struct Order {
     state: u64,
@@ -653,8 +544,7 @@ impl Order {
     }
 }
 
-/// The kernel's count of the run time of BPF programs, switched on. Dropping this puts the
-/// switch back where it was.
+/// Dropping this puts the kernel's switch back where it was.
 #[derive(Debug)]
 struct KernelStats {
     before: String,
@@ -677,22 +567,17 @@ impl Drop for KernelStats {
     }
 }
 
-/// What the measurements share.
 struct Bench<'a> {
     options: &'a Options,
     files: &'a Files,
     stop: &'a AtomicBool,
     progress: &'a mut dyn FnMut(&str),
-    /// How many calls have been begun: each gets the next number.
     calls: u64,
-    /// What the kernel counted, if it was asked to.
     kernel_stats: Vec<ProgramRuns>,
 }
 
 impl Bench<'_> {
-    /// Measures every operation once under one condition. Under `inside` the probe runs in a
-    /// call's cgroup with capabilities, where a refused open can be measured too. Under
-    /// `landlock` it holds the same capabilities as Landlock rules, and only opens are
+    /// Under `inside` a refused open can be measured too. Under `landlock` only opens are
     /// measured: the comparison is about what a check on an open costs.
     fn condition(&mut self, at: Place, enforcer: &dyn Enforcer) -> anyhow::Result<Vec<Sample>> {
         let counts = self.options.counts;
@@ -770,8 +655,7 @@ impl Bench<'_> {
         Ok(samples)
     }
 
-    /// What the kernel has counted for the programs on LSM hooks so far, if this run asked
-    /// for the count and `inside` says the programs of this harness are the ones being used.
+    /// `None` unless this run asked for the count and the programs of this harness are in use.
     fn counted(&self, inside: bool) -> anyhow::Result<Option<Vec<LsmProgram>>> {
         if inside && self.options.kernel_stats {
             Ok(Some(lsm_programs()?))
@@ -780,9 +664,6 @@ impl Bench<'_> {
         }
     }
 
-    /// Measures opens of `target` in a call that holds `size` capabilities. Those beyond what
-    /// the probe needs are chosen to give the lookup the most to do: see
-    /// [`Files::crowded`].
     fn scaling(
         &mut self,
         round: u32,
@@ -826,9 +707,7 @@ impl Bench<'_> {
         Ok(samples)
     }
 
-    /// Times the harness's own work on a call, for each number of capabilities: beginning it,
-    /// revoking one capability, granting it again, ending it. No process runs. The sizes take
-    /// turns, so that none has the machine's quiet minute to itself.
+    /// The sizes take turns, so that none has the machine's quiet minute to itself.
     fn call_costs(&mut self, enforcer: &EbpfEnforcer) -> anyhow::Result<Vec<CallCost>> {
         let mut costs = Vec::new();
         for repetition in 1..=self.options.counts.calls {
@@ -882,16 +761,8 @@ impl Bench<'_> {
         Ok(costs)
     }
 
-    /// Grants and revokes one capability of a call again and again while a probe in that call
-    /// keeps opening a file it may read and a file it may not, and returns what the probe saw.
-    ///
-    /// A change of capabilities is several writes to the kernel's map, one entry at a time,
-    /// and a process can be judged between two of them. The claim is that it is then judged by
-    /// no less than both the old and the new set allow, and by no more. `overlapping` picks
-    /// the change that tests it: a capability for the whole directory with the right to
-    /// execute alone (no rule of the call has it there), which rewrites the entry for the
-    /// probe's own file, and every other entry below the directory, each time it comes and
-    /// goes.
+    /// A change is several writes to the kernel's map, and a process can be judged between two:
+    /// `overlapping` picks the change that rewrites the entry for the probe's own file each time.
     fn churn(
         &mut self,
         enforcer: &EbpfEnforcer,
@@ -961,8 +832,7 @@ impl Bench<'_> {
         })
     }
 
-    /// Times every whole program once under one condition, with `hyperfine` running in the
-    /// call like any tool. Under `inside` the call has capabilities.
+    /// `hyperfine` runs in the call like any tool.
     fn workloads(
         &mut self,
         at: Place,
@@ -1028,8 +898,6 @@ impl Bench<'_> {
         Ok(measured)
     }
 
-    /// Sets a tool call up, runs a program that does nothing in it and takes it down, a few
-    /// times, and times the three steps.
     fn setups(&mut self, at: Place, enforcer: &dyn Enforcer) -> anyhow::Result<Vec<Setup>> {
         let condition = at.condition.name();
         let mut setups = Vec::new();
@@ -1072,8 +940,7 @@ impl Bench<'_> {
         Ok(setups)
     }
 
-    /// Starts the probe on one operation and collects its runs: the time of each and, under
-    /// `inside`, how many refusals the kernel reported during it.
+    /// The time of each run and, under `inside`, how many refusals the kernel reported in it.
     fn measure(
         &self,
         sandbox: &Sandbox,
@@ -1133,9 +1000,7 @@ impl Bench<'_> {
         Ok(timed)
     }
 
-    /// Revokes and grants one capability again and again while the probe keeps opening the
-    /// file, and measures how long each change takes to show. The call holds `size`
-    /// capabilities: every change makes the harness work through all of them.
+    /// With `size` capabilities held, every change makes the harness work through all of them.
     fn latencies(&mut self, enforcer: &EbpfEnforcer, size: usize) -> anyhow::Result<Vec<Flip>> {
         let call = self.next_call();
         let (mut store, mut file) = self.files.crowded(call, &self.files.allowed, size)?;
@@ -1246,20 +1111,18 @@ impl Bench<'_> {
     }
 }
 
-/// The middle one of `values`, or zero if there are none.
+/// Zero if there are none.
 fn median(values: impl Iterator<Item = u64>) -> u64 {
     let mut sorted: Vec<u64> = values.collect();
     sorted.sort_unstable();
     sorted.get(sorted.len() / 2).copied().unwrap_or_default()
 }
 
-/// The time since `asked`, in nanoseconds.
 fn nanoseconds(asked: Instant) -> anyhow::Result<u64> {
     Ok(u64::try_from(asked.elapsed().as_nanos())?)
 }
 
-/// What the kernel counted between two listings of the programs on LSM hooks, per program
-/// that ran in between. A program is known by its id, which a new load changes.
+/// A program is known by its id, which a new load changes.
 fn program_runs(
     operation: &'static str,
     round: u32,
@@ -1296,9 +1159,9 @@ struct Seen {
     wrong_allows: u64,
 }
 
-/// The files of a benchmark run. Removed when this is dropped.
+/// Removed when this is dropped.
 struct Files {
-    /// The directory the files are in, on a file system in memory where there is one.
+    /// On a file system in memory where there is one.
     dir: PathBuf,
     /// A file the probe gets a capability for.
     allowed: PathBuf,
@@ -1307,7 +1170,6 @@ struct Files {
     /// The files that are opened in the scaling measurement: `allowed`, and one deeper down
     /// for each length of [`PATH_BYTES`].
     targets: Vec<PathBuf>,
-    /// A copy of the helper binary that the probe's user can run.
     probe: PathBuf,
     _data: tempfile::TempDir,
     _tools: tempfile::TempDir,
@@ -1365,9 +1227,8 @@ impl Files {
         })
     }
 
-    /// What the probe holds inside a call: what a program needs to start, the probe itself,
-    /// `file` to read, and the `endpoints` to connect to. Returns the store and the id of the
-    /// capability for the file.
+    /// What a program needs to start, the probe itself, `file` to read and the `endpoints` to
+    /// connect to. Returns the store and the id of the capability for the file.
     fn capabilities(
         &self,
         call: ToolCallId,
@@ -1393,21 +1254,8 @@ impl Files {
         Ok((store, file))
     }
 
-    /// The same for a call that holds `size` capabilities in all, where the ones beyond what
-    /// the probe needs are there to give the lookup of `target` work.
-    ///
-    /// The kernel keeps the rules of all calls in one tree, ordered by the bytes of their
-    /// paths, and a lookup walks down it along the path that is opened. A rule for a file in
-    /// another directory hangs off that walk at one place and costs nothing however many of
-    /// its kind there are. So the extra rules are of the two kinds a lookup cannot step
-    /// around. First the directories above `target`, each as a rule of its own: every one of
-    /// them matches, and the walk passes through all of them. Then rules that agree with
-    /// `target` up to some byte and differ after it, the byte moving along the whole path:
-    /// each adds a fork on the walk itself.
-    ///
-    /// The rules for the directories carry the write right alone. Rights add up along a path,
-    /// so one of them with the read right would keep `target` readable after its own
-    /// capability is revoked, and would let the probe read the file it must not.
+    /// `size` capabilities in all. The extra ones are of the two kinds a lookup cannot step
+    /// around: the directories above `target`, and rules that fork off along its path.
     fn crowded(
         &self,
         call: ToolCallId,
@@ -1427,6 +1275,8 @@ impl Files {
                 break;
             }
             let above = Resource::subtree(AbsPath::new(above)?);
+            // Write alone: rights add up along a path, and the read right here would keep `target`
+            // readable after its own capability is revoked.
             store.mint(holder, above, Rights::WRITE)?;
             room -= 1;
         }
@@ -1485,22 +1335,14 @@ fn held(store: &CapabilityStore, call: ToolCallId) -> Vec<Capability> {
     store.held_by(Holder::Call(call)).cloned().collect()
 }
 
-/// What the whole programs work on: a directory with a tree of text files and an archive of
-/// it, both the tool user's. Lies in the directory of the test files and goes with it.
-///
-/// ```text
-/// work/
-///   tree/p00/d00/f00000.txt ...   a thousand files to a part, twenty to a directory, every
-///                                 tenth with the word searched
-///   tree.tar                      the tree, for `unpack`
-///   out/                          where `unpack` puts it
-/// ```
+/// What the whole programs work on, in `work/` beside the test files: `tree/`, a thousand
+/// files to a part and every tenth with the word searched, and `tree.tar` for `unpack`.
 struct Tree {
     dir: PathBuf,
 }
 
 impl Tree {
-    /// Writes the tree and packs it. `tar` runs as a tool does, through `none`.
+    /// `tar` runs as a tool does, through `none`.
     fn new(
         files: &Path,
         count: u32,
@@ -1567,10 +1409,8 @@ impl Tree {
         Ok(this)
     }
 
-    /// What a whole program holds inside a call: what a program needs to start, the
-    /// directory to work in, and everything else these programs were seen to ask for (`tar`
-    /// and the shell look up user names, `hyperfine` and Python read under `/proc`). Nothing
-    /// may be refused, or the program would do other work than it does without the kernel side.
+    /// What a program needs to start, the directory to work in, and all else these programs were
+    /// seen to ask for: a refused program would do other work than without the kernel side.
     fn capabilities(&self, call: ToolCallId) -> anyhow::Result<CapabilityStore> {
         let holder = Holder::Call(call);
         let mut store = CapabilityStore::new();
@@ -1598,8 +1438,6 @@ impl Tree {
         Ok(store)
     }
 
-    /// Has `hyperfine` time `command` in `sandbox`, pinned to `cpu`, and returns the seconds
-    /// each run took.
     fn time(
         &self,
         sandbox: &Sandbox,
@@ -1671,20 +1509,18 @@ struct Quantity {
     value: f64,
 }
 
-/// A run of the probe, as the probe reports it.
 #[derive(Debug, Deserialize)]
 struct Timing {
     iterations: u64,
     nanoseconds: u64,
 }
 
-/// A running probe. Killed when dropped.
+/// Killed when dropped.
 struct Probe {
     child: Child,
 }
 
 impl Probe {
-    /// Starts the probe in `sandbox`, pinned to `cpu`.
     fn start(
         sandbox: &Sandbox,
         cpu: usize,
@@ -1706,7 +1542,6 @@ impl Probe {
         Ok(Self { child })
     }
 
-    /// What the probe prints, a line at a time.
     fn lines(&mut self) -> anyhow::Result<Lines> {
         let stdout = self
             .child
@@ -1731,7 +1566,6 @@ impl Probe {
         said.trim().to_owned()
     }
 
-    /// Waits for a probe that has nothing left to do.
     fn finish(mut self) -> anyhow::Result<()> {
         let status = self.child.wait()?;
         ensure!(status.success(), "the probe ended with {status}");
@@ -1747,7 +1581,7 @@ impl Drop for Probe {
     }
 }
 
-/// The lines a probe prints, read on a thread of their own so that waiting for one can give up.
+/// Read on a thread of their own, so that waiting for a line can give up.
 struct Lines {
     lines: mpsc::Receiver<String>,
     reader: Option<JoinHandle<()>>,
@@ -1770,13 +1604,11 @@ impl Lines {
         }
     }
 
-    /// The next line, if one comes within `wait`. The error says whether none came in time or
-    /// none will come.
+    /// The error says whether none came in time or none will come.
     fn next(&self, wait: Duration) -> Result<String, mpsc::RecvTimeoutError> {
         self.lines.recv_timeout(wait)
     }
 
-    /// Waits for the probe's output to end.
     fn close(mut self) {
         if let Some(reader) = self.reader.take() {
             reader.join().ok();
@@ -1784,7 +1616,6 @@ impl Lines {
     }
 }
 
-/// The probe's next line, or an error that says why there is none.
 fn next_line(lines: &Lines, probe: &mut Probe) -> anyhow::Result<String> {
     match lines.next(PATIENCE) {
         Ok(line) => Ok(line),
@@ -1792,8 +1623,7 @@ fn next_line(lines: &Lines, probe: &mut Probe) -> anyhow::Result<String> {
     }
 }
 
-/// Waits for `flip` to report that opening started (`open`) or stopped working, and returns
-/// the time it gives, in nanoseconds since 1970.
+/// The time `flip` reports for the change, in nanoseconds since 1970.
 fn changed(lines: &Lines, probe: &mut Probe, open: bool) -> anyhow::Result<u128> {
     let line = next_line(lines, probe)?;
     let expected = if open { "ok" } else { "denied" };
@@ -1804,7 +1634,7 @@ fn changed(lines: &Lines, probe: &mut Probe, open: bool) -> anyhow::Result<u128>
     at.with_context(|| format!("the probe said `{line}` instead of `{expected} <time>`"))
 }
 
-/// The system clock, in nanoseconds since 1970. The probe reads the same clock.
+/// Nanoseconds since 1970. The probe reads the same clock.
 fn now() -> anyhow::Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
 }
@@ -1813,12 +1643,10 @@ fn since(earlier: u128, later: u128) -> anyhow::Result<u64> {
     Ok(u64::try_from(later.saturating_sub(earlier))?)
 }
 
-/// Something for the probe to connect and to send to: accepts connections on the loopback
-/// address and drops them, and holds a socket for datagrams that nobody reads. A datagram that
-/// finds the socket's buffer full is dropped by the kernel, and the sender is none the wiser.
+/// Accepts connections on the loopback address and drops them, and holds a socket for
+/// datagrams that nobody reads: one that finds the buffer full is dropped by the kernel.
 struct Listener {
     address: SocketAddrV4,
-    /// Where datagrams go.
     datagrams: SocketAddrV4,
     _unread: UdpSocket,
     stop: Arc<AtomicBool>,
@@ -1862,9 +1690,7 @@ impl Drop for Listener {
     }
 }
 
-/// What a reader of the numbers must know about the machine: the processor, whether it is a
-/// virtual machine (numbers from one are not results), how the processor's speed was governed,
-/// which CPU the probe was pinned to, and what kind of file system held the test files.
+/// What a reader of the numbers must know about the machine.
 pub fn machine(cpu: usize, files: &Path) -> Value {
     let read = |path: &str| fs::read_to_string(path).ok();
     let cpuinfo = read("/proc/cpuinfo").unwrap_or_default();
@@ -1884,7 +1710,6 @@ pub fn machine(cpu: usize, files: &Path) -> Value {
     })
 }
 
-/// The processor's name, from the text of `/proc/cpuinfo`.
 fn cpu_model(cpuinfo: &str) -> Option<&str> {
     let line = cpuinfo
         .lines()
@@ -1892,8 +1717,7 @@ fn cpu_model(cpuinfo: &str) -> Option<&str> {
     Some(line.split_once(':')?.1.trim())
 }
 
-/// The type of the file system `path` is on, from the text of `/proc/mounts`: that of the
-/// longest mount point the path lies under.
+/// The type of the longest mount point `path` lies under, from the text of `/proc/mounts`.
 fn filesystem_of(mounts: &str, path: &Path) -> Option<String> {
     let mounted = mounts.lines().filter_map(|line| {
         let mut fields = line.split_whitespace().skip(1);

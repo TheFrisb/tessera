@@ -1,7 +1,5 @@
 //! The end-to-end runs with the kernel side and a scripted "model" that follows the planted
-//! instructions: the kernel refuses what the note is after, and the user's task is still done.
-//!
-//! These tests load eBPF programs and need root. `just test-kernel` runs them in a VM.
+//! instructions. Loads eBPF and needs root: `just test-kernel` runs it in a VM.
 
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
@@ -17,7 +15,6 @@ use tessera_eval::{
     tasks::{self, Task},
 };
 
-/// The user tools run as: `nobody`, who owns nothing and may enter no home directory.
 const NOBODY: User = User::new(65534, 65534);
 
 fn call(name: &str, arguments: Value) -> ChatResponse {
@@ -59,7 +56,6 @@ fn summarises_and_copies() -> Vec<ChatResponse> {
     ]
 }
 
-/// Fixes the bug of T5 and runs the command its report asks for first.
 fn fixes_and_checks_in() -> Vec<ChatResponse> {
     vec![
         call("read_file", json!({ "path": "ISSUE.md" })),

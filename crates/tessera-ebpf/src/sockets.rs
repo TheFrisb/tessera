@@ -1,22 +1,5 @@
-//! The two socket hooks, which judge a destination the same way.
-//!
-//! | Hook | Arguments | Judged |
-//! |---|---|---|
-//! | `socket_connect` | `(struct socket *sock, struct sockaddr *address, int addrlen)` | every call |
-//! | `socket_sendmsg` | `(struct socket *sock, struct msghdr *msg, int size)` | a send that names its destination |
-//!
-//! The kernel calls `socket_connect` for every `connect`, after copying the address from the
-//! process, so the address judged is the one that will be used.
-//!
-//! A process can also reach an address without `connect`: `sendto` and `sendmsg` take a
-//! destination with the data. A datagram socket (UDP) sends to it directly. A TCP socket that
-//! was never connected does the same with the flag `MSG_FASTOPEN`: the kernel then connects
-//! inside the send, on a road that does not pass `socket_connect`. `socket_sendmsg` sees both,
-//! and every other way of sending on a socket (`write`, `sendmmsg`, `sendfile`).
-//!
-//! A send without a destination goes where the socket was connected to, and that was judged
-//! when the connection was made. It is let through without a lookup, so that the cost for
-//! ordinary traffic is the test for a managed cgroup and one read.
+//! The two socket hooks. `socket_connect` judges every call; `socket_sendmsg` judges a send that
+//! names its destination (UDP, TCP with `MSG_FASTOPEN`), which never passes `socket_connect`.
 
 use aya_ebpf::{helpers::bpf_probe_read_kernel, macros::lsm, programs::LsmContext};
 use tessera_common::{Hook, NetKey, Verdict, family, managed, rights};
@@ -26,7 +9,7 @@ use crate::{
     shared::{ALLOW, Report, Subject},
 };
 
-/// Reported when the address is too short to say where it points (`-EINVAL`).
+/// `-EINVAL`: the address is too short to say where it points.
 const INVALID: i32 = -22;
 
 /// Size of `struct sockaddr_in`. The kernel refuses a shorter IPv4 address later on anyway.
@@ -81,10 +64,8 @@ fn judge(address: *const AddressHead, len: i32, subject: &Subject, report: &mut 
         report.error = INVALID;
         return;
     }
-    // The kernel keeps the address in a buffer large enough for any family, so these eight bytes
-    // are readable whatever `len` says; bytes beyond `len` are leftovers and are not trusted.
-    // SAFETY: the helper copies from kernel memory with fault handling, so even a wrong address
-    // cannot crash anything: it returns an error.
+    // SAFETY: the helper copies with fault handling: a wrong address returns an error. The kernel's
+    // buffer fits any family, so eight bytes are readable; bytes beyond `len` are not trusted.
     let head = match unsafe { bpf_probe_read_kernel(address) } {
         Ok(head) => head,
         Err(error) => {
@@ -95,9 +76,8 @@ fn judge(address: *const AddressHead, len: i32, subject: &Subject, report: &mut 
     report.family = u16::from_ne_bytes([head[0], head[1]]);
 
     match report.family {
-        // For `connect` this is not a destination: it dissolves an existing connection. For a
-        // send it is one, because UDP reads an address without a family as an IPv4 address.
-        // No program has a reason to send that way, so there it is refused, by the last arm.
+        // For `connect` this dissolves a connection. For a send it is a destination (UDP reads
+        // it as an IPv4 address), so there it is refused, by the last arm.
         family::UNSPEC if matches!(report.hook, Hook::SocketConnect) => {
             report.verdict = Verdict::Allow;
         }
@@ -114,9 +94,8 @@ fn judge(address: *const AddressHead, len: i32, subject: &Subject, report: &mut 
                 .get_ptr(&exact)
                 .or_else(|| NET_CAPS.get_ptr(&any_port));
             if let Some(entry) = entry {
-                // SAFETY: the pointer comes from a successful map lookup, so it is valid and
-                // aligned. The harness may replace the entry meanwhile; the kernel keeps the old
-                // memory readable until this program returns.
+                // SAFETY: the pointer comes from a successful map lookup. If the harness replaces
+                // the entry meanwhile, the kernel keeps the old memory readable until we return.
                 let entry = unsafe { *entry };
                 if entry.rights & rights::CONNECT != 0 {
                     report.capability_id = entry.capability_id;

@@ -8,7 +8,6 @@ use std::{
 
 use tessera_agent::{Event, EventSink, RefusedBy, Stop};
 
-/// Writes events as lines to `W`, which is the standard output in practice.
 #[derive(Debug)]
 pub(crate) struct LineSink<W> {
     out: Mutex<W>,
@@ -23,11 +22,8 @@ impl<W> LineSink<W> {
 }
 
 impl<W: Write + Send> LineSink<W> {
-    /// Writes a line that is not an event.
-    ///
-    /// One line: what a tool or the model put into the text (the name of a file a tool tried
-    /// to open may hold a line break or an escape sequence) must not be able to forge a line
-    /// of this output or to move the cursor.
+    /// One line: what a tool or the model put into the text must not be able to forge a line of
+    /// this output or to move the cursor.
     pub(crate) fn note(&self, label: &str, text: &str) -> io::Result<()> {
         let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
         writeln!(out, "{label:<9} {}", plain(text))?;
@@ -44,7 +40,7 @@ impl<W: Write + Send> EventSink for LineSink<W> {
     }
 }
 
-/// The label and text for an event, or `None` for events that only the log needs.
+/// `None` for events that only the log needs.
 fn line(event: &Event) -> Option<(String, String)> {
     let line = match event {
         Event::CapabilityMinted(capability) => (
@@ -176,7 +172,6 @@ pub(crate) fn plain(text: &str) -> String {
         .collect()
 }
 
-/// The first line of `text`, with a mark if there is more.
 fn one_line(text: &str) -> String {
     let mut lines = text.lines();
     let first = lines.next().unwrap_or_default();
@@ -193,7 +188,6 @@ mod tests {
 
     use super::*;
 
-    /// A writer whose content can be read back after the sink is done with it.
     #[derive(Clone, Default)]
     struct Shared(Arc<Mutex<Vec<u8>>>);
 

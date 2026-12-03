@@ -1,9 +1,5 @@
-//! Field offsets read from the running kernel.
-//!
-//! The eBPF programs read a handful of fields of kernel structures. Where those fields sit differs
-//! between kernel versions and configurations. C programs solve this with CO-RE relocations, which
-//! the Rust compiler cannot emit yet. Instead, the harness looks the offsets up in the kernel's own
-//! type information (BTF) at startup and hands them to the programs before they are loaded.
+//! Field offsets of kernel structures, read from the kernel's type information (BTF) at
+//! startup and handed to the programs: the Rust compiler cannot emit CO-RE relocations yet.
 
 use std::path::Path;
 
@@ -12,63 +8,38 @@ use tessera_common::Hook;
 
 use crate::EnforcerError;
 
-/// Where the running kernel publishes its type information.
 pub(crate) const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 
-/// Byte offsets of the kernel structure fields the eBPF programs read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KernelOffsets {
-    /// Offset of `f_path` in `struct file`: the mount and directory entry the file was opened by.
     pub file_f_path: u64,
-    /// Offset of `f_flags` in `struct file`: the flags the file was opened with.
     pub file_f_flags: u64,
-    /// Offset of `mnt` in `struct path`: the mount the path is on.
     pub path_mnt: u64,
-    /// Offset of the embedded `mnt` in `struct mount`, the kernel's private view of a mount.
+    /// The embedded `mnt` in `struct mount`, the kernel's private view of a mount.
     pub mount_mnt: u64,
-    /// Offset of `mnt_ns` in `struct mount`: the mount namespace the mount belongs to, if any.
     pub mount_mnt_ns: u64,
-    /// Offset of `mnt_sb` in `struct vfsmount`: the superblock of the file system mounted.
     pub vfsmount_mnt_sb: u64,
-    /// Offset of `s_flags` in `struct super_block`: how the file system was mounted.
     pub super_block_s_flags: u64,
-    /// Offset of `msg_name` in `struct msghdr`: the destination a send names, if it names one.
     pub msghdr_msg_name: u64,
-    /// Offset of `msg_namelen` in `struct msghdr`: the length of that destination.
     pub msghdr_msg_namelen: u64,
-    /// Offset of `cgroups` in `struct task_struct`: the set of cgroups a process is in.
     pub task_struct_cgroups: u64,
-    /// Offset of `dfl_cgrp` in `struct css_set`: of those, the one in the unified hierarchy.
     pub css_set_dfl_cgrp: u64,
-    /// Offset of `kn` in `struct cgroup`: the cgroup's directory in the cgroup file system.
     pub cgroup_kn: u64,
-    /// Offset of `id` in `struct kernfs_node`: the number of that directory, which is the
-    /// cgroup id.
+    /// The number of the cgroup's directory, which is the cgroup id.
     pub kernfs_node_id: u64,
 }
 
 impl KernelOffsets {
-    /// Reads the offsets from the running kernel. Needs no privileges.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the kernel does not publish type information (it was built without
-    /// `CONFIG_DEBUG_INFO_BTF`) or if one of the structures lacks its field.
+    /// Needs no privileges. Fails on a kernel built without `CONFIG_DEBUG_INFO_BTF`.
     pub fn from_running_kernel() -> Result<Self, EnforcerError> {
         Self::from_btf_file(VMLINUX_BTF)
     }
 
-    /// Reads the offsets from a BTF file, for example one saved from another machine.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the file cannot be parsed as BTF or if one of the structures lacks its field.
     pub fn from_btf_file(path: impl AsRef<Path>) -> Result<Self, EnforcerError> {
         let path = path.as_ref();
         Self::from_btf(&open(path)?, path)
     }
 
-    /// Reads the offsets from type information that was read from `path`.
     pub(crate) fn from_btf(btf: &Btf, path: &Path) -> Result<Self, EnforcerError> {
         let offset = |structure, field| {
             field_offset(btf, structure, field)
@@ -93,7 +64,6 @@ impl KernelOffsets {
     }
 }
 
-/// Reads a file of type information.
 pub(crate) fn open(path: &Path) -> Result<Btf, EnforcerError> {
     Btf::from_file(path).map_err(|source| btf_error(path, source))
 }
@@ -105,11 +75,8 @@ fn btf_error(path: &Path, source: btf_rs::Error) -> EnforcerError {
     }
 }
 
-/// The hooks the programs attach to that the kernel described by `btf` does not have.
-///
-/// A kernel offers a hook to BPF programs as a function `bpf_lsm_<hook>`, and that is the name
-/// the loader looks up when it attaches a program. A kernel built without
-/// `CONFIG_SECURITY_PATH` has no `path_*` hooks, and so none of those functions.
+/// The hooks the kernel lacks: each is a function `bpf_lsm_<hook>`, the name the loader looks
+/// up. A kernel built without `CONFIG_SECURITY_PATH` has no `path_*` hooks.
 pub(crate) fn missing_hooks(btf: &Btf) -> Result<Vec<Hook>, btf_rs::Error> {
     let mut missing = Vec::new();
     for hook in Hook::ALL {
@@ -120,7 +87,6 @@ pub(crate) fn missing_hooks(btf: &Btf) -> Result<Vec<Hook>, btf_rs::Error> {
     Ok(missing)
 }
 
-/// Whether the kernel has a function called `name`.
 fn has_function(btf: &Btf, name: &str) -> Result<bool, btf_rs::Error> {
     let types = btf.resolve_types_by_name(name)?;
     Ok(types
@@ -128,7 +94,7 @@ fn has_function(btf: &Btf, name: &str) -> Result<bool, btf_rs::Error> {
         .any(|candidate| matches!(candidate, Type::Func(_))))
 }
 
-/// Byte offset of `field` in `struct structure`, or `None` if no such structure has that field.
+/// `None` if no such structure has that field.
 fn field_offset(btf: &Btf, structure: &str, field: &str) -> Result<Option<u64>, btf_rs::Error> {
     for candidate in btf.resolve_types_by_name(structure)? {
         let Type::Struct(candidate) = candidate else {
@@ -143,11 +109,8 @@ fn field_offset(btf: &Btf, structure: &str, field: &str) -> Result<Option<u64>, 
     Ok(None)
 }
 
-/// Bit offset of the member called `field`, searching anonymous structs and unions as well.
-///
-/// The kernel wraps members in anonymous unions freely: on current kernels `f_path` itself sits in
-/// one. In C the members of an anonymous struct or union belong to the enclosing structure, so the
-/// search has to look inside them.
+/// Searches anonymous structs and unions too: in C their members belong to the enclosing
+/// structure, and on current kernels `f_path` itself sits in one.
 fn member_bit_offset(
     btf: &Btf,
     structure: &Struct,

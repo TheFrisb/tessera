@@ -5,7 +5,6 @@ use std::{path::Path, time::Duration};
 use tessera_agent::resolve;
 use tessera_cap::{AbsPath, CapabilityId, Resource, Rights};
 
-/// What `/help` prints.
 pub(crate) const HELP: [&str; 8] = [
     "Type a task and press Enter. The commands:",
     "/grant <path> <rights>: rights are r, w, x in any combination. A path ending in /** is a \
@@ -23,36 +22,24 @@ pub(crate) const HELP: [&str; 8] = [
     "A grant or a revocation takes effect at once, also on a tool that is running.",
 ];
 
-/// One line of input, understood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Line {
-    /// Nothing but spaces.
     Empty,
-    /// A task for the agent.
     Prompt(String),
-    /// `/grant`: what is named, not yet looked up, the rights, and how long it lasts if not
-    /// until it is revoked.
+    /// What is named is not yet looked up. No lifetime means until it is revoked.
     Grant {
         target: String,
         rights: Rights,
         lifetime: Option<Duration>,
     },
-    /// `/allow`: grant what the kernel last refused.
     Allow,
-    /// `/revoke`.
     Revoke(CapabilityId),
-    /// `/revoke!`: revoke, and kill the tool call that held it.
     RevokeAndStop(CapabilityId),
     Help,
     Quit,
 }
 
-/// Reads a line of input.
-///
-/// # Errors
-///
-/// Fails, with a message for the user, if the line starts with a slash and is not a command
-/// written the way `/help` shows.
+/// The error is a message for the user.
 pub(crate) fn parse(line: &str) -> Result<Line, String> {
     let line = line.trim();
     if line.is_empty() {
@@ -121,11 +108,7 @@ fn lifetime(text: &str) -> Option<Duration> {
     (number > 0).then(|| Duration::from_secs(number.saturating_mul(seconds_each)))
 }
 
-/// Whether `rights` name a network resource (`true`) or a file (`false`).
-///
-/// # Errors
-///
-/// Fails if they name both: no resource is a file and a host at once.
+/// `true` for a network resource, `false` for a file. Fails if the rights name both.
 pub(crate) fn is_for_a_host(rights: Rights) -> Result<bool, String> {
     if rights == Rights::CONNECT {
         Ok(true)
@@ -136,15 +119,8 @@ pub(crate) fn is_for_a_host(rights: Rights) -> Result<bool, String> {
     }
 }
 
-/// The file or folder a `/grant` names.
-///
-/// The path is taken relative to the workspace, as the tools take theirs, and links and `..`
-/// are followed now: a capability names a file by the path the kernel will see. A path ending
-/// in `/**` means the folder and everything below it.
-///
-/// # Errors
-///
-/// Fails, with a message for the user, if the path cannot be followed or is too long.
+/// Relative to the workspace, with links and `..` followed now: a capability names a file by
+/// the path the kernel will see. A path ending in `/**` means the folder and all below it.
 pub(crate) fn file(workspace: &Path, target: &str) -> Result<Resource, String> {
     let (path, subtree) = match target.strip_suffix("/**") {
         Some("") => ("/", true),

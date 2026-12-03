@@ -1,8 +1,5 @@
-//! `tessera exec` with the kernel side: the whole system, from the command line to the hook.
-//!
-//! These tests load real eBPF programs and are ignored by default. Run them with
-//! `just test-kernel`, inside a throwaway virtual machine. They run as root, as the harness
-//! does; tool processes run as `nobody`.
+//! `tessera exec` with the kernel side. Ignored by default: run with `just test-kernel`, in a
+//! throwaway virtual machine. The tests run as root; tool processes run as `nobody`.
 
 #![expect(
     clippy::unwrap_used,
@@ -146,7 +143,6 @@ fn read_request(stream: &mut TcpStream) -> String {
     }
 }
 
-/// The cgroups of runs that still exist.
 fn leftover_cgroups() -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(CGROUP_ROOT) else {
         return Vec::new();
@@ -172,8 +168,6 @@ const HIDDEN_READ: &str = r#"{"tool_calls": [{"name": "run_shell", "arguments": 
 const SLEEP_TWICE: &str = r#"{"tool_calls": [{"name": "run_shell", "arguments": {"command": "setsid sleep 300 & sleep 300"}}]}"#;
 const DONE: &str = r#"{"text": "Done."}"#;
 
-/// A scripted task runs from the command line to the kernel and back, and the log shows
-/// it.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_scripted_task_runs_under_kernel_enforcement() {
@@ -205,8 +199,6 @@ fn a_scripted_task_runs_under_kernel_enforcement() {
     assert_eq!(leftover_cgroups(), Vec::<PathBuf>::new());
 }
 
-/// The comparison the thesis is about, in one run: the guard stops what it can read off the
-/// request, and the kernel stops what the guard cannot see.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn the_kernel_refuses_what_the_guard_cannot_see() {
@@ -297,9 +289,8 @@ fn without_the_kernel_side_the_hidden_read_succeeds() {
     }
 }
 
-/// Starts `tessera exec` on a task whose tool leaves a process in the background, in a
-/// session of its own, and waits until both run in the call's cgroup. Returns the harness and
-/// the processes of the call.
+/// Starts a task whose tool leaves a process in the background, in a session of its own, and
+/// waits until both run in the call's cgroup. Returns the harness and the call's processes.
 #[expect(
     clippy::zombie_processes,
     reason = "the caller waits for the harness; if the call never starts, the test fails"
@@ -346,9 +337,8 @@ fn alive(processes: &[u32]) -> Vec<u32> {
     processes.iter().filter(running).copied().collect()
 }
 
-/// Ctrl-C, `kill`, and a terminal window that is closed: each ends the harness the ordinary
-/// way, and with it everything the tool started, the process that left the shell's session
-/// included (once, only the first of the three did).
+/// Each ends the harness the ordinary way, and with it everything the tool started, the
+/// process that left the shell's session included.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn every_signal_that_asks_the_harness_to_end_stops_the_tools_and_removes_the_sandbox() {
@@ -370,8 +360,7 @@ fn every_signal_that_asks_the_harness_to_end_stops_the_tools_and_removes_the_san
     }
 }
 
-/// Root as the tool user has to be asked for: the kernel side does not confine a process that
-/// may mount.
+/// The kernel side does not confine a process that may mount.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn tools_do_not_run_as_root_unless_that_is_asked_for() {
@@ -402,9 +391,8 @@ fn tools_do_not_run_as_root_unless_that_is_asked_for() {
     assert!(asked.status.success(), "{}", text(&asked.stderr));
 }
 
-/// A harness that is killed can do nothing on its way out. The process its tool left in the
-/// background lives on, unconfined, until the next run of the harness starts: that run finds
-/// a cgroup nobody holds, kills what is in it and removes it.
+/// A killed harness can do nothing on its way out: the background process lives on,
+/// unconfined, until the next run finds a cgroup nobody holds, kills what is in it and removes it.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn what_a_killed_harness_leaves_is_cleared_away_by_the_next_run() {

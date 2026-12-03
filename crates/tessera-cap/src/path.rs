@@ -9,35 +9,18 @@ use tessera_common::PATH_KEY_LEN;
 
 use crate::CapError;
 
-/// An absolute path in the one spelling this crate accepts.
-///
-/// It starts at the root, has no `.` or `..` components, no doubled or trailing slash, and no NUL
-/// byte, and it is short enough for the kernel side to match in full. Checked once, here; every
-/// other piece of code relies on it.
-///
-/// What this type cannot check is whether the path is the *real* one. The kernel judges a file by
-/// its location after every symbolic link has been followed, so a capability must name that
-/// location. Resolving links needs the file system, which this crate does not touch: whoever
-/// builds an `AbsPath` from user input resolves it first.
+/// Absolute, no `.` or `..`, no doubled or trailing slash, no NUL, short enough for the kernel
+/// key. Not checked: that it is the real path. Whoever builds one resolves symbolic links first.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AbsPath(PathBuf);
 
 impl AbsPath {
-    /// Longest path a capability may name, in bytes.
-    ///
-    /// One less than the kernel side's key holds, because the stored pattern is the path plus one
-    /// more byte: a NUL for an exact match, a slash for a subtree.
+    /// In bytes. One less than the kernel side's key holds: the stored pattern adds a NUL (exact
+    /// match) or a slash (subtree).
     pub const MAX_LEN: usize = PATH_KEY_LEN - 1;
 
-    /// Checks `path` and brings it into the accepted spelling.
-    ///
-    /// Doubled slashes, `.` components and a trailing slash are dropped, because they never change
-    /// which file is meant.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the path is relative, contains `..` or a NUL byte, or is longer than
-    /// [`MAX_LEN`](Self::MAX_LEN) bytes.
+    /// Doubled slashes, `.` components and a trailing slash are dropped: they never change which
+    /// file is meant.
     pub fn new(path: impl AsRef<Path>) -> Result<Self, CapError> {
         let path = path.as_ref();
         if !path.has_root() {
@@ -64,37 +47,24 @@ impl AbsPath {
         Ok(Self(clean))
     }
 
-    /// The path.
     pub fn as_path(&self) -> &Path {
         &self.0
     }
 
-    /// The path as bytes, without a terminating NUL.
+    /// Without a terminating NUL.
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_os_str().as_bytes()
     }
 }
 
-/// How much a file capability covers, starting from its path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PathScope {
-    /// The file or directory at the path, and nothing else.
     Exact,
-    /// The directory at the path and everything inside it, at any depth.
     Subtree,
 }
 
-/// The byte patterns the kernel side matches for a file capability.
-///
-/// A pattern covers a file if it is a prefix of the file's path followed by a NUL byte.
-///
-/// | Capability | Patterns |
-/// |---|---|
-/// | exactly `/etc/hosts` | `"/etc/hosts\0"` |
-/// | subtree `/work` | `"/work/"` and `"/work\0"` |
-///
-/// The NUL and the slash are what keep `/work` from covering `/work-evil`: neither pattern is a
-/// prefix of that path.
+/// A pattern covers a file if it is a prefix of the file's path followed by a NUL: `"/work/"`
+/// and `"/work\0"` for the subtree `/work`, neither of which is a prefix of `/work-evil`.
 pub(crate) fn patterns(path: &AbsPath, scope: PathScope) -> Vec<Vec<u8>> {
     let bytes = path.as_bytes();
     let exact = [bytes, b"\0"].concat();
@@ -106,7 +76,6 @@ pub(crate) fn patterns(path: &AbsPath, scope: PathScope) -> Vec<Vec<u8>> {
     }
 }
 
-/// Whether a capability for `path` with `scope` covers the file at `target`.
 pub(crate) fn covers(path: &AbsPath, scope: PathScope, target: &[u8]) -> bool {
     let key = [target, b"\0"].concat();
     patterns(path, scope)

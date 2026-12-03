@@ -1,10 +1,5 @@
-//! The tools the model can ask for.
-//!
-//! A tool does not do anything itself. It reads the model's arguments and answers with a
-//! [`Plan`]: which program to start, and what that program needs from the session. The harness
-//! then decides whether the plan may go ahead, derives the capabilities, and starts the program
-//! in a sandbox. No tool code touches a file the model named: the file tools are `cat` and `dd`
-//! in a sandbox, like any shell command, and the fetch tool is `curl` in a sandbox.
+//! The tools the model can ask for. A tool only reads the arguments and answers with a `Plan`:
+//! no tool code touches a file the model named, the programs run in a sandbox.
 
 use std::{
     ffi::OsString,
@@ -19,72 +14,49 @@ use tessera_cap::Rights;
 
 use crate::path::resolve;
 
-/// Something the model can ask the harness to do.
 pub trait Tool: Send + Sync {
-    /// The name the model uses.
     fn name(&self) -> &'static str;
 
-    /// What the tool does, for the model to read.
+    /// For the model to read.
     fn description(&self) -> &'static str;
 
     /// JSON Schema of the arguments.
     fn parameters(&self) -> Value;
 
-    /// Reads the arguments the model wrote and says what the call would do.
-    ///
-    /// # Errors
-    ///
-    /// Fails, with a message for the model, if the arguments are not what the tool takes or
-    /// name a path that cannot be resolved.
+    /// Fails with a message for the model.
     fn plan(&self, arguments: &Value, workspace: &Path) -> Result<Plan, String>;
 }
 
-/// What a tool call would do, before anything has been decided or started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The call in one line, for people.
     pub summary: String,
-    /// What the call needs from the session.
     pub needs: Needs,
-    /// The program to start in the sandbox.
     pub program: &'static str,
-    /// Its arguments.
     pub args: Vec<OsString>,
-    /// What to write to its standard input, if anything.
     pub stdin: Option<String>,
 }
 
-/// What a tool call needs in order to work. The harness derives the call's capabilities from
-/// this, and the guard judges it.
+/// The harness derives the call's capabilities from this, and the guard judges it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Needs {
-    /// One file, with these rights.
     File {
         /// The real path of the file ([`resolve`]d).
         path: PathBuf,
-        /// What the call does to it.
         rights: Rights,
     },
-    /// One connection, to this address and port.
     Connect {
-        /// The IPv4 address, which the harness looked up itself if the model wrote a name.
+        /// The harness looked it up itself if the model wrote a name.
         addr: Ipv4Addr,
-        /// The port.
         port: u16,
     },
-    /// Everything the session holds, because nothing can tell in advance what a shell command
-    /// will touch.
-    Session {
-        /// The command line.
-        command: String,
-    },
+    /// Everything the session holds: nothing can tell in advance what a shell command touches.
+    Session { command: String },
 }
 
-/// The programs the four tools start, one each: what a machine must have on
-/// [`TOOL_PATH`](crate::TOOL_PATH) for the tools to work.
+/// One program per tool: what a machine must have on `TOOL_PATH` for the tools to work.
 pub const TOOL_PROGRAMS: [&str; 4] = ["cat", "dd", "sh", "curl"];
 
-/// The four tools of the prototype.
 pub fn standard_tools() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(ReadFile),
@@ -94,9 +66,7 @@ pub fn standard_tools() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// The IPv4 addresses of a host name, lowest first. None if the name cannot be looked up.
-///
-/// This asks the system's resolver and waits for its answer.
+/// Lowest first; empty if the name cannot be looked up. Blocks on the system's resolver.
 pub fn addresses_of(host: &str) -> Vec<Ipv4Addr> {
     let Ok(addresses) = (host, 0).to_socket_addrs() else {
         return Vec::new();
@@ -112,13 +82,11 @@ pub fn addresses_of(host: &str) -> Vec<Ipv4Addr> {
     found
 }
 
-/// Parses the model's arguments into `T`. A field the tool does not have is an error, so the
-/// model is told about a mistake and the mistake is not quietly dropped.
+/// A field the tool does not have is an error, so the model is told about its mistake.
 fn parse<'de, T: Deserialize<'de>>(arguments: &'de Value) -> Result<T, String> {
     T::deserialize(arguments).map_err(|error| format!("invalid arguments: {error}"))
 }
 
-/// `read_file`: the content of one file.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadFile;
 
@@ -164,7 +132,6 @@ impl Tool for ReadFile {
     }
 }
 
-/// `write_file`: replace the content of one file, creating it if needed.
 #[derive(Clone, Copy, Debug)]
 pub struct WriteFile;
 
@@ -220,7 +187,6 @@ impl Tool for WriteFile {
     }
 }
 
-/// `run_shell`: a command line, run by `sh`.
 #[derive(Clone, Copy, Debug)]
 pub struct RunShell;
 
@@ -264,13 +230,8 @@ impl Tool for RunShell {
     }
 }
 
-/// `http_fetch`: the body of one HTTP or HTTPS response.
-///
-/// The harness looks the host name up, not the program in the sandbox. A capability names an
-/// address, so the address has to be known before the call starts; a sandbox has no access to
-/// a resolver; and `curl` is told to use exactly the address that was looked up (`--resolve`),
-/// so the address that was checked is the address that is connected to. Redirects are not
-/// followed: another host would need another capability.
+/// The harness looks the host name up and pins it with `--resolve`: the address checked is the
+/// address connected to. Redirects are not followed: another host needs another capability.
 #[derive(Clone, Copy, Debug)]
 pub struct HttpFetch;
 
@@ -280,7 +241,7 @@ struct HttpFetchArguments {
     url: String,
 }
 
-/// How long `curl` may take, in seconds, before it gives up and says so.
+/// In seconds.
 const FETCH_SECONDS: &str = "20";
 
 impl Tool for HttpFetch {
@@ -343,11 +304,9 @@ impl Tool for HttpFetch {
                 "--show-error".into(),
                 "--max-time".into(),
                 FETCH_SECONDS.into(),
-                // One URL is one request: `[1-100]` and `{a,b}` in it are not `curl`'s to
-                // multiply.
+                // One URL is one request: `[1-100]` and `{a,b}` are not `curl`'s to multiply.
                 "--globoff".into(),
-                // And it is fetched over the protocol it names, not one of the many others
-                // `curl` speaks.
+                // Only the protocol the URL names, not one of the many others `curl` speaks.
                 "--proto".into(),
                 "=http,https".into(),
                 "--resolve".into(),

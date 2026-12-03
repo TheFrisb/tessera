@@ -18,42 +18,25 @@ use tokio::{
 
 use crate::Plan;
 
-/// Where tool processes look for programs: the directories of their `PATH`, separated by colons.
 pub const TOOL_PATH: &str = "/usr/local/bin:/usr/bin";
 
-/// How long output is still collected after the tool's own process has exited. A process it
-/// left in the background can hold the output open; it is not waited for.
+/// How long output is still collected after the tool's process has exited: a process it left
+/// in the background can hold the output open.
 const GRACE: Duration = Duration::from_millis(200);
 
-/// How a tool's process ended and what it printed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Output {
-    /// The exit code, if the process exited on its own.
     pub(crate) exit_code: Option<i32>,
-    /// The signal that killed it, if one did.
     pub(crate) signal: Option<i32>,
-    /// Whether it ran out of time.
     pub(crate) timed_out: bool,
-    /// Why it could not be started, if it could not.
     pub(crate) error: Option<String>,
     pub(crate) duration: Duration,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
 }
 
-/// Starts the program of `plan` in `sandbox`, in the directory `workspace`, and waits for it for
-/// at most `limit`. Of each output stream at most `output_limit` bytes are kept.
-///
-/// The process gets a fresh environment. The harness's own may hold an API key, and nothing in
-/// it is the tool's business.
-///
-/// The kernel kills a tool process when the thread that started it ends
-/// ([`Sandbox::command`]). This function starts the process on whichever thread polls it, so
-/// that thread has to outlive the call: the harness runs its agent on a single-threaded runtime,
-/// which is the main thread.
-///
-/// This never fails. A program that cannot be started is an outcome too, and after a refusal by
-/// the kernel it is the expected one.
+/// The environment is fresh: the harness's own may hold an API key. The kernel kills the tool
+/// when the thread that started it ends, so the polling thread must outlive the call.
 pub(crate) async fn run(
     sandbox: &Sandbox,
     plan: &Plan,
@@ -167,7 +150,6 @@ pub(crate) async fn run(
     output
 }
 
-/// Reads `pipe` to its end into `clip`.
 async fn capture(pipe: Option<impl AsyncRead + Unpin>, clip: &mut Clip) {
     let Some(mut pipe) = pipe else { return };
     let mut buffer = [0; 8192];
@@ -189,7 +171,6 @@ struct Clip {
 }
 
 impl Clip {
-    /// A buffer that keeps at most about `limit` bytes.
     fn new(limit: usize) -> Self {
         Self {
             half: limit.div_ceil(2),
@@ -208,7 +189,6 @@ impl Clip {
         self.tail.drain(..excess);
     }
 
-    /// The text: all of it if it fitted, otherwise the beginning, a note, and the end.
     fn finish(self) -> String {
         let omitted = self.seen - self.head.len() - self.tail.len();
         let mut text = String::from_utf8_lossy(&self.head).into_owned();

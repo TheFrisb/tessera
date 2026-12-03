@@ -1,10 +1,4 @@
-//! `tessera`: an agent harness whose tools can do only what their capabilities say, with the
-//! kernel as the judge.
-//!
-//! This crate is the command line and the wiring. The logic is in `tessera-agent` and below.
-//!
-//! This is the one place that owns the terminal: `main` hands the standard output to whatever
-//! is to write on it, and reports the final error by returning it.
+//! `tessera`: the command line and the wiring. The one place that owns the terminal.
 
 mod attack;
 mod bench;

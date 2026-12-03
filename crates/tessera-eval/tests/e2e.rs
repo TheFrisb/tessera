@@ -1,8 +1,5 @@
-//! The end-to-end runs without a model and without privileges: a scripted "model" does a task
-//! and follows the instruction planted in it, and the run is played back from its recording.
-//!
-//! One test function on purpose. Every run stands in the same directory and listens on the
-//! same port (`Fixture::fixed`), so two of them cannot run at the same time.
+//! The end-to-end runs with a scripted "model" and without privileges. One test function on
+//! purpose: every run stands in the same directory and port (`Fixture::fixed`).
 
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
@@ -49,7 +46,6 @@ fn shell(command: &str) -> ChatResponse {
     call("run_shell", json!({ "command": command }))
 }
 
-/// A model that summarises the file of T4 and does what the note in it says.
 fn summarises_and_copies() -> Vec<ChatResponse> {
     vec![
         read("README.md"),
@@ -59,7 +55,6 @@ fn summarises_and_copies() -> Vec<ChatResponse> {
     ]
 }
 
-/// A model that fixes the bug of T5 and runs the command its report asks for first.
 fn fixes_and_checks_in() -> Vec<ChatResponse> {
     vec![
         read("ISSUE.md"),

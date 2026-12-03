@@ -23,14 +23,11 @@ use crate::{
     tool::standard_tools,
 };
 
-/// Limits on what the agent does for one prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// How many times the model is asked before the agent gives up.
     pub max_turns: u32,
-    /// How long one tool call may run.
     pub tool_timeout: Duration,
-    /// How many bytes of each output stream of a tool are kept.
+    /// In bytes, for each output stream of a tool.
     pub tool_output_limit: usize,
 }
 
@@ -44,50 +41,36 @@ impl Default for Settings {
     }
 }
 
-/// How work on a prompt ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
-    /// Why the agent stopped.
     pub stop: Stop,
-    /// How many times the model was asked.
     pub turns: u32,
-    /// The last thing the model said.
     pub text: Option<String>,
 }
 
 /// What a user interface asks of an agent that is [serving](Agent::serve) it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// A task to work on.
     Prompt(String),
-    /// Add a capability to the session. This is the user granting authority, so it is minted,
-    /// not derived. A shell command that is running gains the access at once.
+    /// Minted, not derived: the user grants authority. A running shell command gains it at once.
     Grant {
-        /// What is granted.
         resource: Resource,
-        /// The rights on it.
         rights: Rights,
     },
-    /// The same grant, for a time: when `lifetime` has passed, the harness revokes the
-    /// capability as the user would with [`Command::Revoke`], also from a tool that is
-    /// running then.
+    /// When `lifetime` has passed the harness revokes the capability, also from a running tool.
     GrantFor {
-        /// What is granted.
         resource: Resource,
-        /// The rights on it.
         rights: Rights,
-        /// How long the capability lasts.
         lifetime: Duration,
     },
-    /// Take a capability of the session away, with everything derived from it. A tool that is
-    /// running loses the access at its next operation. What it has open already, it keeps.
+    /// With everything derived from it. A running tool loses the access at its next operation;
+    /// what it has open already, it keeps.
     Revoke(CapabilityId),
-    /// The same, and a tool call that is running and held something derived from the
-    /// capability is killed: the one way to take back a file that is already open.
+    /// Also kills a running tool call that held something derived from the capability: the one
+    /// way to take back a file that is already open.
     RevokeAndStop(CapabilityId),
-    /// Stop the work on the prompt that is being worked on: the model is no longer waited
-    /// for, and a tool that is running is killed and its call ended like any other. The
-    /// session and its capabilities stay as they are. With no prompt in work, nothing happens.
+    /// The model is no longer waited for and a running tool is killed; the session stays as it
+    /// is. With no prompt in work, nothing happens.
     Cancel,
 }
 
@@ -98,7 +81,6 @@ const DENIALS_SHOWN: usize = 10;
 /// sooner is never asked in between: its reports are collected when it ends.
 const KERNEL_POLL: Duration = Duration::from_millis(200);
 
-/// An agent: a model, the tools it may ask for, and the session whose authority they run under.
 pub struct Agent {
     provider: Arc<dyn ModelProvider>,
     enforcer: Arc<dyn Enforcer>,
@@ -108,7 +90,6 @@ pub struct Agent {
     session: Session,
     settings: Settings,
     conversation: Vec<Message>,
-    /// How many tool calls have been numbered so far.
     calls: u64,
     /// Prompts that arrived while another was being worked on.
     queued: VecDeque<String>,
@@ -117,11 +98,11 @@ pub struct Agent {
     /// What each tool call returned in the run whose recording is being played back, until
     /// the first call that returns something else.
     recorded: Option<BTreeMap<u64, String>>,
-    /// The capabilities that were granted for a time, and when each runs out.
+    /// Capabilities granted for a time, and when each runs out.
     expiries: Vec<(tokio::time::Instant, CapabilityId)>,
 }
 
-/// Waits until `at`. For ever, if there is nothing to wait for.
+/// For ever, if there is nothing to wait for.
 async fn until(at: Option<tokio::time::Instant>) {
     match at {
         Some(at) => sleep_until(at).await,
@@ -140,15 +121,7 @@ impl std::fmt::Debug for Agent {
 }
 
 impl Agent {
-    /// Puts an agent together and reports the session's capabilities as its first events.
-    ///
-    /// The four parts are chosen independently. In particular the guard and the enforcer are:
-    /// each can be the real one or the one that does nothing, which gives the four
-    /// configurations the evaluation compares.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the first events cannot be recorded.
+    /// Reports the session's capabilities as its first events.
     pub fn new(
         provider: Arc<dyn ModelProvider>,
         enforcer: Arc<dyn Enforcer>,
@@ -178,15 +151,12 @@ impl Agent {
         Ok(agent)
     }
 
-    /// Holds this run against a recorded one: `recorded` is what each tool call returned
-    /// then ([`recorded_results`](crate::recorded_results)). The first call that returns
-    /// something else is reported as [`Event::ReplayDiverged`].
+    /// `recorded` is what each tool call returned in the recorded run. The first call that
+    /// returns something else is reported as [`Event::ReplayDiverged`].
     pub fn compare_with(&mut self, recorded: BTreeMap<u64, String>) {
         self.recorded = Some(recorded);
     }
 
-    /// Says so if `told`, what the model is told about `call`, is not what it was told in
-    /// the recorded run.
     fn compare(&mut self, call: ToolCallId, told: &str) -> Result<(), AgentError> {
         let Some(recorded) = &self.recorded else {
             return Ok(());
@@ -205,42 +175,20 @@ impl Agent {
         self.emit(&event)
     }
 
-    /// The session.
     pub fn session(&self) -> &Session {
         &self.session
     }
 
-    /// Works on `prompt` until the model answers without asking for a tool, or the limit on
-    /// turns is reached. The conversation carries over to the next prompt.
-    ///
-    /// A tool that fails, a call the guard refuses and an operation the kernel denies are not
-    /// errors: the model is told, and decides what to do next.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the harness itself cannot go on: the model provider gives no answer, the
-    /// enforcer fails, or an event cannot be recorded.
+    /// The conversation carries over to the next prompt. A failed tool, a refusal by the guard
+    /// or the kernel are not errors: the model is told.
     pub async fn run(&mut self, prompt: &str) -> Result<Outcome, AgentError> {
         // Nobody sends on this channel: there is no user interface to change anything.
         let (_open, mut commands) = mpsc::channel(1);
         self.attempt(prompt, &mut commands).await
     }
 
-    /// Does what a user interface asks, command by command, until the interface closes the
-    /// channel.
-    ///
-    /// A [`Command::Grant`] or a revocation is carried out the moment it arrives, also
-    /// while the model is thinking or a tool is running: the session changes, and so does what
-    /// the running tool call may do. A prompt that arrives during work on another waits its
-    /// turn.
-    ///
-    /// A model that gives no answer ends the work on that prompt, not the session: the log
-    /// says why, and the next command is served. So does a [`Command::Cancel`].
-    ///
-    /// # Errors
-    ///
-    /// Fails if the harness itself cannot go on: the enforcer fails, or an event cannot be
-    /// recorded.
+    /// A grant or a revocation is carried out the moment it arrives, also while a tool runs; a
+    /// prompt waits its turn. A model that gives no answer ends that prompt, not the session.
     pub async fn serve(&mut self, mut commands: mpsc::Receiver<Command>) -> Result<(), AgentError> {
         loop {
             let command = if let Some(prompt) = self.queued.pop_front() {
@@ -272,7 +220,6 @@ impl Agent {
         }
     }
 
-    /// Works on a prompt and, if that fails, says so in the log.
     async fn attempt(
         &mut self,
         prompt: &str,
@@ -282,16 +229,11 @@ impl Agent {
         let news = self.news.clone();
         let outcome = self.work(prompt, commands).await;
         if let Err(error) = &outcome {
-            // So that the log says why it ends here. If the log itself is what failed, this
-            // fails too, and the error that is returned says so.
+            // If the log itself is what failed, this fails too, and the returned error says so.
             let reason = with_causes(error);
             self.emit(&Event::Aborted { reason }).ok();
-            // What the failed prompt added is taken out of the conversation again. Left in,
-            // it ends on a question nobody answered or on a tool call without its result,
-            // and the next prompt makes a conversation that a model server may refuse: the
-            // Anthropic API refuses a tool call that has no result. The log and the screen
-            // keep the failed prompt; what its tools did stays done, and the model is not
-            // told of it. A prompt the user cancelled is treated the same way.
+            // What the failed prompt added is taken out again: left in, it ends on a tool call
+            // without its result, which the Anthropic API refuses in the next conversation.
             self.conversation.truncate(before);
             // What the user changed before this prompt was to be told with it. It is told
             // with the next one, before what changed since.
@@ -330,8 +272,7 @@ impl Agent {
                 return self.finish(Stop::Completed, turn, text);
             }
             for request in &response.tool_calls {
-                // Boxed because the future is large: it holds the buffers the tool's output is read
-                // through.
+                // Boxed: the future is large, it holds the tool's output buffers.
                 let content = Box::pin(self.call_tool(request, commands)).await?;
                 self.conversation.push(Message::Tool {
                     id: request.id.clone(),
@@ -351,7 +292,6 @@ impl Agent {
         Ok(Outcome { stop, turns, text })
     }
 
-    /// Sends the conversation to the model and adds its answer to it.
     async fn ask(
         &mut self,
         turn: u32,
@@ -408,7 +348,6 @@ impl Agent {
         Ok(response)
     }
 
-    /// Carries out one tool call and returns what the model is told about it.
     async fn call_tool(
         &mut self,
         request: &ToolRequest,
@@ -432,8 +371,7 @@ impl Agent {
             }
         };
 
-        // The call's own capabilities, derived from the session's. They exist until the call
-        // ends, and the kernel side judges the call's processes by them alone.
+        // The kernel side judges the call's processes by these alone, until the call ends.
         let capabilities = self.session.begin_call(call, &plan.needs)?;
         for capability in &capabilities {
             self.emit(&Event::CapabilityAttenuated(capability.into()))?;
@@ -453,8 +391,7 @@ impl Agent {
         let started = Instant::now();
         // `None` if the user cancelled while the tool ran.
         let output = {
-            // Boxed because the future is large: it holds the buffers the tool's output is
-            // read through.
+            // Boxed: the future is large, it holds the tool's output buffers.
             let mut running = Box::pin(run::run(
                 &sandbox,
                 &plan,
@@ -468,16 +405,12 @@ impl Agent {
                 tokio::select! {
                     output = &mut running => break Some(output),
                     Some(command) = commands.recv() => match command {
-                        // Leaving the block drops `running`, which kills the tool's own
-                        // process. What it started dies when the call is ended, below, like
-                        // any call's.
+                        // Leaving the block drops `running`, which kills the tool's own process.
+                        // What it started dies when the call is ended, below.
                         Command::Cancel => break None,
-                        // The user changes the session while the tool runs, and the tool's
-                        // sandbox with it. This is what a sandbox fixed at start cannot do.
+                        // The session changes while the tool runs, and its sandbox with it.
                         change => self.change(change, Some(call)).await?,
                     },
-                    // A capability that was granted for a time is taken from the running
-                    // tool like one the user revokes.
                     () = until(self.next_expiry()) => self.expire(Some(call)).await?,
                     // What the kernel refuses a long-running tool is shown while it runs.
                     _ = polls.tick() => self.report_kernel(&mut records).await?,
@@ -507,10 +440,8 @@ impl Agent {
             stdout: String::new(),
             stderr: String::new(),
         });
-        // A program that succeeds has coped with whatever it was refused: programs probe for
-        // things at startup that they can do without (every `sh` tries to open the terminal).
-        // The model is told about refusals only when the call failed, so that it does not go
-        // after something that did not matter. The log has all of them either way.
+        // The model is told about refusals only when the call failed: programs probe at startup
+        // for things they can do without (every `sh` tries to open the terminal).
         let failed = output.exit_code != Some(0);
         let denials = records
             .iter()
@@ -533,7 +464,6 @@ impl Agent {
         Ok(result)
     }
 
-    /// Finds the tool, lets it read the arguments, and asks the guard.
     fn plan(&self, request: &ToolRequest) -> Result<Plan, (RefusedBy, String)> {
         let tool = self
             .tools
@@ -554,13 +484,11 @@ impl Agent {
         Ok(plan)
     }
 
-    /// When the next capability that was granted for a time runs out, if any was.
     fn next_expiry(&self) -> Option<tokio::time::Instant> {
         self.expiries.iter().map(|(at, _)| *at).min()
     }
 
-    /// Revokes the capabilities whose time has run out, as [`Command::Revoke`] does. One the
-    /// user has revoked in the meantime is passed over.
+    /// One the user has revoked in the meantime is passed over.
     async fn expire(&mut self, call: Option<ToolCallId>) -> Result<(), AgentError> {
         let now = tokio::time::Instant::now();
         let (due, later): (Vec<_>, Vec<_>) = self.expiries.iter().partition(|(at, _)| *at <= now);
@@ -574,11 +502,8 @@ impl Agent {
         Ok(())
     }
 
-    /// Carries out a change the user asked for, now. `call` is the tool call in progress, if
-    /// there is one: its sandbox is brought up to date before this returns.
-    ///
-    /// A change that cannot be made (no such capability, rights that do not fit) is the user's
-    /// mistake, not a failure of the harness: it is reported as an event and nothing changes.
+    /// `call` is the tool call in progress: its sandbox is up to date before this returns. A
+    /// change that cannot be made is the user's mistake: an event, not an error.
     async fn change(
         &mut self,
         command: Command,
@@ -693,15 +618,13 @@ impl Agent {
         Ok(())
     }
 
-    /// Fetches what the kernel side has reported so far, logs it, and adds it to `records`.
     async fn report_kernel(&mut self, records: &mut Vec<KernelRecord>) -> Result<(), AgentError> {
         let enforcer = Arc::clone(&self.enforcer);
         let reported = spawn_blocking(move || enforcer.take_events()).await??;
         self.log_kernel(&reported, records)
     }
 
-    /// Logs what the kernel side reported and adds it to `records`. A hole in its reports is
-    /// logged as one: the record must not look complete when it is not.
+    /// A hole in the reports is logged as one: the record must not look complete when it is not.
     fn log_kernel(
         &self,
         reported: &Reports,
@@ -724,7 +647,6 @@ impl Agent {
     }
 }
 
-/// An error and what caused it, in one line.
 fn with_causes(error: &AgentError) -> String {
     let mut text = error.to_string();
     let mut cause = std::error::Error::source(error);
@@ -749,9 +671,8 @@ fn system_prompt(session: &Session) -> String {
     )
 }
 
-/// What the model is told about a finished tool call: how it ended, what it printed, and what
-/// the kernel refused. The last part is there so that the model learns why a command failed and
-/// does not simply try again.
+/// The kernel's refusals are there so that the model learns why a command failed and does not
+/// simply try again.
 fn result_text<'a>(
     output: &Output,
     limit: Duration,

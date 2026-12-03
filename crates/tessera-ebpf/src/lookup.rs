@@ -14,20 +14,13 @@ use crate::{
     shared::{Report, Subject, count_lost, return_value},
 };
 
-/// Reported when working memory that should exist cannot be found (`-ENOMEM`).
+/// `-ENOMEM`: working memory that should exist cannot be found.
 const NO_MEMORY: i32 = -12;
 
-/// Decides whether `subject` may do to `target` what `report` says the operation needs, reports
-/// the decision, and returns what the hook must return.
-///
-/// `target` must be a `struct path *` the kernel handed to the hook, or the address of one
-/// embedded in such an argument: the verifier accepts nothing else for `bpf_d_path`.
-///
-/// Anything that goes wrong in here leaves the refusal the report starts with in place: fail
-/// closed.
+/// `target` must be a `struct path *` the kernel handed to the hook, or one embedded in such an
+/// argument: the verifier accepts nothing else for `bpf_d_path`. Any failure here fails closed.
 pub(crate) fn judge(target: *mut path, subject: &Subject, report: &mut Report) -> i32 {
-    // Working memory for this invocation alone, keyed by thread (see `SCRATCH`). The entry is
-    // created as a copy of the blank one, used, and removed again.
+    // Working memory for this invocation alone: a copy of the blank entry, removed again below.
     let Some(blank) = BLANK_SCRATCH.get_ptr(0) else {
         report.error = NO_MEMORY;
         return report.finish(subject);
@@ -51,17 +44,14 @@ pub(crate) fn judge(target: *mut path, subject: &Subject, report: &mut Report) -
     result
 }
 
-/// Resolves the path of `target`, looks up what the cgroup holds on it, decides, and reports.
 fn judge_with(
     target: *mut path,
     subject: &Subject,
     report: &mut Report,
     scratch: *mut Scratch,
 ) -> i32 {
-    // SAFETY: `scratch` is valid, and `path` has `PATH_BUF_LEN` writable bytes. On success the
-    // helper writes the NUL-terminated path at the start of the buffer and returns its length
-    // including the NUL; on failure it returns a negative errno. The verifier checks that
-    // `target` points at a `struct path`.
+    // SAFETY: `scratch` is valid and `path` has `PATH_BUF_LEN` writable bytes. The verifier checks
+    // `target`. The helper returns the length including the NUL, or a negative errno.
     let resolved = unsafe {
         bpf_d_path(
             target,
@@ -75,9 +65,8 @@ fn judge_with(
         report.error = resolved as i32;
     } else {
         path_len = resolved as u32;
-        // SAFETY: `scratch` is valid. `key` and the first bytes of `path` lie next to each other
-        // and together have the size and layout of the trie's key (see `Scratch`), so the
-        // reference covers initialised memory inside the map value.
+        // SAFETY: `scratch` is valid. `key` and the start of `path` are adjacent and have the
+        // layout of the trie's key (see `Scratch`), so the reference covers initialised memory.
         let key = unsafe {
             (*scratch).key.prefix_bits = path_key_prefix_bits(path_len);
             (*scratch).key.cgroup_id = subject.cgroup_id.to_ne_bytes();

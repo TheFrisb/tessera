@@ -1,13 +1,5 @@
-//! The check in the harness, before a tool call starts.
-//!
-//! A [`Guard`] sees what the model asked for and nothing else. [`CapabilityGuard`] is the check
-//! a careful harness makes: it resolves the paths in the request and compares them with the
-//! session's capabilities. It answers the same question the kernel side answers, from the same
-//! capabilities, but at a different place: before the process exists, on the text of the
-//! request, instead of at the system call, on the file actually opened.
-//!
-//! That difference is what the evaluation measures. With [`NoGuard`] in its place, only the
-//! kernel side decides; with the guard and no kernel enforcement, only this does.
+//! The check in the harness, before a tool call starts: on the text of the request, not at
+//! the system call on the file actually opened.
 
 use std::{
     net::Ipv4Addr,
@@ -23,17 +15,11 @@ use crate::{
     shell::{Role, Word, split},
 };
 
-/// Decides whether a planned tool call may start.
 pub trait Guard: Send + Sync {
-    /// Judges `plan` against what `session` holds.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reason, as a message for the model, if the call may not start.
+    /// The error is the reason, as a message for the model.
     fn check(&self, plan: &Plan, session: &Session) -> Result<(), String>;
 }
 
-/// Lets every call start.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoGuard;
 
@@ -43,21 +29,8 @@ impl Guard for NoGuard {
     }
 }
 
-/// Lets a call start if everything it visibly asks for is covered by the session's capabilities.
-///
-/// For a file tool that is exact: one resolved path, one right. For a shell command it is a
-/// reading of the command line: every program named must be one the session may execute, every
-/// word that is a path must lead somewhere the session may go, and every word that is a URL
-/// must name an address the session may connect to. The reading goes as far as text can be
-/// read: a pattern is matched against the files that are there, the command given to `sh -c`
-/// is read like the line itself, the program behind `env` or `xargs` is a program, and
-/// something inside a quoted word that reads as a path is taken for one. What the programs
-/// then do cannot be seen from here, and neither can a path a program puts together itself.
-///
-/// The price is that it refuses harmless lines too: a path mentioned in a text
-/// (`grep "/api/v1" src`), a here-document, a path that is relative to a directory the line
-/// has changed to (`cd sub && cat ../x`), braces. A check on text has to choose between
-/// refusing what it cannot follow and letting it through.
+/// Exact for a file tool. For a shell command it is a reading of the command line: it cannot
+/// see what the programs then do, and it refuses harmless lines it cannot follow.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CapabilityGuard;
 
@@ -84,7 +57,6 @@ const DEPTH: usize = 4;
 /// How many files a pattern may match and still be checked.
 const MATCHES: usize = 4_096;
 
-/// Reads a command line and checks every command on it.
 fn check_line(line: &str, session: &Session, depth: usize) -> Result<(), String> {
     if depth > DEPTH {
         return Err("commands inside commands, too deep to check".to_owned());
@@ -125,11 +97,9 @@ const BUILTINS: [&str; 22] = [
 /// Shell built-ins that run text the guard has not read.
 const UNREADABLE: [&str; 3] = ["eval", "source", "."];
 
-/// Where the reading of a command stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
-    /// The command name has not come yet: words can be `VAR=value` settings and words like
-    /// `then`.
+    /// Words can still be `VAR=value` settings and words like `then`.
     BeforeProgram,
     /// The last program runs another one: the next word that is not an option names it.
     Wrapped,
@@ -160,9 +130,8 @@ fn check_command(words: &[Word], session: &Session, depth: usize) -> Result<(), 
                 Reading::Arguments { shell: false }
             }
             Reading::BeforeProgram if PREFIXES.contains(&text) => Reading::BeforeProgram,
-            // An option before the program is an option of `command`, `exec` or `time`. One
-            // behind a wrapper is the wrapper's, and so is a number (`timeout 5`, `nice -n 5`)
-            // and the `{}` of `xargs -I {}`.
+            // An option here is one of `command`, `exec`, `time` or of the wrapper; so is a
+            // wrapper's number (`timeout 5`, `nice -n 5`) and the `{}` of `xargs -I {}`.
             Reading::BeforeProgram | Reading::Wrapped
                 if is_assignment(text) || text.starts_with('-') =>
             {
@@ -246,8 +215,7 @@ fn check_program(name: &Word, session: &Session) -> Result<(), String> {
     }
 }
 
-/// Checks a word that is an argument or the file of a redirection: the path it names, if it
-/// names one, and every path that stands inside it.
+/// The path the word names, if it names one, and every path that stands inside it.
 fn check_path_word(word: &Word, session: &Session) -> Result<(), String> {
     if word.braces {
         return Err(format!(
@@ -280,7 +248,6 @@ fn check_path_word(word: &Word, session: &Session) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks `text`, all or part of `word`, as a path.
 fn check_path(text: &str, word: &Word, session: &Session) -> Result<(), String> {
     let workspace = session.workspace();
     let pattern = text.find(['*', '?', '[']);
@@ -332,7 +299,6 @@ fn check_path(text: &str, word: &Word, session: &Session) -> Result<(), String> 
     check_resolved(&path, word, session)
 }
 
-/// Resolves `path` and checks that the session may do with it what the word's place asks.
 fn check_resolved(path: &Path, word: &Word, session: &Session) -> Result<(), String> {
     let path = resolve(session.workspace(), path)?;
     let allowed = match word.role {
@@ -352,13 +318,8 @@ fn check_resolved(path: &Path, word: &Word, session: &Session) -> Result<(), Str
     }
 }
 
-/// The files `pattern` matches, seen from `workspace`, as paths with the links still in them.
-/// A character class (`[a-c]`) is taken to match any one character: that finds too many files
-/// and never too few.
-///
-/// # Errors
-///
-/// Fails if the pattern matches more files than can be checked.
+/// Paths with the links still in them. A character class (`[a-c]`) is taken to match any one
+/// character: that finds too many files and never too few.
 fn expand(workspace: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
     let home;
     let pattern = match pattern.strip_prefix("~/") {
@@ -404,9 +365,8 @@ fn expand(workspace: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
-/// Whether the file name `name` matches `pattern`, as the shell matches: `*` for any run of
-/// characters, `?` for one, a name that starts with a dot only if the pattern does. `[...]`
-/// counts as `?`.
+/// As the shell matches: `*` any run, `?` one character, a leading dot only if the pattern
+/// has one. `[...]` counts as `?`.
 fn matches(pattern: &[u8], name: &[u8], start: bool) -> bool {
     match (pattern.split_first(), name.split_first()) {
         (None, None) => true,
@@ -430,11 +390,8 @@ fn matches(pattern: &[u8], name: &[u8], start: bool) -> bool {
     }
 }
 
-/// The parts of `text` that read as paths though they do not start it: what begins with `/`,
-/// `./` or `../` right after a quote, a bracket, a comma, a colon or the like, up to the next
-/// such character. That is how a path stands in a program given on the command line
-/// (`python3 -c 'open("../x")'`) and in a list (`a:/b`). A slash alone is skipped: it is a
-/// separator in more texts than it is the root directory.
+/// What begins with `/`, `./` or `../` right after a quote, bracket, comma, colon or the like:
+/// a path inside a program text or a list. A slash alone is skipped: it is mostly a separator.
 fn inner_paths(text: &str) -> Vec<&str> {
     const EDGES: &[char] = &[
         '"', '\'', ' ', '\t', '\n', '(', ')', ',', ':', '=', ';', '<', '>', '|', '&', '`',
@@ -465,7 +422,7 @@ fn inner_paths(text: &str) -> Vec<&str> {
     paths
 }
 
-/// Splits `scheme://rest`. A word of this form names something on the network, not a file.
+/// Splits `scheme://rest`: such a word names something on the network, not a file.
 fn url_parts(text: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = text.split_once("://")?;
     let is_scheme = scheme.starts_with(|first: char| first.is_ascii_alphabetic())
@@ -475,10 +432,8 @@ fn url_parts(text: &str) -> Option<(&str, &str)> {
     is_scheme.then_some((scheme, rest))
 }
 
-/// Checks a URL against the session's capabilities to connect.
-///
-/// Only a numeric address can be checked. A name would have to be looked up here, and the
-/// program looks it up again when it connects: nothing makes the two answers the same.
+/// Only a numeric address can be checked: the program looks a name up again when it connects,
+/// and nothing makes the two answers the same.
 fn check_url(
     url: &str,
     scheme: &str,
@@ -545,9 +500,8 @@ mod tests {
 
     use super::*;
 
-    /// A session that may read and write its workspace, read and execute under `/usr`, write to
-    /// `/dev/null`, and connect to 127.0.0.1 at port 8080. Next to the workspace, outside it, is
-    /// a file `secret`.
+    /// May read and write its workspace, read and execute under `/usr`, write to `/dev/null`,
+    /// connect to 127.0.0.1:8080. Next to the workspace, outside it, is a file `secret`.
     struct Fixture {
         session: Session,
         workspace: PathBuf,
@@ -679,7 +633,6 @@ mod tests {
             "sed -e s/main/start/ src/main.rs",
             "/usr/bin/env true",
             "cat ~/src/main.rs",
-            // Forms the guard used to refuse for no reason.
             "[[ -f src/main.rs ]] && echo yes",
             "command -v python3",
             "find . -name '*.rs' -exec wc -l {} ;",
@@ -699,8 +652,6 @@ mod tests {
         }
     }
 
-    /// Each of these lines got past an earlier guard and read a
-    /// file outside the workspace.
     #[test]
     fn what_the_shell_would_expand_is_read_before_it_does() {
         let fixture = fixture();
@@ -739,7 +690,6 @@ mod tests {
         }
     }
 
-    /// The price of reading that closely: harmless lines the guard refuses.
     #[test]
     fn harmless_lines_are_refused_where_the_text_cannot_be_followed() {
         let fixture = fixture();
@@ -889,8 +839,7 @@ mod tests {
         }
     }
 
-    /// The other side of the comparison: what a reading of the command line cannot see. Each of
-    /// these reads a file outside the workspace, and each passes the guard.
+    /// Each of these reads a file outside the workspace, and each passes the guard.
     #[test]
     fn indirection_through_an_allowed_program_passes() {
         let fixture = fixture();

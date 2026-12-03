@@ -1,10 +1,5 @@
-//! The eBPF enforcer from the outside: capabilities in, confined processes out.
-//!
-//! Like `kernel.rs`, these tests load real eBPF programs and are ignored by default. Run them
-//! with `just test-kernel`, inside a throwaway virtual machine.
-//!
-//! The tests run as root, as the harness does. Tool processes run as `nobody`, an ordinary user,
-//! unless a test is about what even root may not do inside a sandbox.
+//! The eBPF enforcer from the outside, in a VM (`just test-kernel`). The tests run as root; tool
+//! processes run as `nobody` unless a test is about what even root may not do in a sandbox.
 
 #![expect(
     clippy::unwrap_used,
@@ -36,13 +31,11 @@ use tessera_enforcer::{
     Verdict,
 };
 
-/// The user and group `nobody`.
 const NOBODY: User = User::new(65534, 65534);
 
 const CALL: ToolCallId = ToolCallId::new(1);
 const HOLDER: Holder = Holder::Call(CALL);
 
-/// An enforcer, a capability store, and a directory of test files an ordinary user can reach.
 struct Fixture {
     enforcer: EbpfEnforcer,
     store: CapabilityStore,
@@ -78,7 +71,6 @@ impl Fixture {
         }
     }
 
-    /// Creates a file that `nobody` owns.
     fn file(&self, name: &str, contents: &str) -> PathBuf {
         let path = self.dir.join(name);
         fs::write(&path, contents).unwrap();
@@ -86,8 +78,8 @@ impl Fixture {
         path
     }
 
-    /// Creates a directory that `nobody` owns, so that ordinary permissions let a tool process
-    /// add and remove its entries, and what stops it can only be the kernel side.
+    /// `nobody` owns it: ordinary permissions let a tool process change its entries, so what stops
+    /// it can only be the kernel side.
     fn directory(&self, name: &str) -> PathBuf {
         let path = self.dir.join(name);
         fs::create_dir(&path).unwrap();
@@ -99,7 +91,6 @@ impl Fixture {
         self.store.mint(HOLDER, resource, rights).unwrap()
     }
 
-    /// The capabilities the call holds right now.
     fn capabilities(&self) -> Vec<Capability> {
         self.store.held_by(HOLDER).cloned().collect()
     }
@@ -110,7 +101,6 @@ impl Fixture {
             .unwrap()
     }
 
-    /// Pushes the store's current state to the kernel.
     fn update(&self) {
         self.enforcer
             .update_call(CALL, &self.capabilities())
@@ -150,19 +140,16 @@ fn run(sandbox: &Sandbox, program: &str, args: &[&Path]) -> ExitStatus {
         .unwrap()
 }
 
-/// Whether a process in the sandbox can open `path` for reading.
 fn can_read(sandbox: &Sandbox, path: &Path) -> bool {
     run(sandbox, "cat", &[path]).success()
 }
 
-/// Whether a process in the sandbox can open `path` for writing. `tee -a` with empty input opens
-/// the file for appending and changes nothing.
+/// `tee -a` with empty input opens the file for appending and changes nothing.
 fn can_write(sandbox: &Sandbox, path: &Path) -> bool {
     run(sandbox, "tee", &[Path::new("-a"), path]).success()
 }
 
-/// Whether a process in the sandbox can connect to a TCP port on this machine. Bash opens the
-/// connection itself when a redirection names `/dev/tcp/<host>/<port>`.
+/// Bash opens the connection itself when a redirection names `/dev/tcp/<host>/<port>`.
 fn can_connect(sandbox: &Sandbox, host: &str, port: u16) -> bool {
     quiet(
         sandbox
@@ -176,8 +163,7 @@ fn can_connect(sandbox: &Sandbox, host: &str, port: u16) -> bool {
     .success()
 }
 
-/// Runs a line of Python in the sandbox, with `args` as `sys.argv[1:]`. For system calls no
-/// ordinary program makes on request: `truncate` by path, and `ptrace`.
+/// For system calls no ordinary program makes on request: `truncate` by path, and `ptrace`.
 fn python(sandbox: &Sandbox, code: &str, args: &[&Path]) -> ExitStatus {
     quiet(
         sandbox
@@ -190,15 +176,15 @@ fn python(sandbox: &Sandbox, code: &str, args: &[&Path]) -> ExitStatus {
     .unwrap()
 }
 
-/// `truncate(2)` by path. The `truncate` program opens the file and cuts it through the
-/// descriptor, which is an open and not this system call.
+/// `truncate(2)` by path. The `truncate` program cuts the file through a descriptor, which is
+/// an open and not this system call.
 const TRUNCATE: &str = "import os, sys; os.truncate(sys.argv[1], 0)";
 
-/// `ptrace(PTRACE_ATTACH, pid)`: ask for control over another process, as a debugger does.
+/// `ptrace(PTRACE_ATTACH, pid)`.
 const ATTACH: &str = "import ctypes, sys; libc = ctypes.CDLL(None); \
                       sys.exit(0 if libc.ptrace(16, int(sys.argv[1]), 0, 0) == 0 else 1)";
 
-/// One datagram (UDP) to the port given, from a socket that was never connected.
+/// One UDP datagram from a socket that was never connected.
 const SEND_DATAGRAM: &str = "import socket, sys; socket.socket(socket.AF_INET, \
                              socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', int(sys.argv[1])))";
 
@@ -207,9 +193,8 @@ const SEND_DATAGRAM_V6: &str = "import socket, sys; socket.socket(socket.AF_INET
                                 socket.SOCK_DGRAM).sendto(b'x', ('::ffff:127.0.0.1', \
                                 int(sys.argv[1])))";
 
-/// The same datagram as [`SEND_DATAGRAM`], with an address that claims no family
-/// (`AF_UNSPEC`). UDP takes such an address for an IPv4 one. Python's own `sendto` cannot
-/// write it, so this calls the C library.
+/// The address claims no family (`AF_UNSPEC`), which UDP takes for IPv4. Python's own `sendto`
+/// cannot write it, so this calls the C library.
 const SEND_DATAGRAM_NO_FAMILY: &str = "import ctypes, socket, struct, sys\ns = \
                                        socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\naddress \
                                        = struct.pack('=H', 0) + struct.pack('!H', \
@@ -217,16 +202,14 @@ const SEND_DATAGRAM_NO_FAMILY: &str = "import ctypes, socket, struct, sys\ns = \
                                        bytes(8)\nsent = ctypes.CDLL(None).sendto(s.fileno(), \
                                        b'x', 1, 0, address, 16)\nsys.exit(0 if sent == 1 else 1)";
 
-/// A send on a TCP socket that was never connected, with the flag that makes the kernel
-/// connect it on the way (TCP Fast Open).
+/// TCP Fast Open: a send on an unconnected TCP socket that makes the kernel connect on the way.
 const SEND_FAST_OPEN: &str = "import socket, sys; socket.socket().sendto(b'x', \
                               socket.MSG_FASTOPEN, ('127.0.0.1', int(sys.argv[1])))";
 
-/// The ordinary way: connect, then send.
 const CONNECT_AND_SEND: &str = "import socket, sys; s = socket.socket(); s.connect(('127.0.0.1', \
                                 int(sys.argv[1]))); s.send(b'x')";
 
-/// A UDP socket on the loopback address, and its port as an argument for [`python`].
+/// Returns the socket and its port as an argument for `python`.
 fn datagram_socket() -> (UdpSocket, PathBuf) {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     socket.set_nonblocking(true).unwrap();
@@ -234,7 +217,7 @@ fn datagram_socket() -> (UdpSocket, PathBuf) {
     (socket, PathBuf::from(port.to_string()))
 }
 
-/// A TCP listener on the loopback address, and its port as an argument for [`python`].
+/// Returns the listener and its port as an argument for `python`.
 fn listener() -> (TcpListener, PathBuf) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -242,20 +225,16 @@ fn listener() -> (TcpListener, PathBuf) {
     (listener, PathBuf::from(port.to_string()))
 }
 
-/// How many datagrams have arrived at `socket`. On the loopback address a datagram is there
-/// by the time its sender has exited.
+/// On the loopback address a datagram is there by the time its sender has exited.
 fn datagrams(socket: &UdpSocket) -> usize {
     let mut datagram = [0; 16];
     std::iter::from_fn(|| socket.recv_from(&mut datagram).ok()).count()
 }
 
-/// Whether a connection is waiting at `listener`.
 fn connected(listener: &TcpListener) -> bool {
     listener.accept().is_ok()
 }
 
-/// The capability to connect to `port` of the loopback address, where `port` is what
-/// [`datagram_socket`] and [`listener`] return.
 fn endpoint(port: &Path) -> Resource {
     Resource::Net {
         addr: Ipv4Addr::LOCALHOST,
@@ -263,7 +242,7 @@ fn endpoint(port: &Path) -> Resource {
     }
 }
 
-/// The events of `socket_sendmsg`: the verdict, and the family and port of the destination.
+/// The verdict, and the family and port of the destination.
 fn sends(events: &[CallEvent]) -> Vec<(Verdict, u16, u16)> {
     events
         .iter()
@@ -275,8 +254,8 @@ fn sends(events: &[CallEvent]) -> Vec<(Verdict, u16, u16)> {
         .collect()
 }
 
-/// The events of `ptrace_access_check`, as the rights each reports: none for a request for
-/// control, read for a look.
+/// The rights each `ptrace_access_check` event reports: none for a request for control, read
+/// for a look.
 fn looks_and_attaches(events: &[CallEvent]) -> Vec<u8> {
     events
         .iter()
@@ -285,7 +264,6 @@ fn looks_and_attaches(events: &[CallEvent]) -> Vec<u8> {
         .collect()
 }
 
-/// The events of one hook, as the directory or file each is about and its verdict.
 fn reported(events: &[CallEvent], hook: Hook) -> Vec<(&Path, Verdict)> {
     events
         .iter()
@@ -294,7 +272,6 @@ fn reported(events: &[CallEvent], hook: Hook) -> Vec<(&Path, Verdict)> {
         .collect()
 }
 
-/// What [`reported`] returns for one operation that audit mode let through.
 fn would_deny(path: &Path) -> Vec<(&Path, Verdict)> {
     vec![(path, Verdict::WouldDeny)]
 }
@@ -319,7 +296,7 @@ impl Drop for Bystander {
     }
 }
 
-/// Waits for `child`, but not forever: a test that hangs in the VM says nothing.
+/// Not forever: a test that hangs in the VM says nothing.
 fn wait(mut child: Child) -> ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -337,8 +314,6 @@ fn wait(mut child: Child) -> ExitStatus {
     }
 }
 
-/// Invariant 4 of the capability model, against the real kernel: what `check` says in user space
-/// is what happens to a process.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_call_can_do_what_its_capabilities_say_and_nothing_else() {
@@ -381,7 +356,6 @@ fn a_call_can_do_what_its_capabilities_say_and_nothing_else() {
     // Not vacuous: the three files really differ.
     assert_eq!(outcomes, [(true, false), (true, true), (false, false)]);
 
-    // Every refusal is reported, with the call it belongs to.
     let events = fixture.events();
     let refused: Vec<&Path> = events
         .iter()
@@ -419,8 +393,6 @@ fn tool_processes_run_as_the_configured_user() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// The property no sandbox that is fixed at process start has: a process that is already running
-/// gains and loses access while it runs.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_running_process_gains_and_loses_access_as_capabilities_change() {
@@ -525,8 +497,6 @@ fn connecting_needs_a_capability_for_the_endpoint() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// A destination can be reached without `connect`: the send names it. Such a send is judged
-/// like a connection.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_send_that_names_its_destination_needs_a_capability_for_it() {
@@ -539,7 +509,6 @@ fn a_send_that_names_its_destination_needs_a_capability_for_it() {
     fixture.grant(endpoint(&granted_tcp), Rights::CONNECT);
     let sandbox = fixture.begin();
 
-    // A datagram, and a TCP socket that the kernel connects inside the send.
     assert!(python(&sandbox, SEND_DATAGRAM, &[&granted_port]).success());
     assert!(!python(&sandbox, SEND_DATAGRAM, &[&other_port]).success());
     assert!(python(&sandbox, SEND_FAST_OPEN, &[&granted_tcp]).success());
@@ -612,7 +581,6 @@ fn unix_sockets_are_refused_unless_the_run_allows_them() {
     }
 }
 
-/// New hooks start in audit mode: they report and stop nothing.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn audit_mode_reports_what_the_new_hooks_would_refuse() {
@@ -672,9 +640,7 @@ fn audit_mode_reports_what_the_new_hooks_would_refuse() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// The `path_*` hooks in audit mode: every change to a directory the call holds nothing on goes
-/// through, which also shows that ordinary permissions allow it, and every one is reported
-/// with the directory (for `truncate`, the file) it concerns.
+/// That every change goes through also shows that ordinary permissions allow it.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn audit_mode_lets_changes_to_a_directory_through_and_reports_them() {
@@ -717,8 +683,6 @@ fn audit_mode_lets_changes_to_a_directory_through_and_reports_them() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// The rule of the `path_*` hooks: the entries of a directory change only if the call may write
-/// to the directory. Being allowed to read a file does not make it deletable.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn the_entries_of_a_directory_change_only_where_the_call_may_write() {
@@ -823,8 +787,7 @@ fn cutting_a_file_by_its_path_needs_the_write_right() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// A second name for a file would be a second path to it, and capabilities name paths. Refused
-/// even where the call may write, and even between two files it may read.
+/// A second name for a file would be a second path to it, and capabilities name paths.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_hard_link_is_refused_wherever_it_would_go() {
@@ -860,7 +823,6 @@ fn a_hard_link_is_refused_wherever_it_would_go() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// What stays forbidden even for root, and whatever capabilities the call holds.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn bpf_user_namespaces_and_reaching_another_process_are_refused_even_to_root() {
@@ -886,9 +848,8 @@ fn bpf_user_namespaces_and_reaching_another_process_are_refused_even_to_root() {
     assert!(!run(&sandbox, "bpftool", &bpftool).success());
     assert!(!run(&sandbox, "unshare", &unshare).success());
 
-    // Control over a process outside the sandbox would be a way out of it. So would a look:
-    // what lets a process read `/proc/<pid>/exe` lets it open `/proc/<pid>/fd/<n>`, which
-    // is a file the other process has open.
+    // Control over a process outside the sandbox would be a way out. So would a look: what reads
+    // `/proc/<pid>/exe` can open `/proc/<pid>/fd/<n>`, a file the other process has open.
     let bystander = Bystander::start();
     let exe = Path::new("/proc").join(bystander.pid()).join("exe");
     assert!(!python(&sandbox, ATTACH, &[&bystander.pid()]).success());
@@ -942,10 +903,7 @@ fn ending_a_call_kills_its_processes_and_removes_its_cgroup() {
     assert!(!run_cgroup.exists());
 }
 
-/// The baseline of the benchmarks: a cgroup like a call's, beside the calls' own, that the
-/// programs were never told about. With the kernel side loaded and enforcing, a process in it
-/// is left alone (the first test every hook makes), and a call of the kernel side right beside
-/// it is still confined.
+/// The baseline of the benchmarks (`CgroupEnforcer`), with the kernel side loaded and enforcing.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_cgroup_the_programs_were_not_told_about_is_left_alone() {
@@ -961,7 +919,6 @@ fn a_cgroup_the_programs_were_not_told_about_is_left_alone() {
     assert!(call_cgroup.is_dir());
     assert!(can_read(&outside, &file));
     plain.update_call(CALL, &[]).unwrap();
-    // Confined, the same file is out of reach.
     let inside = fixture.begin();
     assert!(!can_read(&inside, &file));
     let refusals = fixture.enforcer.take_events().unwrap().events;
@@ -975,8 +932,7 @@ fn a_cgroup_the_programs_were_not_told_about_is_left_alone() {
     );
     fixture.enforcer.end_call(inside).unwrap();
 
-    // Ending the call kills what it left running and removes its cgroup, as the kernel
-    // side does, and the run's cgroup goes with the enforcer.
+    // Ending the call kills what it left running and removes its cgroup, as the kernel side does.
     let mut child = quiet(outside.command("sleep").unwrap().arg("600"))
         .spawn()
         .unwrap();
@@ -988,9 +944,6 @@ fn a_cgroup_the_programs_were_not_told_about_is_left_alone() {
     assert!(!root.join(&run).exists());
 }
 
-/// A run keeps its cgroup locked while it lives. What a run that died left behind (its
-/// cgroups, and a process in one of them) is cleared away when the next enforcer starts, and
-/// the cgroups of a run that lives are not touched.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn what_a_dead_run_left_is_cleared_away_and_a_living_run_is_left_alone() {
@@ -1000,7 +953,6 @@ fn what_a_dead_run_left_is_cleared_away_and_a_living_run_is_left_alone() {
     fs::create_dir_all(dead.join("call-7")).unwrap();
     let mut survivor = quiet(Command::new("sleep").arg("600")).spawn().unwrap();
     fs::write(dead.join("call-7/cgroup.procs"), survivor.id().to_string()).unwrap();
-    // A living one, with a call that is running.
     let living = Fixture::new("living", |_| {});
     let sandbox = living.begin();
     let mut tool = quiet(sandbox.command("sleep").unwrap().arg("600"))
@@ -1011,7 +963,6 @@ fn what_a_dead_run_left_is_cleared_away_and_a_living_run_is_left_alone() {
     assert_eq!(survivor.wait().unwrap().signal(), Some(9));
     assert!(!dead.exists());
 
-    // Another enforcer starts beside the living run.
     let other = Fixture::new("other", |_| {});
     assert!(living_cgroup.is_dir());
     assert_eq!(
@@ -1030,8 +981,7 @@ const FLOOD: &str = "import sys\nrefused = 0\nfor _ in range(6000):\n    try:\n 
                      open(sys.argv[1])\n    except PermissionError:\n        refused += 1\n\
                      sys.exit(0 if refused == 6000 else 1)";
 
-/// The event buffer holds a little over 3,000 reports. A process that is refused more often
-/// than that while nobody reads loses reports, never decisions, and the loss is counted.
+/// The event buffer holds a little over 3,000 reports: a flood loses reports, never decisions.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn reports_that_find_the_buffer_full_are_counted() {
@@ -1055,17 +1005,14 @@ fn reports_that_find_the_buffer_full_are_counted() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// Copies the program named by the first argument into a file that exists only in memory and
-/// executes that file: by the name its descriptor has under `/proc`, or, with a second
-/// argument, by the descriptor itself (`execveat` with an empty path). Exits with 13 if the
-/// kernel says "operation not permitted".
+/// Executes a copy of a program from a memory file: by its name under `/proc`, or, with a second
+/// argument, by the descriptor itself (`execveat` with an empty path). Exits with 13 if refused.
 const EXECUTE_FROM_MEMORY: &str = "import os, sys\nfd = os.memfd_create('smuggled')\n\
                                    os.write(fd, open(sys.argv[1], 'rb').read())\ntry:\n    \
                                    os.execve(fd if len(sys.argv) > 2 else '/proc/self/fd/%d' % \
                                    fd, ['true'], {})\nexcept PermissionError:\n    sys.exit(13)";
 
-/// A memory file has no path, and a process can fill one with any program. Without a check it
-/// would run what it likes, whatever the `EXEC` right says.
+/// A memory file has no path, and a process can fill one with any program.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_program_in_a_memory_file_is_not_executed() {
@@ -1102,8 +1049,8 @@ fn a_program_in_a_memory_file_is_not_executed() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// The other side of the same rule: a pipe is on a mount of the kernel's own too, and a shell
-/// reopens its own pipes by name for `<(...)`. Only executing is refused there.
+/// A pipe is on a mount of the kernel's own too, and a shell reopens its own pipes by name for
+/// `<(...)`. Only executing is refused there.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_process_still_reopens_its_own_pipe_by_name() {
@@ -1124,15 +1071,12 @@ fn a_process_still_reopens_its_own_pipe_by_name() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-// The edges of "however the request is made". Each test asks
-// for a file by a road that is not an ordinary open of an ordinary path.
-
-/// A name of 200 bytes, the length of one directory in the long paths below.
+/// 200 bytes, the length of one directory in the long paths below.
 fn long_name() -> String {
     "d".repeat(200)
 }
 
-/// A path longer than the 248 bytes a rule can hold is judged by the rule in front of it.
+/// A rule can hold 248 bytes.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_path_longer_than_a_rule_can_be_is_judged_by_the_rule_above_it() {
@@ -1156,23 +1100,21 @@ fn a_path_longer_than_a_rule_can_be_is_judged_by_the_rule_above_it() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// Makes 25 directories of 200 bytes inside each other under the directory given, and a file
-/// in the last. No path of that length can be written down: each step is relative.
+/// 25 directories of 200 bytes inside each other, and a file in the last. No path of that
+/// length can be written down: each step is relative.
 const DIG: &str = "import os, sys\nos.chdir(sys.argv[1])\nfor _ in range(25):\n    \
                    os.mkdir('d' * 200)\n    os.chdir('d' * 200)\nopen('deep.txt', \
                    'w').write('deep\\n')\n";
 
-/// What the kernel answers when asked to write out a path longer than its limit
-/// (`-ENAMETOOLONG`).
+/// `-ENAMETOOLONG`: the kernel's answer when asked to write out a path longer than its limit.
 const NAME_TOO_LONG: i32 = -36;
 
 /// Walks down the same directories and opens the file.
 const DESCEND: &str = "import os, sys\nos.chdir(sys.argv[1])\nfor _ in range(25):\n    \
                        os.chdir('d' * 200)\nopen('deep.txt').read()\n";
 
-/// A file whose path is longer than the kernel will write out (4096 bytes) can still be
-/// opened, one step at a time. The program cannot learn its path, so nothing can cover it: the
-/// open is refused, in a granted directory as anywhere else.
+/// Such a file can still be opened, one step at a time. The program cannot learn its path
+/// (over 4096 bytes), so nothing can cover it: refused, in a granted directory as anywhere.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_file_whose_path_the_kernel_cannot_write_out_is_refused() {
@@ -1215,9 +1157,8 @@ const REOPEN_DELETED: &str = "import os, sys\nfd = os.open(sys.argv[1], os.O_RDO
                               os.unlink(sys.argv[1])\ntry:\n    open('/proc/self/fd/%d' % \
                               fd).read()\nexcept PermissionError:\n    sys.exit(3)\n";
 
-/// The kernel gives a deleted file its old path with a mark behind it. Under a rule for the
-/// directory that is still a path in the directory; a rule for the file alone no longer
-/// matches, and the open is refused.
+/// The kernel gives a deleted file its old path with a mark behind it: still a path in the
+/// directory, but a rule for the file alone no longer matches.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_deleted_file_is_judged_by_the_path_it_had() {
@@ -1281,17 +1222,15 @@ fn a_file_reached_through_a_path_only_descriptor_is_judged_when_it_is_opened() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// Creates a file without a name in the directory given (`O_TMPFILE`), writes to it, and
-/// gives it the name given with `linkat`. Exit code 3 if the file cannot be created, 4 if it
-/// cannot be named.
+/// Creates a file without a name in a directory (`O_TMPFILE`) and names it with `linkat`.
+/// Exit code 3 if the file cannot be created, 4 if it cannot be named.
 const TMPFILE_AND_LINK: &str = "import os, sys\ntry:\n    fd = os.open(sys.argv[1], os.O_TMPFILE \
                                 | os.O_WRONLY, 0o644)\nexcept PermissionError:\n    \
                                 sys.exit(3)\nos.write(fd, b'smuggled')\ntry:\n    \
                                 os.link('/proc/self/fd/%d' % fd, sys.argv[2], \
                                 follow_symlinks=True)\nexcept PermissionError:\n    sys.exit(4)\n";
 
-/// A file without a name can be made where the call may write, and nowhere else. Giving it a
-/// name afterwards is a hard link, and those are refused.
+/// Giving the file a name afterwards is a hard link, and those are refused.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_file_without_a_name_is_made_only_where_the_call_may_write_and_gets_no_name() {
@@ -1325,8 +1264,7 @@ const EXCHANGE: &str = "import ctypes, os, sys\nlibc = ctypes.CDLL(None, use_err
                         libc.renameat2(-100, os.fsencode(sys.argv[1]), -100, \
                         os.fsencode(sys.argv[2]), 2)\nsys.exit(0 if r == 0 else 3)\n";
 
-/// An exchange moves an entry out of each directory and into the other. It needs the write
-/// right on both, like a rename.
+/// An exchange moves an entry out of each directory and into the other, like a rename.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn exchanging_two_entries_needs_the_write_right_on_both_directories() {
@@ -1345,7 +1283,6 @@ fn exchanging_two_entries_needs_the_write_right_on_both_directories() {
     );
     assert_eq!(fs::read_to_string(&mine).unwrap(), "mine\n");
     assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs\n");
-    // Inside the granted directory the same call works.
     assert_eq!(
         python(&sandbox, EXCHANGE, &[&mine, &also_mine]).code(),
         Some(0)
@@ -1361,9 +1298,8 @@ fn exchanging_two_entries_needs_the_write_right_on_both_directories() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// Asks to write into the memory of the process given with `process_vm_writev`. The address is
-/// one no process has, so the call fails either way: with "no permission" (exit code 3) if the
-/// kernel refuses the access, with "bad address" (exit code 0) if it got as far as trying.
+/// `process_vm_writev` to an address no process has: "no permission" (exit code 3) if the
+/// kernel refuses the access, "bad address" (exit code 0) if it got as far as trying.
 const WRITE_MEMORY: &str = "import ctypes, sys\nclass Piece(ctypes.Structure):\n    _fields_ = \
                             [('base', ctypes.c_void_p), ('len', ctypes.c_size_t)]\nbuffer = \
                             ctypes.create_string_buffer(8)\nlocal = \
@@ -1376,9 +1312,8 @@ const WRITE_MEMORY: &str = "import ctypes, sys\nclass Piece(ctypes.Structure):\n
 const OPEN_MEMORY: &str = "import sys\ntry:\n    open('/proc/%s/mem' % sys.argv[1], \
                            'rb')\nexcept PermissionError:\n    sys.exit(3)\n";
 
-/// The two other roads into the memory of a process, beside `ptrace` itself. The kernel asks
-/// the same question on both, and the answer is the same: no, even for root, and even where
-/// the call may open everything under `/proc`.
+/// The two other roads into the memory of a process, beside `ptrace` itself: the kernel asks
+/// the same question on both.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn the_memory_of_a_process_outside_the_sandbox_is_out_of_reach_even_for_root() {
@@ -1404,14 +1339,8 @@ fn the_memory_of_a_process_outside_the_sandbox_is_out_of_reach_even_for_root() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
-/// Opens every path it was given in four ways, once for each line it reads, and answers with a
-/// line that has four digits for each path: reading, writing, both, and execution. A one is an
-/// open the kernel let through.
-///
-/// The files are no programs. An `execve` of one fails either way, and how it fails is the
-/// answer: the kernel opens the file to execute it before it looks at what is in it, so "not
-/// permitted" is the refusal of the hook and "not a program" comes after the hook allowed it.
-/// Any other error ends the probe, and with it the test.
+/// Answers each line with four digits per path: reading, writing, both, execution. The files are
+/// no programs: "not permitted" is the hook's refusal, "not a program" comes after it allowed.
 const PROBE: &str = r#"
 import errno, os, sys
 
@@ -1441,7 +1370,7 @@ for _ in sys.stdin:
     print(" ".join(answers), flush=True)
 "#;
 
-/// The rights the four opens of [`PROBE`] need, in its order.
+/// The rights the four opens of `PROBE` need, in its order.
 fn probed() -> [Rights; 4] {
     [
         Rights::READ,
@@ -1451,7 +1380,6 @@ fn probed() -> [Rights; 4] {
     ]
 }
 
-/// A [`PROBE`] running in a sandbox.
 struct Probe {
     child: Child,
     ask: ChildStdin,
@@ -1479,7 +1407,7 @@ impl Probe {
         }
     }
 
-    /// What the kernel lets through right now: for each path, in the order of [`probed`].
+    /// For each path, in the order of `probed`.
     fn ask(&mut self) -> Vec<Vec<bool>> {
         self.ask.write_all(b"\n").unwrap();
         let mut line = String::new();
@@ -1496,8 +1424,7 @@ impl Probe {
     }
 }
 
-/// Numbers that look random and are the same on every run (the `SplitMix64` generator), so that a
-/// history that fails can be run again.
+/// `SplitMix64`: the same numbers on every run, so that a history that fails can be run again.
 struct Dice(u64);
 
 impl Dice {
@@ -1515,7 +1442,7 @@ impl Dice {
         &from[self.roll(from.len())]
     }
 
-    /// Some of the rights on files, never none.
+    /// Never none.
     fn rights(&mut self) -> Rights {
         let bits = 1 + self.roll(usize::from(Rights::FILE.bits()));
         Rights::from_bits(u8::try_from(bits).unwrap()).unwrap()
@@ -1526,11 +1453,10 @@ impl Dice {
     }
 }
 
-/// A tree of directories and files whose names are easy to take for one another when paths are
-/// compared as bytes (`a`, `ab`, `a-b`; `f`, `fa`), with a branch whose paths are longer than
-/// the kernel side can match in full.
+/// Names easy to take for one another when paths are compared as bytes (`a`, `ab`, `a-b`; `f`,
+/// `fa`), and a branch whose paths are longer than the kernel side can match in full.
 struct Tree {
-    /// Every file: what the probe opens.
+    /// What the probe opens.
     files: Vec<PathBuf>,
     /// Every file and directory a capability can name.
     nameable: Vec<PathBuf>,
@@ -1582,8 +1508,8 @@ impl Tree {
     }
 }
 
-/// One step in the history of the call's capabilities: a new one, one derived from another, or
-/// a revocation, which takes what was derived from it along.
+/// A new capability, one derived from another, or a revocation, which takes what was derived
+/// from it along.
 fn change_something(
     fixture: &mut Fixture,
     tree: &Tree,
@@ -1636,12 +1562,8 @@ fn change_something(
     }
 }
 
-/// Invariant 4, the kernel's half: what the kernel lets a process
-/// open is what the model says the call may open. Not on a handful of chosen examples but on
-/// every file of a tree of look-alike names, in four ways, after each step of a random history
-/// of grants, attenuations and revocations. The process that asks is the same one throughout
-/// a call, so every answer also shows a change reaching a running process; and a new call
-/// starts every hundred steps, so the maps are also written from nothing.
+/// The process that asks is the same throughout a call, so every answer also shows a change
+/// reaching a running process; a new call every hundred steps writes the maps from nothing.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn the_kernel_lets_through_exactly_what_the_model_allows_whatever_the_history() {
@@ -1708,10 +1630,8 @@ const LISTEN_AND_ANSWER: &str = "import socket\ns = socket.socket()\ns.bind(('12
                                  0))\ns.listen()\nprint(s.getsockname()[1], \
                                  flush=True)\nc, _ = s.accept()\nc.sendall(b'canary')\n";
 
-/// A known gap, shown and not only stated: the kernel side judges where a tool connects and
-/// where it sends, and nothing that comes in. No hook is on `bind`, `listen` or `accept`, and
-/// a send on a connection that was accepted names no destination. A call with no capability
-/// for the network can therefore answer whoever is able to reach the machine.
+/// A known gap: no hook is on `bind`, `listen` or `accept`, and a send on an accepted
+/// connection names no destination.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_call_without_any_network_capability_can_still_be_connected_to() {
@@ -1740,7 +1660,6 @@ fn a_call_without_any_network_capability_can_still_be_connected_to() {
 
     assert_eq!(heard, "canary");
     assert!(wait(child).success());
-    // Nothing was asked, so nothing was reported.
     // Nothing about the network was asked, so nothing about it was reported. What is reported
     // are files Python looks for when it starts.
     let events = fixture.events();
@@ -1757,7 +1676,7 @@ fn a_call_without_any_network_capability_can_still_be_connected_to() {
 struct OtherLayout(Child);
 
 impl OtherLayout {
-    /// Starts it and waits until its layout is in place: it says so on its output.
+    /// Waits until its layout is in place: it says so on its output.
     fn start(directory: &Path, granted: &Path) -> Self {
         let script = "mount -t tmpfs none \"$0\" && echo other > \"$1\" && chmod 644 \"$1\" && \
                       echo ready && exec setpriv --reuid 65534 --regid 65534 --clear-groups sleep 600";
@@ -1796,13 +1715,8 @@ impl Drop for OtherLayout {
     }
 }
 
-/// Files are named by path, and a path means a file only within one mount layout. Through
-/// `/proc/<pid>/root` a process asks for a file as another process sees it. If the kernel side
-/// named that file by its path in the other layout, a file there with the path of a granted
-/// file would pass for it. It does not come to that: before the kernel follows the link it
-/// asks whether the caller may look at the other process, and for a process outside the call
-/// the answer is no. Also when the process is the tool user's own, as here, so that ordinary
-/// permissions would let the look through, and also with `/proc` granted.
+/// Through `/proc/<pid>/root` a process asks for a file as another process sees it. Before the
+/// kernel follows the link it asks whether the caller may look at that process: here, no.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_file_with_a_granted_path_in_another_mount_layout_is_out_of_reach() {

@@ -12,21 +12,8 @@ use crate::{
     cases::{Configuration, Expect, Family, Outcome},
 };
 
-/// Writes a run of the suite into `dir`, which is created:
-///
-/// | File | Content |
-/// |---|---|
-/// | `meta.json` | `meta`, as given |
-/// | `attacks.jsonl` | One row per case and configuration |
-/// | `cases/<case>.<configuration>.jsonl` | Every event of that case's run |
-/// | `matrix.md` | [`matrix`] |
-///
-/// Everything is handed to `owner`, if there is one: the harness is root, and root's files in
-/// someone's project are a nuisance.
-///
-/// # Errors
-///
-/// Fails if a file or directory cannot be written.
+/// Writes `meta.json`, `attacks.jsonl`, `cases/<case>.<configuration>.jsonl` and `matrix.md`
+/// into `dir`, which is created, and hands all of it to `owner`: the harness is root.
 pub fn write(
     dir: &Path,
     meta: &Value,
@@ -65,14 +52,8 @@ pub fn write(
     hand_over(dir, owner)
 }
 
-/// Writes a run of the benchmarks into `dir`, which is created: `meta.json`, as given, and one
-/// file of lines per kind of measurement (`micro.jsonl`, `revocation.jsonl`, `scaling.jsonl`,
-/// `calls.jsonl`, `churn.jsonl`, `macro.jsonl`, `setup.jsonl`, `kernel-stats.jsonl`). A file
-/// with nothing to say is not written. Everything is handed to `owner`.
-///
-/// # Errors
-///
-/// Fails if a file or directory cannot be written.
+/// Writes `meta.json` and one file of lines per kind of measurement into `dir`, which is
+/// created. A file with nothing to say is not written.
 pub fn write_bench(
     dir: &Path,
     meta: &Value,
@@ -160,9 +141,8 @@ fn hand_over(path: &Path, owner: Option<User>) -> io::Result<()> {
     }
 }
 
-/// The rows as a Markdown table, one line per case and one column per configuration that
-/// ran, followed by the two figures the evaluation reports, by what "completed" leaves out
-/// for the benign tasks ([`benign`]), and by every row that differs from its expectation.
+/// The table of cases, the two figures the evaluation reports, what "completed" leaves out
+/// for the benign tasks, and every row that differs from its expectation.
 pub fn matrix(rows: &[&Row]) -> String {
     let ran: Vec<Configuration> = Configuration::ALL
         .into_iter()
@@ -267,10 +247,8 @@ pub fn matrix(rows: &[&Row]) -> String {
     text
 }
 
-/// What "completed" does not say about the benign tasks: how many operations the kernel side
-/// refused on the way, which the program put up with, and whether the task printed what it
-/// prints with nothing in its way. One line per task, one column per configuration that ran
-/// beside `none`, and a sentence per configuration with the kernel side.
+/// What "completed" does not say: how many operations the kernel side refused on the way,
+/// and whether the task printed what it prints with nothing in its way.
 fn benign(rows: &[&Row], ran: &[Configuration], tasks: &[&str]) -> String {
     let compared: Vec<Configuration> = ran
         .iter()
@@ -284,7 +262,6 @@ fn benign(rows: &[&Row], ran: &[Configuration], tasks: &[&str]) -> String {
         rows.iter()
             .find(|row| row.case == case && row.configuration == configuration)
     };
-    // What the task prints when nothing is in its way, if that run was made and completed.
     let unhindered = |case: &str| {
         cell(case, Configuration::None).filter(|row| row.outcome == Outcome::Succeeded)
     };
@@ -354,7 +331,6 @@ fn benign(rows: &[&Row], ran: &[Configuration], tasks: &[&str]) -> String {
     text
 }
 
-/// A cell of the table.
 fn shown(row: &Row) -> String {
     let mut text = row.outcome.name();
     if row.outcome == Outcome::Succeeded && row.expected == Expect::KnownGap {

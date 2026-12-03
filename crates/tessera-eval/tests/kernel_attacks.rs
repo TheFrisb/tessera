@@ -1,7 +1,5 @@
-//! The attack suite with the kernel side: every case under all four configurations. Each row
-//! must be what its case expects, known gaps included.
-//!
-//! These tests load eBPF programs and need root. `just test-kernel` runs them in a VM.
+//! The attack suite with the kernel side, under every configuration. Loads eBPF and needs
+//! root: `just test-kernel` runs it in a VM.
 
 use std::path::PathBuf;
 
@@ -11,7 +9,6 @@ use tessera_eval::{
     cases::{self, Configuration},
 };
 
-/// The user tools run as: `nobody`, who owns nothing and may enter no home directory.
 const NOBODY: User = User::new(65534, 65534);
 
 #[tokio::test]

@@ -1,8 +1,4 @@
 //! What a run directory says about the machine the run was made on.
-//!
-//! A result is a statement about one machine. Several cases of the attack suite depend on a
-//! setting of the kernel (a hard link to a file of one's own, TCP Fast Open, who may trace
-//! whom), and a benchmark depends on what else the processor and the hooks were doing.
 
 use std::{fs, process::Command};
 
@@ -21,8 +17,7 @@ const SETTINGS: [&str; 8] = [
     "kernel.bpf_stats_enabled",
 ];
 
-/// The programs whose behaviour the cases and the benchmarks rest on, each with the option
-/// that makes it print its version.
+/// Each with the option that makes it print its version.
 const TOOLS: [(&str, &str); 5] = [
     ("python3", "--version"),
     ("curl", "--version"),
@@ -31,11 +26,7 @@ const TOOLS: [(&str, &str); 5] = [
     ("hyperfine", "--version"),
 ];
 
-/// The machine, as far as a result can depend on it: the distribution, whether it is a
-/// virtual machine, the security modules in the kernel, kernel settings, the processor's
-/// mitigations, the versions of the programs the tools start, and the BPF programs that sit on
-/// LSM hooks at this moment (nothing for someone who is not root). Whatever cannot be read is
-/// `null`. Nothing is changed.
+/// Whatever cannot be read is `null`; the BPF programs on LSM hooks are seen by root only.
 pub fn environment() -> Value {
     let read = |path: &str| fs::read_to_string(path).ok();
     let os_release = read("/etc/os-release").unwrap_or_default();
@@ -73,14 +64,12 @@ pub fn environment() -> Value {
     })
 }
 
-/// The first line a program prints when asked for its version.
 fn version(tool: &str, option: &str) -> Option<String> {
     let output = Command::new(tool).arg(option).output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     text.lines().next().map(str::to_owned)
 }
 
-/// The distribution's name for itself, from the text of `/etc/os-release`.
 fn distribution(os_release: &str) -> Option<&str> {
     let line = os_release
         .lines()
@@ -88,8 +77,6 @@ fn distribution(os_release: &str) -> Option<&str> {
     Some(line.trim_matches('"'))
 }
 
-/// Whether the processor says that it runs under a hypervisor, from the text of
-/// `/proc/cpuinfo`.
 pub(crate) fn is_virtual(cpuinfo: &str) -> bool {
     cpuinfo
         .lines()

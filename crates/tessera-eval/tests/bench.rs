@@ -218,7 +218,6 @@ fn a_run_without_the_kernel_side_measures_the_baseline_and_writes_its_files() {
     plot(&run);
 }
 
-/// Runs the plotting script on a run directory and checks that it leaves its tables.
 fn plot(run: &Path) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/plot.py");
     let output = Command::new("python3")
@@ -292,9 +291,8 @@ fn synthetic(dir: &Path, rounds: &[(u64, u64)]) -> String {
 #[test]
 fn a_difference_that_changes_its_sign_between_rounds_is_not_reported_as_one() {
     let dir = tempfile::tempdir().unwrap();
-    // The same twenty runs twice. First the kernel side costs 4 µs in every round, though
-    // the rounds themselves differ by far more than that: the difference inside each round
-    // is what counts, and the interval leaves zero out.
+    // The kernel side costs 4 µs in every round, though the rounds differ by far more: the
+    // difference inside each round is what counts, and the interval leaves zero out.
     let steady: Vec<(u64, u64)> = (0..10)
         .map(|round| (300_000 + round * 9_000, 304_000 + round * 9_000))
         .collect();

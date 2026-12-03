@@ -8,10 +8,9 @@ use tessera_common::{Event, Hook, Verdict, refuse, settings};
 
 use crate::{EVENTS, LOST, MANAGED, SETTINGS};
 
-/// Return value that lets the operation proceed.
 pub(crate) const ALLOW: i32 = 0;
 
-/// Return value that makes the operation fail with "operation not permitted" (`-EPERM`).
+/// `-EPERM`: the operation fails with "operation not permitted".
 const DENY: i32 = -1;
 
 /// The process a hook is running for, if it is in a managed cgroup.
@@ -26,9 +25,8 @@ pub(crate) struct Subject {
 }
 
 impl Subject {
-    /// Rule 1: returns `None` for a process outside every managed cgroup, and the hook then
-    /// allows the operation without looking at it. Nothing in here can fail, and nothing a hook
-    /// does before calling this may deny.
+    /// `None` for a process outside every managed cgroup: the hook then returns 0. Nothing in
+    /// here can fail, and nothing a hook does before calling this may deny.
     pub(crate) fn current() -> Option<Self> {
         // SAFETY: the helper takes no arguments and only reads the current task.
         let cgroup_id = unsafe { bpf_get_current_cgroup_id() };
@@ -47,13 +45,11 @@ impl Subject {
     }
 }
 
-/// What a hook has to say about one operation, apart from a path.
 pub(crate) struct Report {
     pub(crate) hook: Hook,
     pub(crate) verdict: Verdict,
-    /// The rights the operation needs.
     pub(crate) rights: u8,
-    /// The capability that allowed it, or zero.
+    /// Zero if no capability allowed it.
     pub(crate) capability_id: u64,
     /// Zero, or the negative errno that kept the hook from examining the operation.
     pub(crate) error: i32,
@@ -63,8 +59,7 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    /// A report with nothing in it yet but the hook and the rights needed. The verdict starts as
-    /// a refusal, so that a hook which forgets to decide does not allow.
+    /// The verdict starts as a refusal, so that a hook which forgets to decide does not allow.
     pub(crate) const fn new(hook: Hook, rights: u8, subject: &Subject) -> Self {
         Self {
             hook,
@@ -78,8 +73,7 @@ impl Report {
         }
     }
 
-    /// Whether this decision goes into the event buffer: every refusal does, an allowed
-    /// operation only if the harness asked for those.
+    /// Every refusal is reported, an allowed operation only if the harness asked for those.
     pub(crate) fn is_wanted(&self, subject: &Subject) -> bool {
         !matches!(self.verdict, Verdict::Allow) || subject.settings & settings::REPORT_ALLOWS != 0
     }
@@ -103,20 +97,15 @@ impl Report {
         event.comm = bpf_get_current_comm().unwrap_or_default();
     }
 
-    /// Sends the report as an event without a path, if it is wanted, and returns what the hook
-    /// must return.
-    ///
-    /// The event is built directly in ring-buffer memory, which needs no working memory. A full
-    /// buffer loses the report, never the decision, and the loss is counted.
+    /// The event is built directly in ring-buffer memory. A full buffer loses the report, never
+    /// the decision, and the loss is counted.
     pub(crate) fn finish(&self, subject: &Subject) -> i32 {
         if self.is_wanted(subject) {
             match EVENTS.reserve::<Event>(0) {
                 Some(mut entry) => {
                     let event = entry.as_mut_ptr();
-                    // SAFETY: `event` points at reserved ring-buffer memory of the size of an
-                    // `Event`. Every field but `path` is written before the record is
-                    // submitted; `path` keeps whatever the memory held, and `path_len` says
-                    // that none of it is valid.
+                    // SAFETY: `event` is reserved ring-buffer memory of the size of an `Event`.
+                    // Every field but `path` is written, and `path_len` says none of it is valid.
                     unsafe {
                         self.write_to(&mut *event, subject);
                         (*event).path_len = 0;
@@ -130,7 +119,6 @@ impl Report {
     }
 }
 
-/// Counts a report that found no room in the event buffer (see `LOST`).
 pub(crate) fn count_lost() {
     if let Some(lost) = LOST.get_ptr_mut(0) {
         // SAFETY: the pointer comes from a successful map lookup, so it is valid and aligned.
@@ -149,7 +137,6 @@ pub(crate) fn never_in_a_sandbox(hook: Hook) -> i32 {
     Report::new(hook, 0, &subject).finish(&subject)
 }
 
-/// Turns a verdict into the value a hook returns to the kernel.
 pub(crate) const fn return_value(verdict: Verdict) -> i32 {
     match verdict {
         Verdict::Deny => DENY,

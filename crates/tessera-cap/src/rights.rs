@@ -4,22 +4,15 @@ use std::{fmt, ops::BitOr, str::FromStr};
 
 use tessera_common::rights;
 
-/// A set of rights.
-///
 /// The bits are the ones the kernel side tests, so a set can be written into a map as it is.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Rights(u8);
 
 impl Rights {
-    /// No rights.
     pub const NONE: Self = Self(0);
-    /// Read the contents of a file or list a directory.
     pub const READ: Self = Self(rights::READ);
-    /// Change the contents of a file.
     pub const WRITE: Self = Self(rights::WRITE);
-    /// Run a file as a program.
     pub const EXEC: Self = Self(rights::EXEC);
-    /// Open a network connection to an address.
     pub const CONNECT: Self = Self(rights::CONNECT);
 
     /// Every right that applies to a file.
@@ -32,7 +25,7 @@ impl Rights {
         (Self::CONNECT, "CONNECT"),
     ];
 
-    /// Builds a set from its bits, or `None` if a bit that is no right is set.
+    /// `None` if a bit that is no right is set.
     pub const fn from_bits(bits: u8) -> Option<Self> {
         if bits & !(Self::FILE.0 | Self::CONNECT.0) == 0 {
             Some(Self(bits))
@@ -41,17 +34,14 @@ impl Rights {
         }
     }
 
-    /// The bits, as the kernel side stores them.
     pub const fn bits(self) -> u8 {
         self.0
     }
 
-    /// Whether the set is empty.
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
-    /// Whether every right in `other` is in this set too.
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }

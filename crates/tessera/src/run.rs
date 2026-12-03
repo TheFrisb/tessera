@@ -21,11 +21,9 @@ use crate::{
     tui::{self, Busy, State, Status, UiSink},
 };
 
-/// How many commands may wait for the agent. The agent takes them as they come, so more than
-/// one waits only if the user types faster than a capability is written to a map.
+/// More than one command waits only if the user types faster than a capability is written.
 const COMMANDS: usize = 16;
 
-/// Runs the UI until the user quits, and returns the run's directory.
 pub(crate) fn run(arguments: &RunArguments) -> anyhow::Result<PathBuf> {
     if !std::io::stdin().is_terminal() || !stdout().is_terminal() {
         bail!("`tessera run` needs a terminal: use `tessera exec` in a script");

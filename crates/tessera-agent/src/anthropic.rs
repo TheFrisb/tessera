@@ -1,36 +1,5 @@
-//! A model provider for the Anthropic Messages API.
-//!
-//! There is no official Rust library for it, so this is the API over plain HTTP, written by
-//! hand like the OpenAI one: one request is one `POST <base URL>/messages` with the whole
-//! conversation and the tools on offer, and the answer is one assistant message.
-//!
-//! ```text
-//! request:  {"model": ..., "max_tokens": ..., "system": ..., "cache_control": ...,
-//!            "messages": [{"role": "user" | "assistant", "content": [block, ...]}],
-//!            "tools": [{name, description, input_schema}]}
-//! response: {"stop_reason": ..., "content": [
-//!               {"type": "thinking", "thinking": ..., "signature": ...},
-//!               {"type": "text", "text": ...},
-//!               {"type": "tool_use", "id": ..., "name": ..., "input": {...}}]}
-//! ```
-//!
-//! Three things differ from the OpenAI protocol, and each decides something here.
-//!
-//! - **There are two roles.** The result of a tool call is a block in a user message, and all
-//!   results of one answer belong in the same message. So messages that follow each other with the
-//!   same role are joined into one ([`wire_messages`]).
-//! - **An answer goes back unchanged.** A block of the model's thinking carries a signature over
-//!   the conversation before it, and the API refuses a conversation in which such a block or
-//!   anything before it was altered. So the content of an answer is kept as it came
-//!   ([`ChatResponse::verbatim`]) and sent back as it came. The same rule is why the system prompt
-//!   and the tools must be the same in every request of a conversation, which they are, and why the
-//!   agent only ever adds to a conversation or cuts off its end.
-//! - **The API says why a message ended.** A message that ran out of tokens or that the model's
-//!   safeguards declined is an error here, not an answer: half a tool call must not be acted on.
-//!
-//! The request rules are those of API version `2026-10-21`: no sampling parameters, and the
-//! thinking is left to the model's default (current models decide for themselves how much to
-//! think). The answer is not streamed.
+//! A model provider for the Anthropic Messages API over plain HTTP, by the request rules of
+//! API version `2026-10-21`: no sampling parameters, thinking left to the default, no stream.
 
 use std::{fmt, time::Duration};
 
@@ -44,7 +13,7 @@ use crate::{
     http::{self, Models},
 };
 
-/// Where the API is, up to and including the version in the path.
+/// Up to and including the version in the path.
 pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 
 /// The version of the API whose rules this file follows, sent with every request.
@@ -54,7 +23,6 @@ const API_VERSION: &str = "2026-10-21";
 /// and small enough that an answer that is not streamed arrives within the timeout.
 const MAX_TOKENS: u32 = 16_000;
 
-/// Asks the Anthropic API for the model's next message.
 pub struct AnthropicProvider {
     client: reqwest::Client,
     url: String,
@@ -74,15 +42,8 @@ impl fmt::Debug for AnthropicProvider {
 }
 
 impl AnthropicProvider {
-    /// A provider for `model` at `base_url`, which is the address up to and including the
-    /// version ([`ANTHROPIC_BASE_URL`] unless a test or a gateway stands in).
-    ///
-    /// `timeout` is how long one answer may take, from sending the request to the last byte of
-    /// the response.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the HTTP client cannot be set up.
+    /// `base_url` is the address up to and including the version. `timeout` runs from sending
+    /// the request to the last byte of the response.
     pub fn new(
         base_url: &str,
         model: &str,
@@ -100,21 +61,13 @@ impl AnthropicProvider {
         })
     }
 
-    /// Asks the API which models the key may use (`GET <base URL>/models`) and returns their
-    /// names. Costs nothing, so it serves as the question "does the API take this key".
-    ///
-    /// # Errors
-    ///
-    /// Fails if the API cannot be reached, refuses the request, or answers with something that
-    /// is not a list of models.
+    /// `GET <base URL>/models`. Costs nothing, so it answers "does the API take this key".
     pub async fn models(&self) -> Result<Vec<String>, AgentError> {
         let url = &self.models_url;
         let text = self.send(self.client.get(url), url).await?;
         Models::read(&text, url)
     }
 
-    /// Sends a request with the key and the version, and returns the body of a successful
-    /// answer.
     async fn send(
         &self,
         request: reqwest::RequestBuilder,
@@ -142,15 +95,13 @@ impl ModelProvider for AnthropicProvider {
     }
 }
 
-/// The request body for a conversation.
 fn body(model: &str, request: &ChatRequest) -> Value {
     let mut body = Map::new();
     body.insert("model".to_owned(), json!(model));
     body.insert("max_tokens".to_owned(), json!(MAX_TOKENS));
     body.insert("system".to_owned(), json!(request.system));
-    // Every request repeats the conversation so far. With this the API keeps what it has
-    // already read for a few minutes and charges a fraction for reading it again. It changes
-    // no answer.
+    // The API keeps what it has read of the repeated conversation for a few minutes and
+    // charges a fraction for reading it again. It changes no answer.
     body.insert("cache_control".to_owned(), json!({"type": "ephemeral"}));
     body.insert(
         "messages".to_owned(),
@@ -169,12 +120,8 @@ fn body(model: &str, request: &ChatRequest) -> Value {
     Value::Object(body)
 }
 
-/// The conversation as the API wants it: user and assistant messages, each a list of blocks.
-///
-/// Messages that follow each other with the same role become one. That puts the results of
-/// all tool calls of one answer into one user message, where the API wants them, and a prompt
-/// that follows tool results (after the limit of turns was reached) behind them in that same
-/// message.
+/// The API has two roles and wants all tool results of one answer in one user message, so
+/// messages that follow each other with the same role become one.
 fn wire_messages(messages: &[Message]) -> Vec<Value> {
     let mut wire: Vec<(&str, Vec<Value>)> = Vec::new();
     for message in messages {
@@ -196,7 +143,6 @@ fn wire_messages(messages: &[Message]) -> Vec<Value> {
         .collect()
 }
 
-/// An earlier answer of the model, as it goes back to the API.
 fn assistant_blocks(response: &ChatResponse) -> Vec<Value> {
     // As it came, thinking and all: nothing else passes the API's check of the signatures.
     if let Some(Value::Array(blocks)) = &response.verbatim {
@@ -226,7 +172,6 @@ fn assistant_blocks(response: &ChatResponse) -> Vec<Value> {
     blocks
 }
 
-/// A response body, as far as it is read.
 #[derive(Deserialize)]
 struct Answer {
     content: Vec<Value>,
@@ -236,12 +181,11 @@ struct Answer {
     stop_details: Option<Value>,
 }
 
-/// Reads a response body. The error says what is wrong with it, for a person.
+/// The error says what is wrong with the body, for a person.
 fn parse(text: &str) -> Result<ChatResponse, String> {
     let answer: Answer =
         serde_json::from_str(text).map_err(|error| format!("not with a message ({error})"))?;
     match answer.stop_reason.as_deref() {
-        // The model finished, or asks for tools.
         Some("end_turn" | "tool_use" | "stop_sequence") => {}
         // A message cut off at the limit may end in the middle of a sentence or of a tool
         // call. Acting on half an answer is worse than stopping.

@@ -1,9 +1,5 @@
-//! The terminal UI of `tessera run`.
-//!
-//! One loop on the thread everything else runs on. It waits for a key, for a change the agent
-//! made to the [state](state::State), for the spinner's tick, or for a signal, and then draws.
-//! What the user asks for goes to the agent as [`Command`]s over a channel; what the agent
-//! does comes back as events through the [`UiSink`].
+//! The terminal UI of `tessera run`: one loop on the thread everything else runs on. What the
+//! user asks for goes to the agent as commands; what the agent does comes back as events.
 
 mod command;
 mod sink;
@@ -35,20 +31,17 @@ pub(crate) use self::{
 };
 use crate::stop::Stop;
 
-/// How often the spinner turns.
 const TICK: Duration = Duration::from_millis(100);
 
 /// How many lines the page keys move the transcript.
 const PAGE: usize = 10;
 
-/// Whether the UI goes on after a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
     Continue,
     Quit,
 }
 
-/// What the loop keeps between two keys.
 struct App<'a> {
     sink: &'a UiSink,
     commands: mpsc::Sender<Command>,
@@ -58,7 +51,6 @@ struct App<'a> {
     view: View,
 }
 
-/// An empty input line.
 fn new_input() -> TextArea<'static> {
     let mut input = TextArea::default();
     input.set_block(Block::bordered().title(" Input "));
@@ -68,11 +60,6 @@ fn new_input() -> TextArea<'static> {
     input
 }
 
-/// Runs the UI until the user quits or the terminal goes away.
-///
-/// # Errors
-///
-/// Fails if the terminal cannot be read or drawn on.
 pub(crate) async fn run(
     terminal: &mut DefaultTerminal,
     sink: &UiSink,
@@ -122,7 +109,6 @@ pub(crate) async fn run(
 }
 
 impl App<'_> {
-    /// Acts on one key.
     async fn key(&mut self, key: KeyEvent) -> Flow {
         if key.kind == KeyEventKind::Release {
             return Flow::Continue;
@@ -132,8 +118,7 @@ impl App<'_> {
             // In a full-screen UI the terminal passes Ctrl-C on as a key, not as a signal.
             KeyCode::Char('c' | 'd') if control => return Flow::Quit,
             KeyCode::Enter => return self.submit().await,
-            // Stops the work on the task: a model that goes round in circles, a tool that
-            // hangs. With nothing in work the key does nothing.
+            // Stops the work on the task. With nothing in work the key does nothing.
             KeyCode::Esc => {
                 if self.sink.state().busy != Busy::Idle {
                     return self.send(Command::Cancel).await;
@@ -150,11 +135,8 @@ impl App<'_> {
         Flow::Continue
     }
 
-    /// Puts pasted text into the input line, as one line.
-    ///
-    /// Pasted text is not typed text: a line break in it must not send anything. Without
-    /// this, a pasted note that happens to hold a line starting with `/grant` would be carried
-    /// out. The user reads the line and presses Enter.
+    /// Pasted text is not typed text: a line break in it must not send anything, or a pasted
+    /// line starting with `/grant` would be carried out.
     fn paste(&mut self, text: &str) {
         let line: String = text
             .chars()
@@ -169,7 +151,6 @@ impl App<'_> {
         self.input.insert_str(line);
     }
 
-    /// Acts on the line in the input, and empties it.
     async fn submit(&mut self) -> Flow {
         let typed = std::mem::replace(&mut self.input, new_input());
         let line = typed.lines().join(" ");
@@ -221,7 +202,6 @@ impl App<'_> {
         }
     }
 
-    /// Carries out a `/grant`.
     async fn grant(&self, target: String, rights: Rights, lifetime: Option<Duration>) -> Flow {
         match self.resources(target, rights).await {
             Ok(resources) => {
@@ -263,7 +243,7 @@ impl App<'_> {
         self.sink.state().note(text);
     }
 
-    /// Hands a command to the agent. If the agent is gone, so is the reason to stay.
+    /// If the agent is gone, so is the reason to stay.
     async fn send(&self, command: Command) -> Flow {
         match self.commands.send(command).await {
             Ok(()) => Flow::Continue,

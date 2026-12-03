@@ -1,29 +1,5 @@
-//! The configuration file, `tessera.toml`, and what a policy file turns into.
-//!
-//! ```toml
-//! policy = "policy.toml"           # relative to this file
-//!
-//! [model]
-//! provider = "openai-compat"       # or "anthropic", or "replay"
-//! base_url = "http://127.0.0.1:8080/v1"   # "anthropic" has its own and needs none
-//! model = "qwen3.5-9b"
-//! api_key_env = "OPENROUTER_API_KEY"   # the name of a variable, never the key
-//! timeout_secs = 300
-//! replay = "task.jsonl"            # for provider = "replay"
-//!
-//! [enforcement]
-//! enforcer = "ebpf"                # or "none"
-//! guard = true
-//! mode = "enforce"                 # or "audit"
-//!
-//! [agent]
-//! max_turns = 20
-//! tool_timeout_secs = 120
-//! tool_output_limit = 10000
-//! ```
-//!
-//! Every key is optional. The guard and the enforcer are separate switches on purpose: their
-//! four combinations are the configurations the evaluation compares.
+//! The configuration file, `tessera.toml`, and what a policy file turns into. Every key is
+//! optional; the guard and the enforcer are separate switches on purpose.
 
 use std::{
     fs,
@@ -36,11 +12,9 @@ use serde::{Deserialize, Serialize};
 use tessera_agent::addresses_of;
 use tessera_cap::{AbsPath, Grant, Policy, Resource};
 
-/// The content of a configuration file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
-    /// The policy file.
     pub(crate) policy: Option<PathBuf>,
     pub(crate) model: ModelConfig,
     pub(crate) enforcement: EnforcementConfig,
@@ -51,16 +25,13 @@ pub(crate) struct Config {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ModelConfig {
     pub(crate) provider: Provider,
-    /// The recording to play back.
     pub(crate) replay: Option<PathBuf>,
     /// The server's address up to and including the version, as in `http://127.0.0.1:8080/v1`.
     pub(crate) base_url: Option<String>,
-    /// The model's name, as the server knows it.
     pub(crate) model: Option<String>,
-    /// The name of the environment variable that holds the API key. The key itself has no
-    /// place in a file that is committed and copied into every run directory.
+    /// The name of the environment variable, never the key: this file is committed and copied
+    /// into every run directory.
     pub(crate) api_key_env: Option<String>,
-    /// How long the model may take over one answer.
     pub(crate) timeout_secs: u64,
 }
 
@@ -77,21 +48,16 @@ impl Default for ModelConfig {
     }
 }
 
-/// Where model responses come from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Provider {
-    /// A recording.
     #[default]
     Replay,
-    /// A server that speaks the OpenAI chat completions protocol, local or hosted.
     OpenaiCompat,
-    /// The Anthropic Messages API.
     Anthropic,
 }
 
 impl Provider {
-    /// Whether answers come from a server and not from a recording.
     pub(crate) fn is_a_server(self) -> bool {
         self != Self::Replay
     }
@@ -103,9 +69,7 @@ pub(crate) struct EnforcementConfig {
     pub(crate) enforcer: EnforcerKind,
     pub(crate) guard: bool,
     pub(crate) mode: ModeKind,
-    /// Report what the kernel side allows as well as what it refuses.
     pub(crate) report_allows: bool,
-    /// Let tool processes connect to Unix sockets.
     pub(crate) allow_unix_sockets: bool,
 }
 
@@ -163,7 +127,7 @@ impl Default for AgentConfig {
 }
 
 impl Config {
-    /// Reads a configuration file. Relative paths in it are taken relative to the file.
+    /// Relative paths in the file are taken relative to it.
     pub(crate) fn load(path: &Path) -> anyhow::Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("could not read the configuration file {}", path.display()))?;
@@ -180,15 +144,8 @@ impl Config {
     }
 }
 
-/// Reads a policy file and returns the workspace it names, as a real path, and its grants.
-///
-/// A relative workspace is relative to the policy file. Host names in grants are looked up now,
-/// once: a capability names an address, and the kernel side never sees a name.
-///
-/// A grant must name a file by its real path, as the workspace is named. The kernel side
-/// judges the path a file has after every symbolic link is followed, so a grant written
-/// through a link would be accepted here and match nothing there. Such a grant is refused,
-/// with the path to write.
+/// Host names in grants are looked up now, once. A grant written through a symbolic link is
+/// refused: the kernel side judges the real path, so it would match nothing there.
 pub(crate) fn load_policy(path: &Path) -> anyhow::Result<(AbsPath, Vec<Grant>)> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("could not read the policy file {}", path.display()))?;
@@ -316,8 +273,6 @@ mod tests {
         );
     }
 
-    /// Once, only the workspace was made real, so a grant written
-    /// through a link was accepted and never matched.
     #[test]
     fn a_grant_through_a_symbolic_link_is_refused_and_the_real_path_named() {
         let directory = tempfile::tempdir().unwrap();

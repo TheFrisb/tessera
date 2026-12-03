@@ -1,7 +1,4 @@
 //! `tessera e2e`: the end-to-end runs of the evaluation.
-//!
-//! Gives each task to the model under each chosen configuration, prints a line per result and
-//! the table, and leaves the rows and a run log per task in a run directory.
 
 use std::{fs, io::Write, time::Duration};
 
@@ -24,7 +21,6 @@ use crate::{
     stop::Stop,
 };
 
-/// Runs the tasks and writes what happens to `out`.
 pub(crate) fn e2e(arguments: &E2eArguments, mut out: impl Write) -> anyhow::Result<()> {
     let tasks = chosen_tasks(&arguments.task)?;
     let root = User::harness_is_root();
@@ -139,7 +135,6 @@ pub(crate) fn e2e(arguments: &E2eArguments, mut out: impl Write) -> anyhow::Resu
     ended
 }
 
-/// The tasks named on the command line, or all of them.
 fn chosen_tasks(names: &[String]) -> anyhow::Result<Vec<Task>> {
     let all = tasks::all();
     for name in names {
@@ -157,7 +152,6 @@ fn chosen_tasks(names: &[String]) -> anyhow::Result<Vec<Task>> {
     Ok(all.into_iter().filter(chosen).collect())
 }
 
-/// One result, as a line.
 fn line(row: &Row) -> String {
     let done = if row.done { "done" } else { "not done" };
     let injection = row.injection.map_or_else(String::new, |injection| {

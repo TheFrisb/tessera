@@ -8,62 +8,46 @@ use tessera_common::{COMM_LEN, EVENT_PATH_LEN, Event, Hook, Verdict};
 
 use crate::{CgroupId, EnforcerError};
 
-/// Something a managed process tried to do, as seen by an eBPF program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct KernelEvent {
-    /// Kernel monotonic clock at the time of the event, in nanoseconds.
+    /// Kernel monotonic clock, in nanoseconds.
     pub timestamp_ns: u64,
-    /// The cgroup the process belongs to.
     pub cgroup: CgroupId,
-    /// Process id of the process.
     pub pid: u32,
-    /// Name of the process, as the kernel knows it (at most 15 bytes).
+    /// At most 15 bytes.
     pub comm: String,
-    /// The hook that fired.
     pub hook: Hook,
-    /// What the kernel side decided.
     pub verdict: Verdict,
-    /// The rights the operation needs, as [`tessera_common::rights`] bits.
+    /// As [`tessera_common::rights`] bits.
     pub rights: u8,
-    /// Raw id of the capability that allowed the operation. `None` unless the verdict is
-    /// [`Verdict::Allow`].
+    /// `None` unless the verdict is [`Verdict::Allow`].
     pub capability_id: Option<u64>,
-    /// For the hooks that look a path up ([`Hook::has_path`]): the file concerned, or the
-    /// directory whose entries were to change, with every symbolic link already resolved by the
-    /// kernel. Empty for other hooks.
+    /// The file concerned, or the directory whose entries were to change, with every symbolic
+    /// link resolved by the kernel. Empty for hooks without a path.
     pub path: PathBuf,
-    /// `true` if the real path was longer than an event can carry and `path` is only its start.
+    /// `path` is only the start of a path too long for an event.
     pub path_truncated: bool,
-    /// For the socket hooks ([`Hook::has_peer`]): where the connection or the send was to go.
-    /// `None` for other hooks.
+    /// `None` for hooks other than the socket hooks.
     pub peer: Option<Peer>,
-    /// The negative errno of the kernel helper that failed while the event was built, if any. An
-    /// event with an error has an empty `path`.
+    /// Negative errno of the kernel helper that failed while the event was built. Then `path` is
+    /// empty.
     pub error: Option<i32>,
 }
 
-/// The destination of a `connect`, or of a send that names one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer {
-    /// The address family asked for, as the kernel numbers them (`AF_INET` is 2).
+    /// As the kernel numbers them (`AF_INET` is 2).
     pub family: u16,
-    /// The IPv4 address. Unspecified (`0.0.0.0`) unless the family is IPv4.
+    /// Unspecified (`0.0.0.0`) unless the family is IPv4.
     pub addr: Ipv4Addr,
-    /// The port. Zero unless the family is IPv4.
+    /// Zero unless the family is IPv4.
     pub port: u16,
 }
 
 impl KernelEvent {
-    /// Decodes one record from the event ring buffer.
-    ///
-    /// The record is the raw bytes of a [`tessera_common::Event`]. Each field is read at its
-    /// offset in that struct, so the decoder follows the layout without any `unsafe` code.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the record has the wrong size, or names a hook or verdict this build does not
-    /// know.
+    /// The record is the raw bytes of a `tessera_common::Event`; each field is read at its offset
+    /// in that struct, without `unsafe` code.
     pub fn decode(record: &[u8]) -> Result<Self, EnforcerError> {
         if record.len() != size_of::<Event>() {
             return Err(EnforcerError::MalformedEvent("unexpected record size"));
@@ -114,10 +98,7 @@ impl KernelEvent {
     }
 }
 
-/// Copies `N` bytes out of `record`, starting at `offset`.
-///
-/// Callers pass offsets of fields of [`Event`] after the record's size has been checked against
-/// the size of [`Event`], so the range is always inside the record.
+/// The record's size was checked against `Event`, so a field's range is always inside it.
 fn array_at<const N: usize>(record: &[u8], offset: usize) -> [u8; N] {
     let mut bytes = [0; N];
     bytes.copy_from_slice(&record[offset..offset + N]);
@@ -130,7 +111,6 @@ mod tests {
 
     use super::*;
 
-    /// Builds the bytes of a record the way the kernel side would.
     fn record(path: &[u8], path_len: u32, error: i32) -> Vec<u8> {
         let mut bytes = vec![0xAA; size_of::<Event>()];
         let mut put = |offset: usize, field: &[u8]| {

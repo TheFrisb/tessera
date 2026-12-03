@@ -1,23 +1,5 @@
-//! A model provider for every server that speaks the OpenAI chat completions protocol.
-//!
-//! That is `llama-server` and Ollama on this machine, and OpenRouter and most hosted services
-//! elsewhere. One request is one `POST <base URL>/chat/completions` with the whole conversation
-//! and the tools on offer; the answer is one assistant message. Which server answers is a matter
-//! of three settings: the base URL, the model's name and, for a hosted service, an API key.
-//!
-//! The protocol is small enough to write by hand, and writing it by hand keeps the harness in
-//! charge of exactly what goes to the model and what comes back:
-//!
-//! ```text
-//! request:  {"model": ..., "stream": false,
-//!            "messages": [{"role": "system" | "user" | "assistant" | "tool", ...}],
-//!            "tools": [{"type": "function", "function": {name, description, parameters}}]}
-//! response: {"choices": [{"finish_reason": ...,
-//!                         "message": {"content": ..., "tool_calls": [
-//!                             {"id": ..., "function": {"name": ..., "arguments": "<JSON as text>"}}]}}]}
-//! ```
-//!
-//! The answer is not streamed: the harness waits for the whole message.
+//! A model provider for every server that speaks the OpenAI chat completions protocol
+//! (`llama-server`, Ollama, hosted services). The answer is not streamed.
 
 use std::{fmt, time::Duration};
 
@@ -31,7 +13,6 @@ use crate::{
     http::{self, Models},
 };
 
-/// Asks an OpenAI-compatible server for the model's next message.
 pub struct OpenAiCompatProvider {
     client: reqwest::Client,
     url: String,
@@ -52,15 +33,8 @@ impl fmt::Debug for OpenAiCompatProvider {
 }
 
 impl OpenAiCompatProvider {
-    /// A provider for the server at `base_url`, which is the address up to and including the
-    /// version, as in `http://127.0.0.1:8080/v1`.
-    ///
-    /// `timeout` is how long one answer may take, from sending the request to the last byte of
-    /// the response. A local model on a small card needs minutes for a long answer.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the HTTP client cannot be set up.
+    /// `base_url` is the address up to and including the version, as in
+    /// `http://127.0.0.1:8080/v1`. `timeout` runs from sending to the last byte of the response.
     pub fn new(
         base_url: &str,
         model: &str,
@@ -78,22 +52,14 @@ impl OpenAiCompatProvider {
         })
     }
 
-    /// Asks the server which models it offers (`GET <base URL>/models`) and returns their
-    /// names. Costs nothing and starts no model, so it serves as the question "is a server
+    /// `GET <base URL>/models`. Costs nothing and starts no model, so it answers "is a server
     /// there, and does it take this key".
-    ///
-    /// # Errors
-    ///
-    /// Fails if the server cannot be reached, refuses the request, or answers with something
-    /// that is not a list of models.
     pub async fn models(&self) -> Result<Vec<String>, AgentError> {
         let url = &self.models_url;
         let text = self.send(self.client.get(url), url).await?;
         Models::read(&text, url)
     }
 
-    /// Sends a request, with the key if there is one, and returns the body of a successful
-    /// answer.
     async fn send(
         &self,
         request: reqwest::RequestBuilder,
@@ -122,7 +88,6 @@ impl ModelProvider for OpenAiCompatProvider {
     }
 }
 
-/// The request body for a conversation.
 fn body(model: &str, request: &ChatRequest) -> Value {
     let mut messages = vec![json!({"role": "system", "content": request.system})];
     messages.extend(request.messages.iter().map(wire_message));
@@ -165,9 +130,8 @@ fn wire_message(message: &Message) -> Value {
 }
 
 fn wire_call(call: &ToolRequest) -> Value {
-    // The protocol carries arguments as JSON written out as text. Arguments that were not
-    // JSON when the model sent them go back inside an object: sent back as they came, they
-    // make `llama-server` refuse the whole conversation from then on (tried on day 11).
+    // The protocol carries arguments as JSON written out as text. What was not JSON goes back
+    // inside an object: sent back as it came, `llama-server` refuses the conversation.
     let arguments = call.arguments_as_object().to_string();
     json!({
         "id": call.id,
@@ -211,7 +175,7 @@ struct WireFunction {
     arguments: Value,
 }
 
-/// Reads a response body. The error says what is wrong with it, for a person.
+/// The error says what is wrong with the body, for a person.
 fn parse(text: &str) -> Result<ChatResponse, String> {
     let completion: Completion = serde_json::from_str(text)
         .map_err(|error| format!("not with a chat completion ({error})"))?;
@@ -244,10 +208,8 @@ fn parse(text: &str) -> Result<ChatResponse, String> {
     })
 }
 
-/// A tool call's arguments as the JSON they describe.
-///
-/// A model can write anything here. What is not JSON stays text: the tool then refuses it and
-/// the model is told, which is better than ending the run over one bad call.
+/// What is not JSON stays text: the tool then refuses it and the model is told, which is
+/// better than ending the run over one bad call.
 fn arguments(sent: Value) -> Value {
     match sent {
         Value::String(raw) if raw.trim().is_empty() => json!({}),

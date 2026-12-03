@@ -3,9 +3,8 @@
 use std::{env, process::Command};
 
 fn main() {
-    // Build again when the checked-out commit or the staged state changes. An edit that is
-    // neither staged nor in this crate does not, so `-dirty` can be missing when it should be
-    // there; results for the thesis are produced from a clean build.
+    // An edit that is neither staged nor in this crate does not rebuild, so `-dirty` can be
+    // missing: results for the thesis come from a clean build.
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-changed=../../.git/index");
     // Where there is no repository to ask, as in the container build, whoever builds says.

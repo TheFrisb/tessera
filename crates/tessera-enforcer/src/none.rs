@@ -4,20 +4,15 @@ use tessera_cap::{Capability, ToolCallId};
 
 use crate::{Enforcer, EnforcerError, Reports, Sandbox, User};
 
-/// An [`Enforcer`] that confines nothing.
-///
-/// Tool processes still run as the given user, so that a comparison with
-/// [`EbpfEnforcer`](crate::EbpfEnforcer) differs in the confinement and in nothing else.
-/// Capabilities are accepted and ignored, and no decision is ever reported. Processes a tool
-/// leaves behind are not tracked and survive the end of the call.
+/// Tool processes still run as the given user, so that a comparison with the eBPF enforcer
+/// differs in the confinement only. Processes a tool leaves behind are not tracked.
 #[derive(Clone, Copy, Debug)]
 pub struct NoEnforcer {
     user: Option<User>,
 }
 
 impl NoEnforcer {
-    /// Creates the baseline enforcer. With `user`, tool processes drop to that user, which needs
-    /// root; with `None` they keep the identity of the harness.
+    /// With `user`, tool processes drop to that user, which needs root.
     pub const fn new(user: Option<User>) -> Self {
         Self { user }
     }

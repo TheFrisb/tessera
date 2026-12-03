@@ -1,9 +1,5 @@
-//! The `userns_create` hook: `int userns_create(const struct cred *cred)`.
-//!
-//! The kernel calls it when a process asks for a new user namespace. Inside one, an unprivileged
-//! process is root over the namespaces it creates next, and with a mount namespace of its own it
-//! can rearrange the file tree so that a forbidden file appears under a path it may open. Paths
-//! are what capabilities name, so a sandboxed process must not get there.
+//! The `userns_create` hook: `int userns_create(const struct cred *cred)`. With a user and a
+//! mount namespace a process could make a forbidden file appear under a path it may open.
 
 use aya_ebpf::{macros::lsm, programs::LsmContext};
 use tessera_common::Hook;

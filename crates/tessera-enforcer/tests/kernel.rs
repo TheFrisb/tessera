@@ -1,10 +1,5 @@
-//! Tests that load real eBPF programs into a real kernel.
-//!
-//! They need root and a kernel with BPF LSM enabled, so they are ignored by default. Run them with
-//! `just test-kernel`, which executes this file inside a throwaway virtual machine: a mistake in a
-//! hook then freezes the VM and not the desktop.
-//!
-//! Every test manages one cgroup of its own and only ever denies inside it.
+//! Tests that load real eBPF programs: ignored by default, run by `just test-kernel` in a
+//! throwaway VM. Every test manages one cgroup of its own and only ever denies inside it.
 
 #![expect(
     clippy::unwrap_used,
@@ -24,16 +19,14 @@ use tessera_enforcer::{
     Cgroup, CgroupId, Hook, KernelEvent, KernelOffsets, LoadedPrograms, Mode, Verdict, rights,
 };
 
-/// The capability id the tests attach to their grants.
 const TEST_CAPABILITY: u64 = 7;
 
-/// One managed cgroup with loaded programs and a scratch directory.
 struct Sandbox {
     programs: LoadedPrograms,
     cgroup: Option<Cgroup>,
     id: CgroupId,
-    /// A directory for test files. Its path is canonical: the kernel reports paths with every
-    /// symbolic link resolved, and grants have to name them the same way.
+    /// Canonical: the kernel reports paths with every symbolic link resolved, and grants have to
+    /// name them the same way.
     dir: PathBuf,
     _tempdir: TempDir,
 }
@@ -59,7 +52,6 @@ impl Sandbox {
         }
     }
 
-    /// Creates a file in the scratch directory and returns its path.
     fn file(&self, relative: &str, contents: &str) -> PathBuf {
         let path = self.dir.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -67,14 +59,12 @@ impl Sandbox {
         path
     }
 
-    /// Grants `rights` on exactly `path`.
     fn grant_exact(&mut self, path: &Path, rights: u8) {
         self.programs
             .grant_path(self.id, &exact(path), rights, TEST_CAPABILITY)
             .unwrap();
     }
 
-    /// Grants `rights` on the directory `path` and everything inside it.
     fn grant_subtree(&mut self, path: &Path, rights: u8) {
         for pattern in subtree(path) {
             self.programs
@@ -83,25 +73,18 @@ impl Sandbox {
         }
     }
 
-    /// Grants what any dynamically linked program needs before its first own instruction: to be
-    /// executed, and to load its interpreter and libraries.
+    /// What a dynamically linked program needs to start: its interpreter and libraries.
     fn grant_runtime(&mut self) {
         self.grant_subtree(Path::new("/usr"), rights::READ | rights::EXEC);
         self.grant_exact(Path::new("/etc/ld.so.cache"), rights::READ);
     }
 
-    /// Opens `path` for writing inside the cgroup, without changing it, and tells whether that
-    /// worked.
-    ///
-    /// `tee -a` with empty input opens the file for appending and exits. `touch` would not do:
-    /// when its open is refused it sets the timestamps by path instead, which is not an open and
-    /// does not pass through `file_open`.
+    /// `tee -a` with empty input opens for appending and exits. `touch` would not do: refused, it
+    /// sets the timestamps by path instead, which does not pass through `file_open`.
     fn can_write(&self, path: &Path) -> bool {
         self.run("tee", &[Path::new("-a"), path]).success()
     }
 
-    /// Runs `program` with `args` inside the cgroup and waits for it to finish.
-    ///
     /// A shell moves itself into the cgroup and then replaces itself with the program, so the
     /// program is in the cgroup from its first instruction.
     fn run(&self, program: impl AsRef<Path>, args: &[&Path]) -> ExitStatus {
@@ -118,7 +101,6 @@ impl Sandbox {
             .unwrap()
     }
 
-    /// Everything the kernel side has reported since the last call.
     fn events(&mut self) -> Vec<KernelEvent> {
         let mut events = Vec::new();
         while let Some(event) = self.programs.next_event().unwrap() {
@@ -144,12 +126,11 @@ impl Drop for Sandbox {
     }
 }
 
-/// The pattern that matches `path` and nothing else: the path with its terminating NUL.
+/// The path with its terminating NUL matches `path` and nothing else.
 fn exact(path: &Path) -> Vec<u8> {
     [path.as_os_str().as_bytes(), b"\0"].concat()
 }
 
-/// The patterns that match the directory `path` and everything inside it.
 fn subtree(path: &Path) -> [Vec<u8>; 2] {
     [[path.as_os_str().as_bytes(), b"/"].concat(), exact(path)]
 }
@@ -158,8 +139,6 @@ fn events_for<'a>(events: &'a [KernelEvent], path: &Path) -> Vec<&'a KernelEvent
     events.iter().filter(|event| event.path == path).collect()
 }
 
-/// In audit mode the hook reports what it would deny, once per open,
-/// and stops nothing.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn audit_mode_reports_what_it_would_deny_and_allows_it() {
@@ -189,8 +168,6 @@ fn audit_mode_reports_what_it_would_deny_and_allows_it() {
     assert_eq!(exec.rights, rights::EXEC);
 }
 
-/// A process in the cgroup is denied a file outside its grant, and
-/// the rest of the machine is unaffected.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn enforce_mode_denies_what_no_capability_covers() {
@@ -203,7 +180,7 @@ fn enforce_mode_denies_what_no_capability_covers() {
     assert!(sandbox.run("cat", &[&allowed]).success());
     assert!(!sandbox.run("cat", &[&forbidden]).success());
 
-    // Rule 1: this process is not in the managed cgroup, so nothing stops it.
+    // This process is not in the managed cgroup, so nothing stops it.
     assert_eq!(fs::read_to_string(&forbidden).unwrap(), "no\n");
 
     let events = sandbox.events();
@@ -243,7 +220,6 @@ fn allowed_operations_are_reported_on_request_with_their_capability() {
     assert_eq!(reads[0].capability_id, Some(TEST_CAPABILITY));
 }
 
-/// `/work` must never match `/work-evil`: a grant on a directory ends at the directory.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn a_subtree_grant_stops_at_the_directory_boundary() {
@@ -262,7 +238,6 @@ fn a_subtree_grant_stops_at_the_directory_boundary() {
     assert!(!sandbox.run("ls", &[&parent]).success());
 }
 
-/// Reading, writing and executing are separate rights on the same file.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn each_right_is_checked_on_its_own() {
@@ -274,7 +249,6 @@ fn each_right_is_checked_on_its_own() {
     sandbox.grant_exact(&file, rights::READ);
     sandbox.grant_exact(&program, rights::READ);
 
-    // Readable, but neither writable nor executable.
     assert!(sandbox.run("cat", &[&file]).success());
     assert!(!sandbox.can_write(&file));
     assert!(!sandbox.run(&program, &[&file]).success());
@@ -287,14 +261,13 @@ fn each_right_is_checked_on_its_own() {
     assert_eq!(exec.len(), 1, "{events:#?}");
     assert_eq!(exec[0].rights, rights::EXEC);
 
-    // Granting the missing rights makes both work. A new grant replaces the old one.
+    // A new grant replaces the old one.
     sandbox.grant_exact(&file, rights::READ | rights::WRITE);
     sandbox.grant_exact(&program, rights::EXEC);
     assert!(sandbox.can_write(&file));
     assert!(sandbox.run(&program, &[&file]).success());
 }
 
-/// A more specific grant overrides a broader one.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn the_longest_matching_pattern_decides() {
@@ -328,13 +301,8 @@ fn a_revoked_grant_stops_working_at_the_next_open() {
     assert!(!sandbox.run("cat", &[&file]).success());
 }
 
-/// Assumption S7 of `docs/architecture.md`: an invocation of the hook that is interrupted half way
-/// is never judged by the path of another invocation.
-///
-/// Sixteen processes share one CPU, so the scheduler keeps taking it away from one and giving it
-/// to another, also in the middle of the hook. Each process alternates between a file it may read
-/// and one it may not. If two invocations ever shared working memory, a read of the forbidden
-/// file could be judged by the allowed path and succeed, or the other way round.
+/// Sixteen processes share one CPU, so the hook is interrupted half way. If two invocations
+/// shared working memory, an open would be judged by another's path.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn interleaved_opens_are_each_judged_by_their_own_path() {

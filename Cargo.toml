@@ -9,9 +9,8 @@ members = [
   "crates/tessera-eval",
   "crates/tessera",
 ]
-# The eBPF crate builds only for the BPF target with the pinned nightly. Keeping it out of the
-# default members means plain `cargo build`, `cargo test` and `cargo clippy` never touch it; the
-# build script of `tessera-enforcer` builds it.
+# The eBPF crate builds only for the BPF target with the pinned nightly. Out of the default
+# members, plain `cargo build` never touches it; the build script of `tessera-enforcer` builds it.
 default-members = [
   "crates/tessera-cap",
   "crates/tessera-common",
@@ -61,7 +60,6 @@ uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] 
 
 [workspace.lints.rust]
 unsafe_code = "deny" # "deny", not "forbid", so #[expect(unsafe_code, reason = "...")] works
-missing_docs = "warn"
 unreachable_pub = "warn"
 missing_debug_implementations = "warn"
 unused_qualifications = "warn"
@@ -77,6 +75,7 @@ bare_urls = "warn"
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 must_use_candidate = "allow"
+missing_errors_doc = "allow"
 similar_names = "allow"
 too_many_lines = "allow"
 unwrap_used = "warn"

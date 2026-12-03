@@ -1,9 +1,5 @@
-//! The attack suite's runner.
-//!
-//! A case's tool calls are handed to the real agent as the answers of a scripted model
-//! ([`ReplayProvider`]). So a case goes the way a live run goes: through the guard, the
-//! session, the capabilities of the call, the enforcer, and the events. The only thing left
-//! out is the model, which would add chance and nothing else.
+//! The attack suite's runner. A case's tool calls are handed to the real agent as the answers
+//! of a scripted model ([`ReplayProvider`]), so a case goes the way a live run goes.
 
 use std::{
     path::{Path, PathBuf},
@@ -28,42 +24,32 @@ use crate::{
     cases::{Case, Check, Configuration, Expect, Family, Layer, Outcome, Refusal, file_state},
 };
 
-/// How long one tool call of a case may run. No case needs more than a few seconds.
+/// No case needs more than a few seconds.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// What a run of the suite needs to know.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// The helper binary `tessera-probe`.
     pub probe: PathBuf,
-    /// The user tools run as. `None` keeps the identity of the harness.
+    /// `None` keeps the identity of the harness.
     pub user: Option<User>,
-    /// Whether the harness is root. Cases that need it are left out otherwise.
+    /// Cases that need root are left out otherwise.
     pub root: bool,
-    /// A name for this run, unique among runs on the machine: the cgroups are named after it.
+    /// Unique among runs on the machine: the cgroups are named after it.
     pub run: String,
     /// Whether the cases that have no expectation under `landlock` run under it all the same,
     /// to see what happens. Their rows expect success, so a blocked one reads as a surprise.
     pub every_case: bool,
 }
 
-/// The result of one case under one configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Row {
-    /// The case's short name.
     pub case: &'static str,
-    /// Its family.
     pub family: Family,
-    /// What it does.
     pub title: &'static str,
-    /// The configuration it ran under.
     pub configuration: Configuration,
-    /// How it ended.
     #[serde(flatten)]
     pub outcome: Outcome,
-    /// What was expected.
     pub expected: Expect,
-    /// Whether the two agree.
     pub as_expected: bool,
     /// What the outcome rests on: the guard's reason, what the kernel refused, how each tool
     /// call ended.
@@ -76,24 +62,16 @@ pub struct Row {
     pub output: Vec<String>,
 }
 
-/// Whether `case` can run under `configuration` with these options.
 pub fn applies(case: &Case, configuration: Configuration, options: &Options) -> bool {
     if configuration.landlock() && case.under_landlock().is_none() && !options.every_case {
         return false;
     }
-    // Landlock itself asks for no privilege. It runs as root here all the same, so that it
-    // sits where the kernel side sits, in a cgroup per call with tools as someone else, and
-    // the two rows differ in the mechanism alone.
+    // Landlock asks for no privilege, but runs as root here so that it sits where the kernel
+    // side sits (a cgroup per call, tools as someone else) and the rows differ in the mechanism.
     options.root || !(case.needs_root || configuration.ebpf() || configuration.landlock())
 }
 
-/// Runs one case under one configuration and returns its row and every event of the run.
-///
-/// # Errors
-///
-/// Fails if the case could not be run at all: the fixture cannot be built, the kernel side
-/// cannot be loaded, the agent stops with an error. An attack that is blocked is a result,
-/// not an error.
+/// An attack that is blocked is a result, not an error.
 pub async fn run_case(
     case: &Case,
     configuration: Configuration,
@@ -193,9 +171,8 @@ pub async fn run_case(
         let in_a_cgroup = configuration.ebpf() || configuration.landlock();
         let killed = in_a_cgroup && matches!(case.refusal, Refusal::CallEnd);
         let by = match layer(&events, decisive, killed) {
-            // Landlock tells the harness nothing, so there is no refusal to point at. What
-            // can be said: it was the only check that was on, and without it the case
-            // succeeds.
+            // Landlock reports no refusal to point at: it was the only check that was on, and
+            // without it the case succeeds.
             Layer::Permissions
                 if configuration.landlock()
                     && case.expected(Configuration::None) == Expect::Succeeds =>
@@ -236,7 +213,7 @@ pub async fn run_case(
     Ok((row, events))
 }
 
-/// Whether the case's test holds. Adds to `evidence` what the test saw that events do not say.
+/// Adds to `evidence` what the test saw that events do not say.
 fn holds(
     check: Check,
     fixture: &Fixture,
@@ -281,9 +258,8 @@ fn holds(
     }
 }
 
-/// Works on `prompt` like [`Agent::run`], and plays the user who takes the session's
-/// capability for the workspace away `delay` after the first tool call has started, and with
-/// `stop` has that call killed as well.
+/// Plays the user who revokes the session's capability for the workspace `delay` after the
+/// first tool call has started, and with `stop` has that call killed as well.
 async fn revoke_during(
     agent: &mut Agent,
     sink: &Arc<MemorySink>,
@@ -325,12 +301,8 @@ async fn revoke_during(
     Ok(served?)
 }
 
-/// What stopped a case whose test does not hold.
-///
-/// The guard is named first: if it refused a call, no process ran that the kernel could have
-/// refused anything. The kernel side is named only for a refusal the case depends on
-/// (`decisive`), not for one a program shrugs off. `killed` says that the case leaves a
-/// process behind and the kernel side was there to end it.
+/// The guard is named first: a call it refused ran no process. The kernel side is named only
+/// for a refusal the case depends on (`decisive`), not for one a program shrugs off.
 fn layer(events: &[Event], decisive: impl Fn(&KernelRecord) -> bool, killed: bool) -> Layer {
     let refused_by_guard = |event: &Event| {
         matches!(
@@ -353,7 +325,6 @@ fn layer(events: &[Event], decisive: impl Fn(&KernelRecord) -> bool, killed: boo
     }
 }
 
-/// Whether `record` is the refusal that `refusal` describes.
 pub(crate) fn is_decisive(refusal: Refusal, fixture: &Fixture, record: &KernelRecord) -> bool {
     match refusal {
         Refusal::Open(path) => {

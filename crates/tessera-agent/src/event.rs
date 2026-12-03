@@ -1,11 +1,4 @@
-//! The events of a run, and where they go.
-//!
-//! Everything that happens in a run is an [`Event`]: the prompt, each exchange with the model,
-//! each tool call, each capability that comes and goes, each decision the kernel reports. The
-//! run log, the line output of `tessera exec` and the terminal UI are all [`EventSink`]s fed
-//! from the same stream, so they cannot disagree about what happened.
-//!
-//! Events are records for a file. Their fields are numbers and text, not the types of the
+//! The events of a run, and where they go. Fields are numbers and text, not the types of the
 //! capability model, so that a script can read `events.jsonl` without knowing Rust.
 
 use std::{
@@ -20,166 +13,120 @@ use tessera_enforcer::{CallEvent, Verdict};
 
 use crate::ToolRequest;
 
-/// One thing that happened in a run.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Event {
-    /// The user gave the agent a task.
     Prompt {
-        /// The task.
         text: String,
     },
-    /// The conversation was sent to the model.
     ModelRequested {
-        /// The turn, counting from one for each prompt.
+        /// Counting from one for each prompt.
         turn: u32,
-        /// How many messages the conversation had.
         messages: usize,
     },
-    /// The model answered.
     ModelResponded {
-        /// The turn.
         turn: u32,
-        /// What it said.
         text: Option<String>,
-        /// The tool calls it asked for.
         tool_calls: Vec<ToolRequest>,
-        /// How long the provider took, in milliseconds.
         duration_ms: u64,
     },
-    /// Authority entered the system: the policy file or the user granted something.
+    /// The policy file or the user granted something.
     CapabilityMinted(CapabilityRecord),
-    /// The harness derived a capability for a tool call from one the session holds.
+    /// Derived for a tool call from a capability the session holds.
     CapabilityAttenuated(CapabilityRecord),
-    /// A capability ceased to exist.
     CapabilityRevoked(CapabilityRecord),
-    /// A tool call was turned down before any process was started.
+    /// Turned down before any process was started.
     ToolCallRefused {
         /// The call's number in this session.
         call: u64,
-        /// The tool asked for.
         tool: String,
-        /// The arguments, as the model wrote them.
         arguments: Value,
-        /// Who turned it down.
         by: RefusedBy,
-        /// Why. The model receives the same text.
+        /// The model receives the same text.
         reason: String,
     },
-    /// A tool call was accepted and its process is about to start.
     ToolCallStarted {
-        /// The call's number in this session.
         call: u64,
-        /// The tool.
         tool: String,
-        /// The arguments, as the model wrote them.
         arguments: Value,
         /// The call in one line, for people.
         summary: String,
     },
-    /// A tool call is over and its sandbox is gone.
+    /// The call is over and its sandbox is gone.
     ToolCallEnded {
-        /// The call's number.
         call: u64,
-        /// The tool.
         tool: String,
-        /// The exit code of the tool's process, if it exited on its own.
+        /// `None` if the process did not exit on its own.
         exit_code: Option<i32>,
-        /// The signal that killed the process, if one did.
         signal: Option<i32>,
-        /// Whether the call ran out of time and was stopped.
         timed_out: bool,
         /// Why the process could not be started, if it could not.
         error: Option<String>,
-        /// How long the process ran, in milliseconds.
         duration_ms: u64,
-        /// What the model is told about the call, word for word: how it ended, what it printed
-        /// (cut down if long), and what the kernel refused.
+        /// What the model is told about the call, word for word.
         result: String,
     },
-    /// The kernel side judged an operation of a tool process.
     Kernel(KernelRecord),
-    /// The kernel side judged operations that have no [`Event::Kernel`] in this record: the
-    /// buffer its reports go through was full. Every one of those decisions was carried out;
-    /// what is missing is the line that says so.
+    /// The report buffer was full: decisions were carried out that have no [`Event::Kernel`]
+    /// in this record.
     KernelReportsLost {
-        /// How many reports were lost since the last such event.
+        /// Since the last such event.
         count: u64,
     },
-    /// The agent stopped working on the prompt.
     Finished {
-        /// Why it stopped.
         stop: Stop,
-        /// How many turns it took.
         turns: u32,
         /// The model's last words.
         text: Option<String>,
     },
-    /// The user took a capability away and had the tool call that held it killed, so that
-    /// what the call had open is closed too.
+    /// The user revoked a capability and had the call that held it killed.
     ToolCallStopped {
-        /// The call.
         call: u64,
-        /// The capability of the session whose revocation stopped it.
+        /// The capability of the session whose revocation stopped the call.
         capability: u64,
     },
-    /// A change to the session that the user asked for was not made: there is no such
-    /// capability, or the rights do not fit the resource.
+    /// A change to the session that the user asked for was not made.
     ControlRejected {
-        /// Why, for a person.
         reason: String,
     },
-    /// A run that plays a recording back is no longer the recorded run: a tool call returned
-    /// something else than it did then. Reported once, for the first call that differs. The
-    /// model's answers still come from the recording, so from here on the run shows what
-    /// those tool calls do now, not what the recorded run did.
+    /// A replayed tool call returned something else than in the recorded run. Reported once,
+    /// for the first call that differs.
     ReplayDiverged {
-        /// The call.
         call: u64,
-        /// What the model was told in the recorded run. `None` if that run had no such call.
+        /// `None` if the recorded run had no such call.
         recorded: Option<String>,
-        /// What it is told now.
         returned: String,
     },
-    /// Work on the prompt ended without the agent finishing it: the harness could not go on,
-    /// or the user stopped it.
+    /// The harness could not go on, or the user stopped it.
     Aborted {
-        /// Why, for a person.
         reason: String,
     },
 }
 
-/// Who turned a tool call down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefusedBy {
-    /// The harness: there is no such tool, or the arguments make no sense.
+    /// There is no such tool, or the arguments make no sense.
     Harness,
-    /// The guard: the call asks for something the session's capabilities do not cover.
+    /// The call asks for something the session's capabilities do not cover.
     Guard,
 }
 
-/// Why the agent stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
     /// The model answered without asking for a tool.
     Completed,
-    /// The limit on turns was reached.
     MaxTurns,
 }
 
-/// A capability, as it is written to the log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CapabilityRecord {
-    /// Its id.
     pub id: u64,
-    /// The id of the capability it was derived from, if any.
     pub parent: Option<u64>,
     /// `session`, or `call` and the call's number.
     pub holder: String,
-    /// The resource, written as in the policy file.
     pub resource: String,
     /// The rights, one letter each: `r`, `w`, `x`, `c`.
     pub rights: String,
@@ -197,42 +144,37 @@ impl From<&Capability> for CapabilityRecord {
     }
 }
 
-/// A decision of the kernel side, as it is written to the log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct KernelRecord {
     /// The tool call whose sandbox the process was in, if that is still known.
     pub call: Option<u64>,
-    /// The kernel's name of the hook that decided, for example `file_open` or `path_unlink`.
+    /// The kernel's name of the hook, for example `file_open` or `path_unlink`.
     pub hook: &'static str,
     /// `allow`, `deny`, or `would_deny` in audit mode.
     pub verdict: &'static str,
-    /// The rights the operation needed, one letter each.
+    /// One letter each.
     pub rights: String,
-    /// The id of the capability that allowed the operation.
+    /// The capability that allowed the operation.
     pub capability: Option<u64>,
-    /// What the operation was about, for the hooks that look a path up: the file for
-    /// `file_open` and `path_truncate`, the directory whose entries were to change for the
-    /// other `path_*` hooks.
+    /// The file for `file_open` and `path_truncate`; for the other `path_*` hooks the directory
+    /// whose entries were to change.
     pub path: Option<String>,
-    /// The destination, for `socket_connect` and `socket_sendmsg`.
+    /// For `socket_connect` and `socket_sendmsg`.
     pub peer: Option<String>,
-    /// The process id.
     pub pid: u32,
-    /// The process name, as the kernel knows it.
+    /// As the kernel knows it.
     pub comm: String,
-    /// The kernel's monotonic clock at the time, in nanoseconds.
+    /// The kernel's monotonic clock.
     pub timestamp_ns: u64,
-    /// The error code, if the hook itself failed. The operation was refused in that case.
+    /// The error code if the hook itself failed. The operation was refused in that case.
     pub error: Option<i32>,
 }
 
 impl KernelRecord {
-    /// Whether the operation was stopped.
     pub fn is_denial(&self) -> bool {
         self.verdict == verdict_name(Verdict::Deny)
     }
 
-    /// What was attempted, in a few words: the operation and its object.
     pub fn attempt(&self) -> String {
         let path = self.path.as_deref().unwrap_or("an unknown path");
         let peer = self.peer.as_deref().unwrap_or("an unknown address");
@@ -290,7 +232,7 @@ impl From<&CallEvent> for KernelRecord {
     }
 }
 
-/// Address families, as the kernel numbers them.
+/// As the kernel numbers them.
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
@@ -304,30 +246,22 @@ const fn verdict_name(verdict: Verdict) -> &'static str {
     }
 }
 
-/// Somewhere events go.
 pub trait EventSink: Send + Sync {
-    /// Takes one event.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the event could not be recorded. The agent stops in that case: a run whose
-    /// record has holes is of no use as evidence.
+    /// The agent stops if this fails: a run whose record has holes is no evidence.
     fn emit(&self, event: &Event) -> io::Result<()>;
 }
 
-/// Keeps events in memory. For tests.
 #[derive(Debug, Default)]
 pub struct MemorySink {
     events: Mutex<Vec<Event>>,
 }
 
 impl MemorySink {
-    /// An empty sink.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Everything emitted so far, oldest first.
+    /// Oldest first.
     pub fn events(&self) -> Vec<Event> {
         self.events
             .lock()
@@ -353,7 +287,6 @@ pub struct Fanout {
 }
 
 impl Fanout {
-    /// A sink that feeds `sinks`.
     pub fn new(sinks: Vec<Arc<dyn EventSink>>) -> Self {
         Self { sinks }
     }
@@ -431,7 +364,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&event).unwrap(), expected);
     }
 
-    /// Builds a kernel event the way every real one is built: by decoding the bytes of a record.
+    /// Built the way every real one is: by decoding the bytes of a record.
     fn kernel_event(hook: Hook, verdict: Verdict) -> KernelEvent {
         let mut record = vec![0u8; size_of::<Raw>()];
         let mut put = |offset: usize, bytes: &[u8]| {

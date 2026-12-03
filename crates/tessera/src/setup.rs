@@ -1,8 +1,5 @@
 //! What `exec` and `run` have in common: reading the command line, the configuration and the
 //! policy, and putting the parts of a run together.
-//!
-//! This is where the parts are chosen: which model answers, whether the guard checks, whether
-//! the kernel enforces.
 
 use std::{env, fs, path::PathBuf, sync::Arc, time::Duration};
 
@@ -23,7 +20,6 @@ use crate::{
     config::{Config, EnforcerKind, ModeKind, ModelConfig, Provider, load_policy},
 };
 
-/// A run that has been started: the agent, its log, and where its events go.
 pub(crate) struct Run {
     pub(crate) agent: Agent,
     pub(crate) log: Arc<RunLog>,
@@ -31,18 +27,14 @@ pub(crate) struct Run {
     pub(crate) events: Arc<Fanout>,
 }
 
-/// Where the model's answers come from.
 pub(crate) enum Model {
-    /// A recording.
     Replay(PathBuf),
-    /// A server that speaks the OpenAI chat completions protocol.
     OpenAiCompat {
         base_url: String,
         model: String,
         api_key: Option<String>,
         timeout: Duration,
     },
-    /// The Anthropic Messages API.
     Anthropic {
         base_url: String,
         model: String,
@@ -51,12 +43,11 @@ pub(crate) enum Model {
     },
 }
 
-/// The variable the Anthropic key is read from unless the configuration names another.
 const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 
 impl Model {
-    /// Decides between a recording and a server. A recording named on the command line wins:
-    /// it is how a run made with a model is repeated without it.
+    /// A recording named on the command line wins: it is how a run made with a model is repeated
+    /// without it.
     fn new(arguments: &Common, config: &Config) -> anyhow::Result<Self> {
         let model = &config.model;
         let live = arguments.replay.is_none()
@@ -74,7 +65,6 @@ impl Model {
         Self::live(arguments.base_url.clone(), arguments.model.clone(), model)
     }
 
-    /// A server: the address and the name given, or else the ones of the configuration.
     pub(crate) fn live(
         base_url: Option<String>,
         name: Option<String>,
@@ -140,7 +130,6 @@ impl Model {
         })
     }
 
-    /// The address and the model's name, if a server answers and not a recording.
     pub(crate) fn server(&self) -> Option<(&str, &str)> {
         match self {
             Self::Replay(_) => None,
@@ -153,7 +142,6 @@ impl Model {
         }
     }
 
-    /// The names of the models the server says it has, if it answers within `patience`.
     /// Costs nothing and starts no model. A recording has none.
     pub(crate) async fn offered(&self, patience: Duration) -> anyhow::Result<Vec<String>> {
         Ok(match self {
@@ -194,8 +182,6 @@ impl Model {
     }
 }
 
-/// Everything `exec` needs to know before it starts, from the command line, the configuration
-/// file and the policy file.
 pub(crate) struct Setup {
     pub(crate) config: Config,
     policy: PathBuf,
@@ -234,9 +220,7 @@ impl Setup {
         })
     }
 
-    /// Puts the parts together and starts a run: the enforcer, the guard, the model, the
-    /// session, the run log, and the agent that uses them. Events go to the run log and to
-    /// `sinks`.
+    /// Events go to the run log and to `sinks`.
     pub(crate) fn start(&self, sinks: Vec<Arc<dyn EventSink>>) -> anyhow::Result<Run> {
         let enforcement = self.config.enforcement;
         let id = RunId::new();
@@ -291,12 +275,8 @@ impl Setup {
         Ok(Run { agent, log, events })
     }
 
-    /// Refuses a runs directory that a tool may write.
-    ///
-    /// The run log is what says afterwards what the tools did. While the tools run, its
-    /// directory is root's and the kernel side keeps them out of it, but only as long as no
-    /// capability covers it. A policy that grants the directory above `runs/` for writing
-    /// would hand the record to the tools, so such a start is refused.
+    /// A policy that lets tools write the directory above `runs/` would hand them the record of
+    /// their own run, so such a start is refused.
     fn runs_dir_is_out_of_reach(&self, session: &Session) -> anyhow::Result<()> {
         let here = env::current_dir().context("the current directory cannot be read")?;
         let runs_dir = resolve(&here, &self.runs_dir).map_err(anyhow::Error::msg)?;
@@ -323,7 +303,6 @@ impl Setup {
         }
     }
 
-    /// What the run records about itself.
     fn info(&self) -> RunInfo {
         let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
         RunInfo {
@@ -341,18 +320,8 @@ impl Setup {
     }
 }
 
-/// Who tool processes run as.
-///
-/// As root, the harness always drops tools to an ordinary user: the one who ran `sudo`, unless
-/// told otherwise. It does not guess, because a wrong guess would be root. Without root there
-/// is nobody to change to and tools run as the harness does, which only makes sense without the
-/// kernel side.
-///
-/// Root as the tool user is refused unless `root_tools` asks for it. It is easy to get by
-/// accident (`sudo` from a root shell sets `SUDO_UID=0`), and the kernel side does not confine
-/// root: a root tool may mount, and a bind mount gives a granted path to any file. Only three
-/// things are claimed for a root tool: it cannot load eBPF programs, make a user namespace, or
-/// trace a process outside its call.
+/// The harness does not guess the user: a wrong guess would be root. Root as the tool user needs
+/// `root_tools`: the kernel side does not confine root, which may mount.
 pub(crate) fn tool_user(explicit: Option<User>, root_tools: bool) -> anyhow::Result<Option<User>> {
     if !User::harness_is_root() {
         if explicit.is_some() {

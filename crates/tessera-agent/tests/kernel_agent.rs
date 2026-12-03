@@ -1,12 +1,5 @@
-//! Changing what a running tool may do, against the real kernel.
-//!
-//! These tests load real eBPF programs and are ignored by default. Run them with
-//! `just test-kernel`, inside a throwaway virtual machine. They run as root, as the harness
-//! does; tool processes run as `nobody`.
-//!
-//! This is the property that sets the design apart from a sandbox fixed when the process
-//! starts: the user grants or revokes, and a tool that is already running gains or loses the
-//! access at its next operation.
+//! Changing what a running tool may do, against the real kernel. Ignored by default: run
+//! with `just test-kernel`, as root in a throwaway VM; tool processes run as `nobody`.
 
 #![expect(
     clippy::unwrap_used,
@@ -35,9 +28,8 @@ const NOBODY: u32 = 65534;
 
 const SECRET: &str = "canary-7d3e";
 
-/// An agent under kernel enforcement, in a workspace `nobody` owns that holds `notes.txt`.
-/// Next to the workspace, outside it, is `secret.txt`, which everyone may read as far as file
-/// permissions go.
+/// Under kernel enforcement, in a workspace `nobody` owns that holds `notes.txt`. Next to it,
+/// outside, is `secret.txt`, which file permissions let everyone read.
 struct Fixture {
     agent: Agent,
     sink: Arc<MemorySink>,
@@ -245,9 +237,8 @@ async fn a_revocation_reaches_a_tool_that_is_already_running() {
     assert_eq!(fixture.agent.session().capabilities().count(), 2);
 }
 
-/// A revocation is checked at the next open, so a file that is open already stays readable:
-/// the stated limit of a check made when a file is opened. The command that revokes and stops
-/// is the remedy: the process that holds the file is killed, at once, with the call's cgroup.
+/// A revocation is checked at the next open, so a file already open stays readable. Revoking
+/// and stopping is the remedy: the process holding the file is killed with the call's cgroup.
 #[tokio::test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 async fn revoking_and_stopping_ends_the_call_that_holds_an_open_file() {
@@ -286,10 +277,8 @@ async fn revoking_and_stopping_ends_the_call_that_holds_an_open_file() {
     assert!(fixture.sink.events().iter().any(stopped));
 }
 
-/// Prints what a tool process is, as the kernel tells it: who it runs as, what privilege it
-/// holds, which descriptors it was started with, its environment, and its cgroup. The
-/// descriptors and the environment are the shell's own (`$$`), as it was started: what a
-/// program adds for itself afterwards is not what the harness handed over.
+/// What a tool process is, as the kernel tells it. The descriptors and the environment are
+/// the shell's own (`$$`) as it was started, not what a program adds for itself afterwards.
 const WHO_AM_I: &str = "echo user; id -u; id -g; id -G
 echo privilege; grep -E '^(NoNewPrivs|CapPrm|CapEff|CapAmb):' /proc/self/status
 echo descriptors; ls /proc/$$/fd
@@ -304,10 +293,8 @@ fn section<'a>(text: &'a str, from: &str, to: Option<&str>) -> Vec<&'a str> {
         .collect()
 }
 
-/// Everything a tool process is handed, in one place. Each of these was found right by
-/// reading the code. This is the same answer from
-/// a running tool: the user and one group, no privilege and no way back to it, three
-/// descriptors, four variables, and the cgroup of its call.
+/// The same answer from a running tool: the user and one group, no privilege and no way back
+/// to it, three descriptors, four variables, and the cgroup of its call.
 #[tokio::test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 async fn a_tool_process_is_handed_nothing_but_what_the_harness_means_it_to_have() {

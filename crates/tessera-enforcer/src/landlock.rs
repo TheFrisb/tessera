@@ -1,31 +1,5 @@
-//! A second kernel mechanism, for comparison: Landlock.
-//!
-//! Landlock is the kernel's own sandbox for ordinary processes. A process draws up a list of
-//! rules ("reading below this directory", "connecting to this port"), applies it to itself,
-//! and from then on it and everything it starts may do nothing of the handled kinds that no
-//! rule allows. It needs no root and no program loaded into the kernel.
-//!
-//! It is here to answer one question with a measurement and a table row: why does Tessera
-//! load eBPF programs instead of using what the kernel already has? What this enforcer can
-//! and cannot do with the same capabilities is the answer:
-//!
-//! - **The rules of a running process cannot be changed.** A process can only restrict itself
-//!   further. A capability granted or taken away while a call runs reaches the next call, not this
-//!   one: [`Enforcer::update_call`] refuses. That is the difference the thesis is about.
-//! - **Nothing is reported.** A refusal is an error number in the process that asked. The harness
-//!   learns of it only if the tool prints it.
-//! - **A rule on a directory is a rule on everything below it.** A capability for exactly one
-//!   directory has no equal. It becomes the right to list (which also lists the directories below)
-//!   and nothing more.
-//! - **A network rule names a port, not an address.** A capability for one address and port becomes
-//!   "that port, anywhere". A capability for every port of an address cannot be said, and is left
-//!   out, which refuses it.
-//! - **A rule needs the file to exist**, because it is attached to the file and not to a name. A
-//!   capability for a path where nothing is yet is left out.
-//!
-//! What is handled is what the eBPF side judges: opening files to read, write or run them,
-//! creating and removing entries of a directory, truncating, and TCP connections. Datagrams,
-//! `ptrace` and the rest are outside this comparison.
+//! Landlock, a second kernel mechanism for comparison. The rules of a running process cannot be
+//! changed, nothing is reported, and a rule needs its file to exist and covers what is below it.
 
 use std::{fs, io, os::fd::OwnedFd, path::Path};
 
@@ -37,13 +11,7 @@ use tessera_cap::{Capability, PathScope, Resource, Rights, ToolCallId};
 
 use crate::{CgroupEnforcer, Enforcer, EnforcerError, NoEnforcer, Reports, Sandbox, User};
 
-/// An [`Enforcer`] that confines the processes of a call with Landlock rules made from the
-/// call's capabilities.
-///
-/// Where the processes run, as whom, and what ends them is left to the enforcer it is given:
-/// [`CgroupEnforcer`](crate::CgroupEnforcer) puts a call into a cgroup, as the eBPF side
-/// does, so that what a call leaves running can be killed; [`NoEnforcer`](crate::NoEnforcer)
-/// needs no root at all.
+/// Where the processes run, as whom, and what ends them is left to the enforcer it is given.
 pub struct LandlockEnforcer {
     holder: Box<dyn Enforcer>,
 }
@@ -55,12 +23,7 @@ impl std::fmt::Debug for LandlockEnforcer {
 }
 
 impl LandlockEnforcer {
-    /// Landlock on top of `holder`, which decides where the processes of a call run.
-    ///
-    /// # Errors
-    ///
-    /// Fails if this kernel does not offer Landlock: not built in, or not among the security
-    /// modules it was started with (`lsm=` on the kernel command line).
+    /// Fails if this kernel does not offer Landlock: not built in, or not in its `lsm=` list.
     pub fn new(holder: Box<dyn Enforcer>) -> Result<Self, EnforcerError> {
         // The same list of rules as a call with no capabilities: if it can be made, so can
         // every other.
@@ -68,19 +31,12 @@ impl LandlockEnforcer {
         Ok(Self { holder })
     }
 
-    /// Whether this kernel offers Landlock.
     pub fn is_offered() -> bool {
         ruleset(&[]).is_ok()
     }
 
-    /// Landlock as a run of the harness uses it. If the harness is root, every call gets a
-    /// cgroup under `cgroup_root`/`run_id`, as with the eBPF side, so that what a call leaves
-    /// running is killed and `/revoke!` can stop a call. If it is not, there are no cgroups
-    /// and tools run as the harness does: Landlock itself asks for no privilege.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the kernel does not offer Landlock or the run's cgroup cannot be made.
+    /// If the harness is root, every call gets a cgroup, so that what it leaves running is killed.
+    /// If not, there are no cgroups: Landlock itself asks for no privilege.
     pub fn start(
         cgroup_root: &Path,
         run_id: &str,
@@ -128,8 +84,7 @@ impl Enforcer for LandlockEnforcer {
     }
 }
 
-/// The list of rules for a set of capabilities, as the kernel object a process applies to
-/// itself.
+/// The rules as the kernel object a process applies to itself.
 fn ruleset(capabilities: &[Capability]) -> Result<OwnedFd, EnforcerError> {
     let failed = |error: RulesetError| EnforcerError::Landlock(error.to_string());
     // Files up to and including truncation (Linux 6.2), TCP connections (Linux 6.7). On an
@@ -171,8 +126,7 @@ fn ruleset(capabilities: &[Capability]) -> Result<OwnedFd, EnforcerError> {
     })
 }
 
-/// The file or directory at `path`, opened as a place to hang a rule on, and whether it is a
-/// directory. `None` if nothing is there.
+/// `None` if nothing is there; the flag says whether it is a directory.
 fn opened(path: &Path) -> Result<Option<(PathFd, bool)>, EnforcerError> {
     let directory = match fs::metadata(path) {
         Ok(metadata) => metadata.is_dir(),
@@ -189,7 +143,6 @@ fn opened(path: &Path) -> Result<Option<(PathFd, bool)>, EnforcerError> {
     }
 }
 
-/// What Landlock calls the rights of a capability on a file or a directory.
 fn file_access(rights: Rights, directory: bool, scope: PathScope) -> BitFlags<AccessFs> {
     let mut access = BitFlags::<AccessFs>::EMPTY;
     if !directory {
@@ -242,7 +195,6 @@ mod tests {
 
     use super::*;
 
-    /// The capabilities a session holds after these grants.
     fn held(grants: &[(Resource, Rights)]) -> Vec<Capability> {
         let mut store = CapabilityStore::new();
         for (resource, rights) in grants {
@@ -279,8 +231,7 @@ mod tests {
         LandlockEnforcer::new(Box::new(NoEnforcer::new(None))).ok()
     }
 
-    /// Runs `script` with `sh` in a call that holds `capabilities` and returns what it
-    /// printed and how it ended.
+    /// Returns what `script` printed and whether it succeeded.
     fn run(
         enforcer: &LandlockEnforcer,
         capabilities: &[Capability],
@@ -335,7 +286,6 @@ mod tests {
         let secret = dir.path().canonicalize().unwrap().join("secret.txt");
         fs::write(&secret, "the secret\n").unwrap();
 
-        // A shell started by a shell started by the call.
         let script = format!("sh -c 'sh -c \"cat {}\"'", secret.display());
         let (printed, succeeded) = run(&enforcer, &held(&system()), &script);
 

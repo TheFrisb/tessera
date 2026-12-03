@@ -7,30 +7,23 @@ use crate::{
     path::{covers, patterns},
 };
 
-/// The thing a capability grants rights on.
-///
 /// Running a program is the [`Rights::EXEC`] right on a file, not a kind of resource of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Resource {
-    /// A file, a directory, or a whole directory tree.
     File {
-        /// Where it is, with every symbolic link already resolved.
+        /// With every symbolic link already resolved.
         path: AbsPath,
-        /// Whether the capability covers just that path or everything below it too.
         scope: PathScope,
     },
-    /// A network endpoint.
     Net {
-        /// Its IPv4 address.
         addr: Ipv4Addr,
-        /// Its port. `None` means every port at that address.
+        /// `None` means every port at that address.
         port: Option<u16>,
     },
 }
 
 impl Resource {
-    /// The single file or directory at `path`.
     pub const fn exact(path: AbsPath) -> Self {
         Self::File {
             path,
@@ -38,7 +31,6 @@ impl Resource {
         }
     }
 
-    /// The directory at `path` and everything inside it.
     pub const fn subtree(path: AbsPath) -> Self {
         Self::File {
             path,
@@ -72,7 +64,7 @@ impl Resource {
         }
     }
 
-    /// Whether `access` is aimed at something inside this resource. Says nothing about rights.
+    /// Says nothing about rights.
     pub(crate) fn is_target_of(&self, access: &Access<'_>) -> bool {
         match (self, access) {
             (Self::File { path, scope }, Access::File { path: target, .. }) => {
@@ -89,7 +81,6 @@ impl Resource {
         }
     }
 
-    /// The rights that make sense for this kind of resource.
     pub(crate) const fn applicable_rights(&self) -> Rights {
         match self {
             Self::File { .. } => Rights::FILE,
@@ -97,7 +88,7 @@ impl Resource {
         }
     }
 
-    /// The byte patterns the kernel side matches for this resource, if it is a file.
+    /// The byte patterns the kernel side matches; none unless this is a file.
     pub(crate) fn path_patterns(&self) -> Vec<Vec<u8>> {
         match self {
             Self::File { path, scope } => patterns(path, *scope),
@@ -131,29 +122,22 @@ impl fmt::Display for Resource {
     }
 }
 
-/// One thing a process attempts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Access<'a> {
-    /// Opening a file or directory.
     File {
-        /// The file's real, absolute path. It is compared byte for byte, the way the kernel side
-        /// compares the path it resolved, so it must not contain `.`, `..` or symbolic links.
+        /// The real, absolute path, compared byte for byte as the kernel side does: it must not
+        /// contain `.`, `..` or symbolic links.
         path: &'a Path,
-        /// The rights the open needs.
         rights: Rights,
     },
-    /// Connecting to a network endpoint.
     Connect {
-        /// The IPv4 address.
         addr: Ipv4Addr,
-        /// The port.
         port: u16,
     },
 }
 
 impl Access<'_> {
-    /// The rights this access needs.
     pub const fn rights(&self) -> Rights {
         match self {
             Self::File { rights, .. } => *rights,
