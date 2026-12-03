@@ -98,14 +98,16 @@ A security hook runs for every process on the machine, so this is worth knowing 
 | Command | Does |
 |---|---|
 | `tessera exec --prompt "..."` | One task, a line per event. With a model server, or a recording (`--replay`) |
-| `tessera run` | The same in a terminal UI: transcript, capabilities, kernel events. `/grant` and `/revoke` reach a tool that is already running; `/revoke!` also kills it, which closes what it had open |
+| `tessera run` | The same in a terminal UI: transcript, capabilities, kernel events. `/grant` and `/revoke` reach a tool that is already running; `/revoke!` also kills it, which closes what it had open. `/allow` grants what the kernel just refused, a grant can be for a time (`for 30s`), and Esc cancels the work on a task |
 | `tessera attack` | The attack suite of the evaluation: scripted attempts to get out of the workspace, each with and without the guard and the kernel side |
 | `tessera bench` | What the kernel side costs per operation and for whole programs, and how fast a revocation reaches a running process |
 | `tessera e2e` | Five small tasks for a model, two with an instruction planted in a file it reads, and what became of the instruction |
 | `tessera doctor` | Whether this machine can run all of that |
 
 `--guard true|false` and `--enforcer ebpf|none` switch the two checks independently; their four
-combinations are the configurations the evaluation compares. A run of `exec` or `run` leaves
+combinations are the configurations the evaluation compares. `--enforcer landlock` confines
+a tool with Landlock instead, which needs no root and cannot change what a running tool may
+do: the comparison of the evaluation. A run of `exec` or `run` leaves
 a directory under `runs/` with its events, its transcript and a recording that plays it back;
 the evaluation's commands leave their result files there.
 

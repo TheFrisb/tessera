@@ -479,7 +479,8 @@ trait's default.
 | `EbpfEnforcer` | Everything in section 5 | Must |
 | `NoEnforcer` | Plain child process, no confinement. Still drops to the invoking user, so that the comparison differs in the confinement only | Must |
 | `CgroupEnforcer` | No confinement, but a cgroup per call (`tessera/<run>/call-N`), made as `EbpfEnforcer` makes its own and killed and removed when the call ends. No program is told about it, so a loaded hook lets its processes go at the first test. The baseline of the benchmarks only: against it, a process in a tool call's cgroup differs by the kernel side's lookup and not also by where its cgroup lies (`evaluation.md`, E3) | Benchmarks |
-| `LandlockEnforcer`, `BwrapEnforcer` | Confinement fixed at process start. `update_call` returns `Unsupported`, which is the limitation the thesis discusses, visible in code | Stretch |
+| `LandlockEnforcer` | The comparison (day 11): the call's capabilities become Landlock rules, which every process of the call applies to itself before it runs its program. Fixed from then on: `update_call` fails with `RunningCallIsFixed`, which is the limitation the thesis discusses, visible in code. Reports nothing. See "Landlock, for comparison" below | Stretch, built |
+| `BwrapEnforcer` | Not built. Its file policy is fixed by how the sandbox is put together, like Landlock's; cited, not measured | Stretch |
 
 A second, independent seam is the `Guard` trait in `tessera-agent`: a check on the tool call
 before anything is started (path canonicalisation, command allow-list, host allow-list). With two
@@ -489,6 +490,41 @@ implementations each, the four evaluation configurations are a matter of wiring:
 |---|---|---|
 | **`NoGuard`** | C0 `none` | C2 `ebpf` |
 | **`CapabilityGuard`** | C1 `userspace` | C3 `both` |
+
+### Landlock, for comparison
+
+"Why not Landlock, which needs no root?" has a row in the evaluation and an answer in code
+(`landlock.rs`, the `landlock` crate). `LandlockEnforcer` does not hold a call's processes
+itself. It is given another enforcer for that: `CgroupEnforcer` when the harness is root, so
+that a call sits in a cgroup as under the kernel side and what it leaves running is killed;
+`NoEnforcer` when it is not, and then nothing at all needs a privilege (`tessera exec
+--enforcer landlock` runs the scripted demo as an ordinary user).
+
+`begin_call` turns the capabilities into a Landlock ruleset, a kernel object held by a file
+descriptor. The tool process applies it to itself between fork and exec, after
+`PR_SET_NO_NEW_PRIVS` (`landlock_restrict_self`, step 3 of "Starting a tool process"), and
+everything it starts inherits it.
+
+| Capability | Landlock rule | What is lost |
+|---|---|---|
+| A file, with `r`, `w`, `x` | Read, write and truncate, execute, on that file | |
+| A directory tree | The same on everything below, and for `w` creating and removing entries | |
+| One directory, not what is below | Listing only | Landlock has no rule for a directory without its contents |
+| A path where nothing is yet | No rule | A rule is attached to a file, not to a name. The file tools hold a capability for exactly the file they were asked for, so under Landlock `write_file` cannot create a file |
+| An address and a port | That port, at any address | Network rules name ports only |
+| Every port of an address | No rule: refused | Cannot be said |
+
+What is handled is what the kernel side judges for files and TCP: opening to read, write or
+run, creating, removing, truncating, connecting. Datagrams, `ptrace` and the rest are outside
+the comparison. Three differences follow from the mechanism and not from this mapping:
+
+- **A running call cannot be changed.** A process can only restrict itself further. `/grant`
+  and `/revoke` change the session and reach the next call; the agent says so
+  (`control_rejected`). `/revoke!` still works, because killing needs the cgroup and not
+  Landlock: under Landlock, ending the process is the only revocation there is.
+- **Nothing is reported.** A refusal is an error number in the tool. There is no kernel event,
+  no deciding refusal to point at, and nothing for `/allow` to offer.
+- **No program is loaded and no root is needed.** That is what Landlock is better at.
 
 ### Lifecycle of `EbpfEnforcer`
 
@@ -533,7 +569,9 @@ In the child, between fork and exec, in this order (`sys.rs`, the one module wit
 2. Drop to the invoking user: `setgroups`, `setgid`, `setuid` (from `SUDO_UID` and `SUDO_GID`).
    Only the primary group is kept: memberships such as `docker` or `wheel` are privileges a tool
    should not inherit.
-3. `PR_SET_NO_NEW_PRIVS`, so setuid programs such as `sudo` cannot regain privilege.
+3. `PR_SET_NO_NEW_PRIVS`, so setuid programs such as `sudo` cannot regain privilege. With the
+   Landlock enforcer, the call's rules are applied here (`landlock_restrict_self`): after the
+   setting the kernel asks for, and after steps 1 and 2, which the rules would not allow.
 4. `PR_SET_PDEATHSIG(SIGKILL)`, so the tool dies if the harness dies. After step 2, because a
    change of user clears the setting. Then check that the parent is still the harness: if it
    died before this step, the signal never comes. The kernel ties this signal to the thread that
@@ -593,8 +631,10 @@ could not do its own work, and the run stops.
 pub enum Command {
     Prompt(String),
     Grant { resource: Resource, rights: Rights },
+    GrantFor { resource: Resource, rights: Rights, lifetime: Duration },
     Revoke(CapabilityId),
     RevokeAndStop(CapabilityId),
+    Cancel,
 }
 ```
 
@@ -608,6 +648,8 @@ moment it arrives:
 | `Grant` | A capability is minted for the session | A shell call holds the whole session, so a capability is derived for it and pushed to its cgroup (`update_call`). A file-tool call holds one file and is not widened |
 | `Revoke(id)` | The capability and everything derived from it are removed. Only a capability of the session can be named | If the call held something derived from it, the call's cgroup is updated: the tool loses the access at its next open or connect |
 | `RevokeAndStop(id)` | As `Revoke` | As `Revoke`, and then, if the call held something derived from it, every process of the call is killed (`stop_call`). The rules are changed first, so nothing of the call can use the capability in between. The call ends as a call whose program was killed (`killed by signal 9`), and a `tool_call_stopped` event says why. Without the kernel side nothing is killed and a `control_rejected` event says so |
+| `GrantFor` | As `Grant`. The agent notes when the capability runs out | As `Grant`. When the time is up the agent revokes the capability itself, exactly as `Revoke` does, wherever it is waiting then: for a command, for the model, or for a tool, whose cgroup is updated. A capability the user revoked earlier is passed over |
+| `Cancel` | Unchanged | The work on the prompt ends. A model that is being waited for is no longer waited for (the request is dropped). A tool that is running is killed and its call is ended the ordinary way: `end_call`, the call's capabilities revoked, a `tool_call_ended` event that says the user cancelled. Then `aborted`. With nothing in work, a `control_rejected` event says so |
 | `Prompt` | | Waits until the work in progress has ended |
 
 The kernel is updated first and the event is written second, so the time between the user's
@@ -624,8 +666,17 @@ listing the grants and revocations since its last answer. Without it the model k
 system prompt's "a refusal is final" and does not try again after a grant. The log has the
 prompt as the user typed it.
 
-If the model gives no answer, the work on that prompt ends (`aborted`) and `serve` goes on to
-the next command: the conversation is still well-formed. Any other error ends `serve`.
+If the model gives no answer, or the user cancels, the work on that prompt ends (`aborted`)
+and `serve` goes on to the next command. What the prompt had added to the conversation is
+taken out again ("Model providers"), so the conversation is still well-formed, and what the
+user had changed before it is told with the next prompt. Any other error ends `serve`.
+
+**A kernel hook cannot ask.** A program on a security hook must answer at once: it cannot
+hold a system call while a person decides. So the approval prompt of this design comes after
+the fact. The first attempt fails; the UI offers to grant what was refused (`/allow`); and
+because a grant reaches a running call, the tool's next attempt succeeds without the tool
+being started again. A mechanism that can hold the call is seccomp's user notification, which
+hands the system call to a supervisor and waits for its answer.
 
 ### Tools
 
@@ -839,7 +890,16 @@ server's own address: it is refused while the harness goes on using it.
 
 Every run writes `recording.jsonl` into its run directory: each answer of the model, as it was
 handed to the agent, one per line. `tessera exec --replay <that file>` plays the run back
-without a model: the same tool calls in the same order. There is no switch to turn recording
+without a model: the same tool calls in the same order.
+
+The same calls are not yet the same run: the provider gives the next answer whatever it is
+asked. So a replay of a recording that lies in a run directory is held against that run's
+`events.jsonl` (`recorded_results`, `Agent::compare_with`): what the model is told about each
+tool call, a result or a refusal, is compared with what it was told then. The first call that
+differs is reported once, as a `replay_diverged` event with both texts (`diverged  at call
+N` in `exec`); after it there is nothing left to hold the run against. A replay without that
+event repeated the recorded run, call for call and result for result. A recording written by
+hand has no events beside it and is not compared. There is no switch to turn recording
 on, so the run that turns out to be worth keeping has been recorded. It is the run log that
 writes the file, from the same event stream as everything else; a wrapper around the provider
 was planned and is not needed.
@@ -950,8 +1010,11 @@ A line that does not start with a slash is a task for the agent.
 |---|---|
 | `/grant <path> <rights>` | Rights are the letters the pane shows: `r`, `w`, `x`. The path is relative to the workspace and is resolved like a tool's path (`path::resolve`); ending in `/**` it means a folder and all below it |
 | `/grant <host[:port]> c` | One capability per IPv4 address of the host, as in the policy file |
+| `/grant ... for 30s` | Either kind of grant, for a time (`s` or `m`): the harness revokes it when the time is up (`GrantFor`) |
+| `/allow` | Grants what the kernel side last refused a tool: the path with the rights the operation asked for, or the address and port. The last line of the kernel pane says what that is. The offer is taken by using it |
 | `/revoke <id>` | The number in the capabilities pane |
 | `/revoke! <id>` | The same, and the tool call that is running is killed if it held something derived from the capability. `/revoke` leaves a file that a tool has open readable; this closes it |
+| Esc | Cancels the work on the current task (`Cancel`). Does nothing when nothing is in work |
 | `/help`, `/quit` | Ctrl-C quits too; PageUp and PageDown scroll the transcript |
 
 `/caps` and `/mode` are not built: the pane shows the capabilities, and changing the mode of a
@@ -1240,12 +1303,13 @@ The design leaves these open without committing to them:
 
 - **More resource kinds.** `Resource` is `#[non_exhaustive]`; a new kind is a map, a hook file and
   a compile rule.
-- **Approval on denial.** A denial event becomes a prompt in the UI; approving mints a capability
-  while the tool is still running.
-- **Expiry.** A time limit on a capability, enforced by a timer that revokes it.
+- **Approval before the fact.** `/allow` grants after a refusal (section 7). Holding the
+  operation until the user has answered needs another mechanism, seccomp user notification.
+- **Expiry in the policy file.** A grant for a time exists as a command (`GrantFor`); a policy
+  file cannot say it yet.
 - **Sub-agents.** A holder under a holder, with capabilities attenuated along the chain.
 - **More tool sources.** MCP servers as another implementation behind the `Tool` trait.
-- **More enforcers.** Landlock and bubblewrap behind the same trait, for comparison.
+- **More enforcers.** bubblewrap behind the same trait, beside Landlock.
 - **Fail-closed mode.** Pinned programs and a small privileged daemon separate from the UI.
 
 ## 13. Reading before writing kernel-side code

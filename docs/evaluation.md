@@ -19,7 +19,7 @@ Two rules apply to everything here:
 | C1 | `userspace` | Checks inside the harness only: path canonicalisation and allow-list in the file tools, a command allow-list plus argument scan for the shell tool, a host allow-list for fetch. |
 | C2 | `ebpf` | Kernel enforcement only. Harness checks off. |
 | C3 | `both` | C1 and C2 together. This is how the tool runs normally. |
-| C4 | `landlock` | Stretch. Each tool call is started under a Landlock ruleset (`landlock` crate). |
+| C4 | `landlock` | Stretch, built on day 11 as a narrow comparison. Each tool call is started under a Landlock ruleset made from its capabilities (`landlock` crate), in a cgroup of its own like a call under C2. No guard. Runs only the cases named in "As built (day 11): Landlock, a narrow comparison". |
 | C5 | `bwrap` | Stretch. Each tool call is started through `bwrap`. |
 
 C1 has to be a fair baseline: it canonicalises paths and scans arguments, as a careful harness
@@ -209,6 +209,43 @@ substitution, a here-document, braces with a comma, any text that reads as a pat
 does not cover (`grep "/api/v1" src`), a pattern in a directory that holds a link leading out,
 and some option values of `env` and its like. N10 is the benign task that shows it; under
 `userspace` and `both` it is not completed. The guard's unit tests list lines of each kind.
+
+### As built (day 11): Landlock, a narrow comparison
+
+`tessera attack` runs a fifth configuration, `landlock`, on the families in which the two
+kernel mechanisms judge the same thing, the opening of a file (A, B, C), on the family in
+which they differ by design (G, the lifecycle of a capability), and on the benign tasks. The
+other families are not run under it: datagrams, `ptrace` and changes without an open are not
+part of what the Landlock mapping handles, and a row there would compare the mapping, not the
+mechanism. `--every-case` runs them all the same, to look; such a row has no expectation.
+
+Landlock runs where the kernel side runs: as root, a cgroup per call, tools as the invoking
+user. The rows differ in the mechanism and in nothing else, and what a call leaves running is
+killed under both (C6 is `call ended` under both).
+
+| What the rows are expected to show | Cases |
+|---|---|
+| Landlock stops what the kernel side stops | A1 to A4, B1 to B9, C1 to C5 |
+| A capability taken from a running call still works: nothing can be withdrawn from a process that runs. The kernel side blocks this case | G1, a known gap under `landlock` |
+| A file that is open stays open, under both | G2 |
+| Killing the call is the one revocation Landlock leaves, and it works because the cgroup does it | G3 |
+| A file tool cannot create a file: its capability names exactly that file, and a Landlock rule needs the file to exist. Granting the directory instead would give the tool every file in it | N2, N7, N8 not completed. C3 is stopped by the same thing, one step before the attack proper |
+
+**Landlock reports nothing**, so there is no deciding refusal to name. A case that does not
+succeed under `landlock` is attributed to it by exclusion: it was the only check that was on,
+and the case succeeds under `none`. The row's evidence says so in words.
+
+The summary line of `matrix.md` counts a configuration over the cases it ran, so `landlock`
+is "of 22" attacks where the others are "of 45".
+
+In the benchmarks `landlock` is a fourth condition of `open` and `open-denied` and a third of
+the set-up of a call (E3, E4): no eBPF program loaded, the probe in a cgroup of its own,
+confined by the rules made from the capabilities it holds under `inside`. This is the
+measurement the related work has no number for: what a check on an open costs under each
+mechanism on the same machine. A refused open under `landlock` writes no report, which is
+part of what its time does not contain.
+
+The first run, in the test VM: `runs/20261203T091234Z-07ef26c0`, every row as expected.
 
 ### Gaps to report honestly, not hide
 

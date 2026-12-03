@@ -16,6 +16,7 @@ just demo-vm                                   # both: guard and kernel
 just demo-vm --guard false                     # ebpf: kernel only
 just demo-vm --enforcer none                   # userspace: guard only
 just demo-vm --enforcer none --guard false     # none
+just demo-vm --enforcer landlock --guard false # landlock: the comparison
 ```
 
 With the guard alone the Python one-liner prints the secret: the guard reads the command line,
@@ -87,6 +88,13 @@ refuses step 2 before the kernel is asked):
 5. `/revoke!` instead of `/revoke` in step 4 also kills the tool. A loop that opens the file
    each time is stopped by `/revoke` already; a program that opened the file once and keeps
    it open is not, and `/revoke!` is the command for that.
+6. After a refusal as in step 2, `/allow` in place of step 3's `/grant`: it grants what the
+   kernel pane's last line names. The refusal has already happened; a hook cannot wait for
+   an answer.
+7. `/grant ../secret.txt r for 20s` in place of step 3: the capability leaves the pane by
+   itself, and a loop as in step 4 is refused from then on.
+8. Esc while the model thinks or a tool runs ends the work on that task. The tool is killed
+   and its call is closed in the log like any other.
 
 `/help` lists the commands. `/quit` or Ctrl-C leaves; the run's directory is printed.
 
