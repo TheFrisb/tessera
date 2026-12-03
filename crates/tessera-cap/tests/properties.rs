@@ -4,6 +4,13 @@
 //! operations, then asserts something that must hold whatever the sequence was. Paths are drawn
 //! from a handful of short components, so that capabilities overlap, nest and sit next to
 //! lookalikes (`/a` and `/ab`) far more often than they would with free-form names.
+//!
+//! What a capability allows is worked out a second time here, by [`reading`], which uses no
+//! code of the model: it compares paths component by component with the standard library. The
+//! model's own check, the entries it compiles for the kernel, and the invariants about parents
+//! and ancestors are all held against that reading. Earlier versions of the
+//! tests compared the model with itself: both sides of an assertion went through the same
+//! function that makes patterns of a path, so a mistake in it would have passed.
 
 #![expect(
     clippy::unwrap_used,
@@ -22,8 +29,8 @@ use proptest::{
     sample::{Index, select},
 };
 use tessera_cap::{
-    AbsPath, Access, CapabilityId, CapabilityStore, Holder, PathEntry, PathScope, Resource, Rights,
-    ToolCallId,
+    AbsPath, Access, Capability, CapabilityId, CapabilityStore, Holder, PathEntry, PathScope,
+    Resource, Rights, ToolCallId,
 };
 use tessera_common::PATH_KEY_LEN;
 
@@ -121,6 +128,14 @@ enum Attempt {
 }
 
 impl Attempt {
+    /// The rights the attempt needs.
+    fn rights(&self) -> Rights {
+        match self {
+            Self::Open(_, rights) => *rights,
+            Self::Connect(..) => Rights::CONNECT,
+        }
+    }
+
     fn access(&self) -> Access<'_> {
         match self {
             Self::Open(path, rights) => Access::File {
@@ -143,18 +158,19 @@ fn attempt() -> impl Strategy<Value = Attempt> {
     ]
 }
 
-/// Applies `op` to `store`. Refused operations leave the store as it was.
-fn apply(store: &mut CapabilityStore, op: &Op) {
+/// Applies `op` to `store` and returns the id of the capability it made, if it made one.
+/// Refused operations leave the store as it was.
+fn apply(store: &mut CapabilityStore, op: &Op) -> Option<CapabilityId> {
     let ids: Vec<CapabilityId> = store.iter().map(|capability| capability.id).collect();
     match op {
         Op::Mint(holder, resource, rights) => {
-            store.mint(*holder, resource.clone(), *rights).unwrap();
+            Some(store.mint(*holder, resource.clone(), *rights).unwrap())
         }
         Op::AttenuateAnyhow(parent, holder, resource, rights) if !ids.is_empty() => {
             // Refusal is an acceptable outcome here.
             store
                 .attenuate(*parent.get(&ids), *holder, resource.clone(), *rights)
-                .ok();
+                .ok()
         }
         Op::AttenuateInside(parent, holder, deeper, scope, keep) if !ids.is_empty() => {
             let parent = store.get(*parent.get(&ids)).unwrap().clone();
@@ -163,14 +179,14 @@ fn apply(store: &mut CapabilityStore, op: &Op) {
                 scope: PathScope::Subtree,
             } = &parent.resource
             else {
-                return;
+                return None;
             };
             let Ok(path) = AbsPath::new(
                 deeper
                     .iter()
                     .fold(path.as_path().to_owned(), |p, c| p.join(c)),
             ) else {
-                return;
+                return None;
             };
             let kept = Rights::from_bits(parent.rights.bits() & keep.bits()).unwrap();
             let rights = if kept.is_empty() { parent.rights } else { kept };
@@ -178,15 +194,61 @@ fn apply(store: &mut CapabilityStore, op: &Op) {
                 path,
                 scope: *scope,
             };
-            store
-                .attenuate(parent.id, *holder, resource, rights)
-                .unwrap();
+            Some(
+                store
+                    .attenuate(parent.id, *holder, resource, rights)
+                    .unwrap(),
+            )
         }
         Op::Revoke(index) if !ids.is_empty() => {
             store.revoke(*index.get(&ids)).unwrap();
+            None
         }
-        _ => {}
+        _ => None,
     }
+}
+
+/// The rights `capability` gives for `attempt`, read off its fields without any code of the
+/// model. A file capability covers its own path and, as a subtree, every path that has all of
+/// its components at the start, by the standard library's comparison of paths. A network
+/// capability covers its address at its port, or at every port if it names none.
+fn reading(capability: &Capability, attempt: &Attempt) -> Rights {
+    let covered = match (&capability.resource, attempt) {
+        (Resource::File { path, scope }, Attempt::Open(target, _)) => match scope {
+            PathScope::Exact => target.as_path() == path.as_path(),
+            PathScope::Subtree => target.starts_with(path.as_path()),
+        },
+        (Resource::Net { addr, port }, Attempt::Connect(to, to_port)) => {
+            addr == to && port.is_none_or(|port| port == *to_port)
+        }
+        _ => false,
+    };
+    if covered {
+        capability.rights
+    } else {
+        Rights::NONE
+    }
+}
+
+/// The rights all of `capabilities` give for `attempt`, by [`reading`]. Rights add up.
+fn reading_of<'a>(
+    capabilities: impl IntoIterator<Item = &'a Capability>,
+    attempt: &Attempt,
+) -> Rights {
+    capabilities
+        .into_iter()
+        .fold(Rights::NONE, |held, capability| {
+            held | reading(capability, attempt)
+        })
+}
+
+/// The minted capability that `capability` comes from, by its chain of parents.
+fn minted_ancestor<'a>(store: &'a CapabilityStore, capability: &'a Capability) -> &'a Capability {
+    let mut ancestor = capability;
+    while let Some(parent) = ancestor.parent {
+        ancestor = store.get(parent).unwrap();
+    }
+    ancestor
 }
 
 fn build(ops: &[Op]) -> CapabilityStore {
@@ -195,6 +257,10 @@ fn build(ops: &[Op]) -> CapabilityStore {
         apply(&mut store, op);
     }
     store
+}
+
+fn is_subset(inner: Rights, outer: Rights) -> bool {
+    outer.contains(inner)
 }
 
 /// What the kernel does with the compiled entries: the longest pattern that is a prefix of the
@@ -222,12 +288,62 @@ proptest! {
             let parent = store.get(parent).expect("a capability outlived its parent");
             prop_assert!(parent.resource.covers(&child.resource));
             prop_assert!(parent.rights.contains(child.rights));
+            // The two lines above are the checks `attenuate` makes, by the model's own
+            // `covers`. What follows does not use it: whatever the child gives for an attempt,
+            // the parent gives too.
             for attempt in &attempts {
-                let access = attempt.access();
                 prop_assert!(
-                    !child.allows(&access) || parent.allows(&access),
-                    "{child:?} allows {access:?} but its parent {parent:?} does not"
+                    is_subset(reading(child, attempt), reading(parent, attempt)),
+                    "{child:?} gives more for {attempt:?} than its parent {parent:?}"
                 );
+            }
+        }
+    }
+
+    /// Goal G2, "each tool call holds no more than it was given", over a whole history: what
+    /// a holder may do, the minted capabilities its own ones come from allow. However many
+    /// steps of attenuation lie between, and whatever was revoked on the way.
+    #[test]
+    fn a_holders_authority_stays_within_its_minted_ancestors(
+        ops in ops(),
+        holder in holder(),
+        attempts in vec(attempt(), 1..20),
+    ) {
+        let store = build(&ops);
+        let held: Vec<&Capability> = store.held_by(holder).collect();
+        let ancestors: Vec<&Capability> =
+            held.iter().map(|capability| minted_ancestor(&store, capability)).collect();
+        for attempt in &attempts {
+            for (capability, ancestor) in held.iter().zip(&ancestors) {
+                prop_assert!(
+                    is_subset(reading(capability, attempt), reading(ancestor, attempt)),
+                    "{capability:?} gives more for {attempt:?} than {ancestor:?}, which it comes from"
+                );
+            }
+            if store.check(holder, &attempt.access()) {
+                let given = reading_of(ancestors.iter().copied(), attempt);
+                prop_assert!(
+                    given.contains(attempt.rights()),
+                    "{holder:?} may {attempt:?}, and its minted ancestors give only {given:?}"
+                );
+            }
+        }
+    }
+
+    /// An id names one capability for ever: a later capability never gets the id of an
+    /// earlier one, also not of one that was revoked. An event in a log, or an entry in a
+    /// kernel map that is about to be removed, can therefore not come to mean another
+    /// capability.
+    #[test]
+    fn an_id_is_never_given_twice(ops in ops()) {
+        let mut store = CapabilityStore::new();
+        let mut issued = BTreeSet::new();
+        let mut last = None;
+        for op in &ops {
+            if let Some(id) = apply(&mut store, op) {
+                prop_assert!(issued.insert(id), "{id} was issued twice");
+                prop_assert!(last < Some(id), "{id} came after {last:?}");
+                last = Some(id);
             }
         }
     }
@@ -298,7 +414,9 @@ proptest! {
         prop_assert_eq!(store.path_entries(subject), before);
     }
 
-    /// Invariant 4: the check in user space and the kernel's lookup give the same answer.
+    /// Invariant 4: the check in user space and the kernel's lookup give the same answer, and
+    /// it is the answer of the independent reading. The lookup must even give the same
+    /// rights, not only the same verdict.
     #[test]
     fn check_agrees_with_longest_prefix_matching_on_the_compiled_entries(
         ops in ops(),
@@ -314,6 +432,12 @@ proptest! {
                 held.contains(*rights),
                 store.check(holder, &access),
                 "kernel holds {:?} on {:?}, access needs {:?}", held, path, rights
+            );
+            let attempt = Attempt::Open(path.clone(), *rights);
+            let read = reading_of(store.held_by(holder), &attempt);
+            prop_assert_eq!(
+                held, read,
+                "the compiled entries give {:?} on {:?}, the capabilities read {:?}", held, path, read
             );
         }
     }
@@ -333,6 +457,8 @@ proptest! {
                 || entries.contains_key(&(addr, None));
             let access = Access::Connect { addr, port };
             prop_assert_eq!(found, store.check(holder, &access));
+            let read = reading_of(store.held_by(holder), &Attempt::Connect(addr, port));
+            prop_assert_eq!(found, read.contains(Rights::CONNECT));
         }
     }
 
