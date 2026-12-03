@@ -99,10 +99,12 @@ mod tests {
         let first = ChatResponse {
             text: Some("one".to_owned()),
             tool_calls: Vec::new(),
+            ..ChatResponse::default()
         };
         let second = ChatResponse {
             text: Some("two".to_owned()),
             tool_calls: Vec::new(),
+            ..ChatResponse::default()
         };
         let provider = ReplayProvider::new(vec![first.clone(), second.clone()]);
 
@@ -135,7 +137,8 @@ mod tests {
             first,
             ChatResponse {
                 text: None,
-                tool_calls: vec![expected]
+                tool_calls: vec![expected],
+                ..ChatResponse::default()
             }
         );
         assert_eq!(

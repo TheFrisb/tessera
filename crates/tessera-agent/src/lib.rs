@@ -16,9 +16,11 @@
 //! through `tessera-enforcer`.
 
 mod agent;
+mod anthropic;
 mod error;
 mod event;
 mod guard;
+mod http;
 mod log;
 mod model;
 mod openai;
@@ -31,6 +33,7 @@ mod tool;
 
 pub use self::{
     agent::{Agent, Command, Outcome, Settings},
+    anthropic::{ANTHROPIC_BASE_URL, AnthropicProvider},
     error::AgentError,
     event::{
         CapabilityRecord, Event, EventSink, Fanout, KernelRecord, MemorySink, RefusedBy, Stop,

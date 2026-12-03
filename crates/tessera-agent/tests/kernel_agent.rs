@@ -93,10 +93,12 @@ fn fixture(command: &str) -> Fixture {
             name: "run_shell".to_owned(),
             arguments: json!({"command": command}),
         }],
+        ..ChatResponse::default()
     };
     let done = ChatResponse {
         text: Some("Done.".to_owned()),
         tool_calls: Vec::new(),
+        ..ChatResponse::default()
     };
     let sink = Arc::new(MemorySink::new());
     let settings = Settings {

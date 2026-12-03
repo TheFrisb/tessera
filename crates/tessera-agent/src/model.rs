@@ -73,6 +73,12 @@ pub struct ChatResponse {
     /// The tool calls it asks for, in the order to make them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolRequest>,
+    /// The message as the provider received it, for a provider whose protocol wants an answer
+    /// sent back unchanged in the next request. The Anthropic API does: a block of the model's
+    /// thinking carries a signature over the conversation before it. Not part of a recording:
+    /// a replay sends nothing back to anyone.
+    #[serde(skip)]
+    pub verbatim: Option<Value>,
 }
 
 /// A model's request to call a tool.
@@ -88,4 +94,20 @@ pub struct ToolRequest {
     /// The arguments, as the model wrote them. Nothing has checked them yet.
     #[serde(default)]
     pub arguments: Value,
+}
+
+impl ToolRequest {
+    /// The arguments in the form a model's own request can be sent back to it: a JSON object.
+    ///
+    /// A model can write anything where the arguments belong. The tool refuses what is no
+    /// object and the model is told, but the request stays in the conversation, and a server
+    /// that reads the conversation strictly refuses all of it from then on (`llama-server`
+    /// answers 500 to every later request). So what was no object goes back inside one, under
+    /// a name that says what it is.
+    pub(crate) fn arguments_as_object(&self) -> Value {
+        match &self.arguments {
+            Value::Object(_) => self.arguments.clone(),
+            other => serde_json::json!({"invalid_arguments": other}),
+        }
+    }
 }

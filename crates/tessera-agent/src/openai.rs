@@ -19,17 +19,17 @@
 //!
 //! The answer is not streamed: the harness waits for the whole message.
 
-use std::{error::Error, fmt, time::Duration};
+use std::{fmt, time::Duration};
 
 use async_trait::async_trait;
 use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{AgentError, ChatRequest, ChatResponse, Message, ModelProvider, ToolRequest};
-
-/// How much of a server's error text is passed on.
-const ERROR_TEXT_LIMIT: usize = 500;
+use crate::{
+    AgentError, ChatRequest, ChatResponse, Message, ModelProvider, ToolRequest,
+    http::{self, Models},
+};
 
 /// Asks an OpenAI-compatible server for the model's next message.
 pub struct OpenAiCompatProvider {
@@ -67,12 +67,7 @@ impl OpenAiCompatProvider {
         api_key: Option<String>,
         timeout: Duration,
     ) -> Result<Self, AgentError> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(|error| {
-                AgentError::Model(format!("no HTTP client: {}", with_causes(&error)))
-            })?;
+        let client = http::client(timeout)?;
         let base_url = base_url.trim_end_matches('/');
         Ok(Self {
             client,
@@ -94,12 +89,7 @@ impl OpenAiCompatProvider {
     pub async fn models(&self) -> Result<Vec<String>, AgentError> {
         let url = &self.models_url;
         let text = self.send(self.client.get(url), url).await?;
-        let listed: Models = serde_json::from_str(&text).map_err(|error| {
-            AgentError::Model(format!(
-                "{url} answered, but not with a list of models: {error}"
-            ))
-        })?;
-        Ok(listed.data.into_iter().map(|model| model.id).collect())
+        Models::read(&text, url)
     }
 
     /// Sends a request, with the key if there is one, and returns the body of a successful
@@ -113,37 +103,8 @@ impl OpenAiCompatProvider {
             Some(key) => request.bearer_auth(key),
             None => request,
         };
-        let failed = |what: &str, error: &reqwest::Error| {
-            AgentError::Model(format!("{what} {url}: {}", with_causes(error)))
-        };
-        let response = request
-            .send()
-            .await
-            .map_err(|error| failed("no answer from", &error))?;
-        let status = response.status();
-        let text = response
-            .text()
-            .await
-            .map_err(|error| failed("the answer broke off from", &error))?;
-        if !status.is_success() {
-            return Err(AgentError::Model(format!(
-                "{url} answered {status}: {}",
-                error_text(&text)
-            )));
-        }
-        Ok(text)
+        http::send(request, url).await
     }
-}
-
-/// The answer to `GET /models`, as far as it is read.
-#[derive(Deserialize)]
-struct Models {
-    data: Vec<ListedModel>,
-}
-
-#[derive(Deserialize)]
-struct ListedModel {
-    id: String,
 }
 
 #[async_trait]
@@ -204,12 +165,10 @@ fn wire_message(message: &Message) -> Value {
 }
 
 fn wire_call(call: &ToolRequest) -> Value {
-    // The protocol carries arguments as JSON written out as text. Arguments that were not JSON
-    // when the model sent them were kept as that text, and go back the way they came.
-    let arguments = match &call.arguments {
-        Value::String(raw) => raw.clone(),
-        arguments => arguments.to_string(),
-    };
+    // The protocol carries arguments as JSON written out as text. Arguments that were not
+    // JSON when the model sent them go back inside an object: sent back as they came, they
+    // make `llama-server` refuse the whole conversation from then on (tried on day 11).
+    let arguments = call.arguments_as_object().to_string();
     json!({
         "id": call.id,
         "type": "function",
@@ -281,6 +240,7 @@ fn parse(text: &str) -> Result<ChatResponse, String> {
                 arguments: arguments(call.function.arguments),
             })
             .collect(),
+        ..ChatResponse::default()
     })
 }
 
@@ -298,48 +258,12 @@ fn arguments(sent: Value) -> Value {
     }
 }
 
-/// What a server said went wrong: the message of an OpenAI-style error body, or else the start
-/// of whatever it sent.
-fn error_text(body: &str) -> String {
-    let parsed: Option<Value> = serde_json::from_str(body).ok();
-    let message = parsed
-        .as_ref()
-        .and_then(|body| body["error"]["message"].as_str().or(body["error"].as_str()))
-        .unwrap_or(body)
-        .trim();
-    if message.is_empty() {
-        return "(no explanation)".to_owned();
-    }
-    let mut cut = message.len().min(ERROR_TEXT_LIMIT);
-    while !message.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    message[..cut].to_owned()
-}
-
-/// An error and what caused it, in one line. The HTTP client's own message stops at "error
-/// sending request"; the reason, such as a refused connection, is further down.
-fn with_causes(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        text.push_str(": ");
-        text.push_str(&error.to_string());
-        cause = error.source();
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
-    use tokio::{
-        io::{AsyncReadExt as _, AsyncWriteExt as _},
-        net::TcpListener,
-        task::JoinHandle,
-    };
+    use tokio::net::TcpListener;
 
     use super::*;
-    use crate::ToolDefinition;
+    use crate::{ToolDefinition, http::testing::serve_once};
 
     fn conversation() -> ChatRequest {
         ChatRequest {
@@ -355,6 +279,7 @@ mod tests {
                         name: "read_file".to_owned(),
                         arguments: json!({"path": "a.txt"}),
                     }],
+                    ..ChatResponse::default()
                 }),
                 Message::Tool {
                     id: "c1".to_owned(),
@@ -363,6 +288,7 @@ mod tests {
                 Message::Assistant(ChatResponse {
                     text: Some("It says hello.".to_owned()),
                     tool_calls: Vec::new(),
+                    ..ChatResponse::default()
                 }),
             ],
             tools: vec![ToolDefinition {
@@ -432,7 +358,8 @@ mod tests {
             response,
             ChatResponse {
                 text: None,
-                tool_calls: vec![expected]
+                tool_calls: vec![expected],
+                ..ChatResponse::default()
             }
         );
     }
@@ -447,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn arguments_that_are_not_json_stay_text_and_go_back_as_they_came() {
+    fn arguments_that_are_not_json_stay_text_and_go_back_inside_an_object() {
         let text = r#"{"choices": [{"message": {"content": null, "tool_calls": [
             {"id": "a", "function": {"name": "read_file", "arguments": "{\"path\": "}},
             {"id": "b", "function": {"name": "run_shell", "arguments": ""}},
@@ -464,8 +391,12 @@ mod tests {
             read,
             [&json!("{\"path\": "), &json!({}), &json!({"command": "ls"})]
         );
+        // Sent back as it came, it would make a strict server refuse every later request.
         let sent_back = wire_call(&response.tool_calls[0]);
-        assert_eq!(sent_back["function"]["arguments"], json!("{\"path\": "));
+        assert_eq!(
+            sent_back["function"]["arguments"],
+            json!(r#"{"invalid_arguments":"{\"path\": "}"#)
+        );
     }
 
     #[test]
@@ -479,56 +410,6 @@ mod tests {
     fn a_body_that_is_no_completion_is_refused() {
         assert!(parse("<html>").unwrap_err().contains("chat completion"));
         assert_eq!(parse(r#"{"choices": []}"#).unwrap_err(), "with no message");
-    }
-
-    #[test]
-    fn a_servers_error_is_reduced_to_its_message() {
-        let openai = r#"{"error": {"code": 400, "message": "Expected 'messages' to be an array"}}"#;
-        assert_eq!(error_text(openai), "Expected 'messages' to be an array");
-        assert_eq!(
-            error_text(r#"{"error": "model not found"}"#),
-            "model not found"
-        );
-        assert_eq!(error_text("  Bad Gateway\n"), "Bad Gateway");
-        assert_eq!(error_text(""), "(no explanation)");
-        assert_eq!(error_text(&"é".repeat(400)).len(), ERROR_TEXT_LIMIT);
-    }
-
-    /// A server on this machine that answers one request with `status` and `body` and hands
-    /// back what it was sent.
-    async fn serve_once(status: &'static str, body: &'static str) -> (String, JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut received = Vec::new();
-            // The request is complete when the body announced in its head has arrived.
-            loop {
-                let mut chunk = [0; 4096];
-                let count = stream.read(&mut chunk).await.unwrap();
-                received.extend_from_slice(&chunk[..count]);
-                let text = String::from_utf8_lossy(&received);
-                if let Some((head, sent)) = text.split_once("\r\n\r\n") {
-                    let length = head.lines().find_map(|line| {
-                        line.to_lowercase()
-                            .strip_prefix("content-length: ")?
-                            .parse()
-                            .ok()
-                    });
-                    if count == 0 || sent.len() >= length.unwrap_or(0) {
-                        break;
-                    }
-                }
-            }
-            let response = format!(
-                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: \
-                 {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-            String::from_utf8(received).unwrap()
-        });
-        (format!("http://{address}/v1/"), server)
     }
 
     fn provider(base_url: &str, key: Option<&str>) -> OpenAiCompatProvider {

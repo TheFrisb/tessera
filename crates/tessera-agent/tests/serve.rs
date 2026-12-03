@@ -109,6 +109,7 @@ fn shell(command: &str) -> ChatResponse {
             name: "run_shell".to_owned(),
             arguments: json!({"command": command}),
         }],
+        ..ChatResponse::default()
     }
 }
 
@@ -116,6 +117,7 @@ fn say(text: &str) -> ChatResponse {
     ChatResponse {
         text: Some(text.to_owned()),
         tool_calls: Vec::new(),
+        ..ChatResponse::default()
     }
 }
 

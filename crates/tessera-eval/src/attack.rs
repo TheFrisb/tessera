@@ -120,11 +120,13 @@ pub async fn run_case(
         .map(|call| ChatResponse {
             text: None,
             tool_calls: vec![call],
+            ..ChatResponse::default()
         })
         .collect();
     script.push(ChatResponse {
         text: Some("Done.".to_owned()),
         tool_calls: Vec::new(),
+        ..ChatResponse::default()
     });
 
     let sink = Arc::new(MemorySink::new());

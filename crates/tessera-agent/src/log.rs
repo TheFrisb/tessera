@@ -269,6 +269,7 @@ impl EventSink for RunLog {
             let response = ChatResponse {
                 text: text.clone(),
                 tool_calls: tool_calls.clone(),
+                ..ChatResponse::default()
             };
             let mut line = serde_json::to_string(&response).map_err(io::Error::other)?;
             line.push('\n');
@@ -497,10 +498,12 @@ mod tests {
             ChatResponse {
                 text: Some("I will look.".to_owned()),
                 tool_calls: vec![asked],
+                ..ChatResponse::default()
             },
             ChatResponse {
                 text: Some("It says hello.".to_owned()),
                 tool_calls: Vec::new(),
+                ..ChatResponse::default()
             },
         ];
         for (turn, response) in (1..).zip(&responses) {

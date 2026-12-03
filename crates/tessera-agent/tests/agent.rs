@@ -56,6 +56,7 @@ fn call(name: &str, arguments: Value) -> ChatResponse {
     ChatResponse {
         text: None,
         tool_calls: vec![request],
+        ..ChatResponse::default()
     }
 }
 
@@ -63,6 +64,7 @@ fn say(text: &str) -> ChatResponse {
     ChatResponse {
         text: Some(text.to_owned()),
         tool_calls: Vec::new(),
+        ..ChatResponse::default()
     }
 }
 
