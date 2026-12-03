@@ -12,7 +12,9 @@
 )]
 
 use std::{
+    collections::BTreeSet,
     fs,
+    io::{BufRead as _, BufReader, Write as _},
     net::{Ipv4Addr, TcpListener, UdpSocket},
     os::unix::{
         fs::{PermissionsExt as _, chown},
@@ -20,13 +22,14 @@ use std::{
         process::ExitStatusExt as _,
     },
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
 use tempfile::TempDir;
 use tessera_cap::{
-    AbsPath, Access, Capability, CapabilityStore, Holder, Resource, Rights, ToolCallId,
+    AbsPath, Access, Capability, CapabilityId, CapabilityStore, Holder, PathScope, Resource,
+    Rights, ToolCallId,
 };
 use tessera_enforcer::{
     CallEvent, CgroupEnforcer, EbpfConfig, EbpfEnforcer, Enforcer, Hook, Mode, Sandbox, User,
@@ -92,7 +95,7 @@ impl Fixture {
         path
     }
 
-    fn grant(&mut self, resource: Resource, rights: Rights) -> tessera_cap::CapabilityId {
+    fn grant(&mut self, resource: Resource, rights: Rights) -> CapabilityId {
         self.store.mint(HOLDER, resource, rights).unwrap()
     }
 
@@ -1399,4 +1402,303 @@ fn the_memory_of_a_process_outside_the_sandbox_is_out_of_reach_even_for_root() {
     // Both are requests for control, reported with no right.
     assert_eq!(looks_and_attaches(&fixture.events()), [0, 0]);
     fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// Opens every path it was given in four ways, once for each line it reads, and answers with a
+/// line that has four digits for each path: reading, writing, both, and execution. A one is an
+/// open the kernel let through.
+///
+/// The files are no programs. An `execve` of one fails either way, and how it fails is the
+/// answer: the kernel opens the file to execute it before it looks at what is in it, so "not
+/// permitted" is the refusal of the hook and "not a program" comes after the hook allowed it.
+/// Any other error ends the probe, and with it the test.
+const PROBE: &str = r#"
+import errno, os, sys
+
+def opens(path, flags):
+    try:
+        os.close(os.open(path, flags))
+        return "1"
+    except PermissionError:
+        return "0"
+
+def runs(path):
+    try:
+        os.execv(path, [path])
+    except PermissionError:
+        return "0"
+    except OSError as error:
+        if error.errno != errno.ENOEXEC:
+            raise
+        return "1"
+
+for _ in sys.stdin:
+    answers = []
+    for path in sys.argv[1:]:
+        answers.append(
+            opens(path, os.O_RDONLY) + opens(path, os.O_WRONLY) + opens(path, os.O_RDWR) + runs(path)
+        )
+    print(" ".join(answers), flush=True)
+"#;
+
+/// The rights the four opens of [`PROBE`] need, in its order.
+fn probed() -> [Rights; 4] {
+    [
+        Rights::READ,
+        Rights::WRITE,
+        Rights::READ | Rights::WRITE,
+        Rights::EXEC,
+    ]
+}
+
+/// A [`PROBE`] running in a sandbox.
+struct Probe {
+    child: Child,
+    ask: ChildStdin,
+    answers: BufReader<ChildStdout>,
+}
+
+impl Probe {
+    fn start(sandbox: &Sandbox, paths: &[PathBuf]) -> Self {
+        let mut child = sandbox
+            .command("python3")
+            .unwrap()
+            .args(["-c", PROBE])
+            .args(paths)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ask = child.stdin.take().unwrap();
+        let answers = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            ask,
+            answers,
+        }
+    }
+
+    /// What the kernel lets through right now: for each path, in the order of [`probed`].
+    fn ask(&mut self) -> Vec<Vec<bool>> {
+        self.ask.write_all(b"\n").unwrap();
+        let mut line = String::new();
+        self.answers.read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "the probe ended without an answer");
+        line.split_whitespace()
+            .map(|path| path.chars().map(|digit| digit == '1').collect())
+            .collect()
+    }
+
+    fn stop(self) {
+        drop(self.ask);
+        assert!(wait(self.child).success());
+    }
+}
+
+/// Numbers that look random and are the same on every run (the `SplitMix64` generator), so that a
+/// history that fails can be run again.
+struct Dice(u64);
+
+impl Dice {
+    /// A number below `sides`.
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^= mixed >> 31;
+        usize::try_from(mixed % u64::try_from(sides).unwrap()).unwrap()
+    }
+
+    fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+        &from[self.roll(from.len())]
+    }
+
+    /// Some of the rights on files, never none.
+    fn rights(&mut self) -> Rights {
+        let bits = 1 + self.roll(usize::from(Rights::FILE.bits()));
+        Rights::from_bits(u8::try_from(bits).unwrap()).unwrap()
+    }
+
+    fn scope(&mut self) -> PathScope {
+        *self.pick(&[PathScope::Exact, PathScope::Subtree])
+    }
+}
+
+/// A tree of directories and files whose names are easy to take for one another when paths are
+/// compared as bytes (`a`, `ab`, `a-b`; `f`, `fa`), with a branch whose paths are longer than
+/// the kernel side can match in full.
+struct Tree {
+    /// Every file: what the probe opens.
+    files: Vec<PathBuf>,
+    /// Every file and directory a capability can name.
+    nameable: Vec<PathBuf>,
+}
+
+impl Tree {
+    fn plant(fixture: &Fixture) -> Self {
+        let root = fixture.directory("tree");
+        let mut directories = vec![root.clone()];
+        for first in ["a", "ab", "a-b"] {
+            directories.push(root.join(first));
+            for second in ["a", "ab", "a-b"] {
+                directories.push(root.join(first).join(second));
+            }
+        }
+        // 120 bytes each: the first directory can be named, the one inside it cannot.
+        let long = root.join("l".repeat(120));
+        directories.push(long.clone());
+        directories.push(long.join("m".repeat(120)));
+
+        let mut files = Vec::new();
+        for directory in &directories {
+            fs::create_dir_all(directory).unwrap();
+            files.push(directory.join("f"));
+            files.push(directory.join("fa"));
+        }
+        // A file whose own name takes the path over the limit.
+        files.push(root.join("a").join("n".repeat(240)));
+        for path in directories.iter().chain(&files) {
+            if path.is_dir() {
+                continue;
+            }
+            fs::write(path, "no program\n").unwrap();
+        }
+        // The tool user may read, write and execute every file as far as permissions go, so
+        // that what refuses can only be the kernel side.
+        for path in directories.iter().chain(&files) {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            chown(path, Some(NOBODY.uid()), Some(NOBODY.gid())).unwrap();
+        }
+
+        let nameable = directories
+            .iter()
+            .chain(&files)
+            .filter(|path| AbsPath::new(path).is_ok())
+            .cloned()
+            .collect();
+        Self { files, nameable }
+    }
+}
+
+/// One step in the history of the call's capabilities: a new one, one derived from another, or
+/// a revocation, which takes what was derived from it along.
+fn change_something(
+    fixture: &mut Fixture,
+    tree: &Tree,
+    base: &BTreeSet<CapabilityId>,
+    dice: &mut Dice,
+) {
+    let own: Vec<Capability> = fixture
+        .capabilities()
+        .into_iter()
+        .filter(|capability| !base.contains(&capability.id))
+        .collect();
+    let step = if own.len() > 10 { 9 } else { dice.roll(10) };
+    match step {
+        0..=4 => {
+            let path = AbsPath::new(dice.pick(&tree.nameable)).unwrap();
+            let scope = dice.scope();
+            let rights = dice.rights();
+            fixture.grant(Resource::File { path, scope }, rights);
+        }
+        5..=7 if !own.is_empty() => {
+            let parent = dice.pick(&own);
+            let Resource::File {
+                path,
+                scope: PathScope::Subtree,
+            } = &parent.resource
+            else {
+                return;
+            };
+            let inside: Vec<&PathBuf> = tree
+                .nameable
+                .iter()
+                .filter(|candidate| candidate.starts_with(path.as_path()))
+                .collect();
+            let path = AbsPath::new(dice.pick(&inside)).unwrap();
+            let kept = Rights::from_bits(parent.rights.bits() & dice.rights().bits()).unwrap();
+            let rights = if kept.is_empty() { parent.rights } else { kept };
+            let resource = Resource::File {
+                path,
+                scope: dice.scope(),
+            };
+            fixture
+                .store
+                .attenuate(parent.id, HOLDER, resource, rights)
+                .unwrap();
+        }
+        _ if !own.is_empty() => {
+            fixture.store.revoke(dice.pick(&own).id).unwrap();
+        }
+        _ => {}
+    }
+}
+
+/// Invariant 4, the kernel's half: what the kernel lets a process
+/// open is what the model says the call may open. Not on a handful of chosen examples but on
+/// every file of a tree of look-alike names, in four ways, after each step of a random history
+/// of grants, attenuations and revocations. The process that asks is the same one throughout
+/// a call, so every answer also shows a change reaching a running process; and a new call
+/// starts every hundred steps, so the maps are also written from nothing.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn the_kernel_lets_through_exactly_what_the_model_allows_whatever_the_history() {
+    let mut fixture = Fixture::new("differential", |_| {});
+    let tree = Tree::plant(&fixture);
+    let base: BTreeSet<CapabilityId> = fixture
+        .store
+        .iter()
+        .map(|capability| capability.id)
+        .collect();
+    let (mut allowed, mut refused) = (0_u32, 0_u32);
+
+    for seed in 1..=3 {
+        let mut dice = Dice(seed);
+        for call in 0..4 {
+            let sandbox = fixture.begin();
+            let mut probe = Probe::start(&sandbox, &tree.files);
+            for step in 0..100 {
+                if step > 0 {
+                    for _ in 0..=dice.roll(3) {
+                        change_something(&mut fixture, &tree, &base, &mut dice);
+                    }
+                    fixture.update();
+                }
+
+                let answers = probe.ask();
+                assert_eq!(answers.len(), tree.files.len());
+                for (path, answer) in tree.files.iter().zip(&answers) {
+                    for (rights, let_through) in probed().iter().zip(answer) {
+                        let access = Access::File {
+                            path,
+                            rights: *rights,
+                        };
+                        let may = fixture.store.check(HOLDER, &access);
+                        assert_eq!(
+                            *let_through,
+                            may,
+                            "seed {seed}, call {call}, step {step}: {rights} on {} with {:#?}",
+                            path.display(),
+                            fixture.capabilities()
+                        );
+                        if may {
+                            allowed += 1;
+                        } else {
+                            refused += 1;
+                        }
+                    }
+                }
+                // No hook failed on the way, also not on the paths too long to match in full.
+                fixture.events();
+            }
+            probe.stop();
+            fixture.enforcer.end_call(sandbox).unwrap();
+        }
+    }
+
+    // Both answers were given often: a history that grants nothing, or everything, would
+    // agree with any kernel.
+    assert!(allowed > 10_000 && refused > 10_000, "{allowed} {refused}");
 }
