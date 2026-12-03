@@ -208,12 +208,20 @@ impl Agent {
         prompt: &str,
         commands: &mut mpsc::Receiver<Command>,
     ) -> Result<Outcome, AgentError> {
+        let before = self.conversation.len();
         let outcome = self.work(prompt, commands).await;
         if let Err(error) = &outcome {
             // So that the log says why it ends here. If the log itself is what failed, this
             // fails too, and the error that is returned says so.
             let reason = with_causes(error);
             self.emit(&Event::Aborted { reason }).ok();
+            // What the failed prompt added is taken out of the conversation again. Left in,
+            // it ends on a question nobody answered or on a tool call without its result,
+            // and the next prompt makes a conversation that a model server may refuse: the
+            // Anthropic API refuses a tool call that has no result. The log and the screen
+            // keep the failed prompt; what its tools did stays done, and the model is not
+            // told of it.
+            self.conversation.truncate(before);
         }
         outcome
     }

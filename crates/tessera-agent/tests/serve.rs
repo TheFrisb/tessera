@@ -373,6 +373,18 @@ async fn a_model_that_gives_no_answer_ends_the_prompt_and_not_the_session() {
             "finished",
         ]
     );
+    // The question nobody answered is not asked again with the next one: two user turns in a
+    // row, or a tool call left without its result, is a conversation some servers refuse.
+    let sent: Vec<usize> = fixture
+        .sink
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Event::ModelRequested { messages, .. } => Some(*messages),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1, 1]);
 }
 
 #[tokio::test]
