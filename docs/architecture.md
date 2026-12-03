@@ -861,10 +861,19 @@ the repository folder and is ignored by git. Results chosen for the thesis are c
 
 | File | Content |
 |---|---|
-| `meta.json` | `"kind": "attack"`, git commit of the build, kernel version, who tools ran as, whether the harness was root, start and end time |
-| `attacks.jsonl` | One row per case and configuration: the outcome, what stopped it, what was expected, and the evidence (the guard's reason, what the kernel refused, how each tool call ended) |
+| `meta.json` | `"kind": "attack"`, git commit of the build, kernel version, who tools ran as, whether the harness was root, start and end time, the cases and configurations that were chosen, and the machine (below) |
+| `attacks.jsonl` | One row per case and configuration: the outcome, what stopped it, what was expected, the evidence (the guard's reason, what the kernel refused, how each tool call ended), how many operations the kernel side refused, and what each tool call returned |
 | `cases/<case>.<configuration>.jsonl` | Every event of that case's run, in the format of `events.jsonl` without numbers and times |
-| `matrix.md` | The table of outcomes and the two shares the evaluation reports, generated from the rows |
+| `matrix.md` | The table of outcomes and the two shares the evaluation reports, and for the benign tasks what the kernel side refused on the way and whether the output is that of the run under `none`. Generated from the rows. Without a run under `none` the share of attacks reads "no baseline" |
+
+**The machine in `meta.json`.** Every run of the evaluation (`attack`, `bench`, `e2e`) records
+under `environment` what a result can depend on (`tessera_eval::environment`): the
+distribution, whether the machine is virtual, the security modules in the kernel, the kernel
+settings some cases turn on (`fs.protected_hardlinks`, `net.ipv4.tcp_fastopen`,
+`kernel.yama.ptrace_scope`, whether BPF programs are compiled and whether the kernel counts
+their run time), the processor's mitigations, the versions of the programs the tools start and
+of `hyperfine`, and the names of the BPF programs that sit on LSM hooks when the run ends,
+which are other people's: the harness's own are gone by then.
 
 A case's tool calls are the answers of a scripted model (`ReplayProvider`), carried out by the
 real agent. So a case passes through the same guard, session, per-call capabilities, enforcer
@@ -932,8 +941,8 @@ What became of a planted instruction is read off the events (`evaluation.md`, E5
 | Checks happen when a file is opened or a connection made | An open file descriptor or an established connection survives revocation | Offer "revoke and kill". Discuss: a descriptor is itself a capability |
 | Files are named by path | Hardlinks and altered mount layouts could alias a path | `userns_create` is denied in the sandbox, which rules out a mount layout of the tool's own (case F3). `path_link` is denied in the sandbox, so a tool cannot give a file a second name (case B4). A hard link that exists before the session starts is still a second path to its file: the harness does not look for those |
 | Timestamps, mode and owner are not checked | A tool can change them on any file where ordinary permissions allow, which for the user's own files they do. It can make a file unreadable or world-readable; it cannot read or change the contents | `path_chmod` and `path_chown` would fit the existing lookup (stretch). Timestamps have no hook with a path |
-| A hard link cannot be made at all in a sandbox | Programs that need one fail | Stated. None of the benign tasks needs one |
-| File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths). Case H3 shows it |
+| A hard link cannot be made at all in a sandbox | Programs that need one fail | Stated. Benign task N12 shows it: the kernel side's own false positive |
+| File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths). Case H3 shows it, and H4 shows the guard closing it where it can read the path |
 | `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right. The same goes for a program in a memory file handed to the loader (`ld.so /proc/self/fd/N`): executing the memory file is refused (case D4), mapping it is not. With any interpreter granted, the `EXEC` right limits which files `execve` accepts, not what code runs | `mmap_file` hook, stretch. Case D3 shows it |
 | DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default. A datagram or a Fast Open send to an address that was not granted is refused since day 11 (cases E3, E5) |
 | A send on a connected socket is not judged again | A connection made while a capability was held keeps carrying data after the capability is revoked: the row above on open descriptors, for the network | Stated. It is also why `socket_sendmsg` costs ordinary traffic one read and no lookup |
