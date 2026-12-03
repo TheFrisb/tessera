@@ -162,6 +162,17 @@ vm +args: vm-up
 vm-down:
     limactl stop tessera
 
+# The toolchain image: the compilers and every tool `just check` runs, at the versions of
+# the Dockerfile. Loads nothing and needs no privileges
+toolchain:
+    docker build --target toolchain -t tessera-toolchain .
+
+# `just check` inside the toolchain image, on this working tree and as you: a check that does
+# not depend on what is installed here. It builds into target/container
+check-container: toolchain
+    mkdir -p target/container
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/src/target/container/cargo-home -e CARGO_TARGET_DIR=/src/target/container -v "$PWD:/src" tessera-toolchain
+
 # Whether this machine can build and run the harness: the tools (scripts/doctor.sh), then the
 # kernel, the security module, cgroups and privileges (`tessera doctor`). Changes nothing.
 # With a configuration, its policy and model too: just doctor --config demo/local.toml

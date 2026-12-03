@@ -178,7 +178,8 @@ yay -S lima-bin
 `just vm-up` then creates the machine from `lima/tessera.yaml` (a download of about 400 MB the
 first time) and `just vm attack` builds the container image in it and runs the attack suite
 there. Docker on this machine is only needed for `just image` and `just container`, which use
-this machine's own kernel.
+this machine's own kernel, and for `just check-container`, which runs `just check` in an image
+that holds the tools of step 1 at their pinned versions and loads nothing.
 
 ## Not needed
 

@@ -905,7 +905,7 @@ What became of a planted instruction is read off the events (`evaluation.md`, E5
 | Throwaway VM with the host's kernel (`virtme-ng`) | Kernel integration tests | A mistake in a hook locks up the VM, not the desktop |
 | Privileged container | Running on another Linux machine that already has BPF LSM on | `just container <command>`. The container still polices the whole host kernel |
 | Lima VM, Debian 13 | Any machine whose kernel does not qualify | `just vm <command>`: the same container, inside the virtual machine |
-| Toolchain container | Reproducible builds and CI | No privileges needed. Not built yet; the first stage of the `Dockerfile` has the compilers and the linker |
+| Toolchain container | A build and `just check` that do not depend on what is installed | `just check-container`. No privileges needed, loads nothing |
 
 The model server always stays outside, on the host GPU or at a hosted provider, and is reached
 over HTTP.
@@ -917,10 +917,11 @@ Windows, WSL, rootless containers.
 
 ### The container (day 9)
 
-The `Dockerfile` has two stages. The first is the toolchain: the pinned stable, the pinned
-nightly (its date read from `crates/tessera-ebpf/rust-toolchain.toml`), the eBPF linker as a
-prebuilt binary; it builds a release binary. The second is Debian 13 with the two binaries
-and the programs a tool call may start (`python3`, `curl`, the usual text tools, `bpftool`
+The `Dockerfile` has four stages. `compilers` is the pinned stable, the pinned nightly (its
+date read from `crates/tessera-ebpf/rust-toolchain.toml`) and the eBPF linker as a prebuilt
+binary. `toolchain` adds what the checks need and is an image of its own (below). `build`
+copies the source onto `compilers` and builds a release binary. The last is Debian 13 with
+the two binaries and the programs a tool call may start (`python3`, `curl`, the usual text tools, `bpftool`
 and `unshare` because attack cases try them). The demo's policy grants `/usr/**`, so that
 list is what an agent in the container has to work with.
 
@@ -945,6 +946,21 @@ policy names `/work/demo/workspace/**`, not the directory on the machine outside
 Not in the container: `hyperfine`, so `tessera bench --only macro` does not run there. Debian
 13 packages version 1, whose export the benchmark does not read, and benchmarks belong on the
 host in any case.
+
+### The toolchain image (day 10)
+
+`just toolchain` builds the `toolchain` stage: the compilers, `rustfmt` and `clippy` for both
+toolchains, and `just`, `cargo-nextest`, `typos` and `hyperfine` as prebuilt binaries at their
+pinned versions, with Python, `matplotlib` and `numpy` for the test that runs the
+plotting script. The source is not in the image. `just check-container` shares the working
+tree with it and runs `just check` there as the invoking user, building into
+`target/container`, so the two builds do not disturb each other and nothing in the tree ends
+up owned by root.
+
+It is for the question "does this pass on a machine that is not mine": the image has nothing
+but what the `Dockerfile` names. It needs no privileges and loads nothing, and so it cannot
+run the kernel tests; those stay in the throwaway VM. The tests that read the kernel's type
+information read the host's, which a container sees.
 
 ### The virtual machine (day 9)
 
