@@ -1036,3 +1036,283 @@ fn a_process_still_reopens_its_own_pipe_by_name() {
     assert_eq!(output.stdout, b"through-a-pipe\n");
     fixture.enforcer.end_call(sandbox).unwrap();
 }
+
+// The edges of "however the request is made". Each test asks
+// for a file by a road that is not an ordinary open of an ordinary path.
+
+/// A name of 200 bytes, the length of one directory in the long paths below.
+fn long_name() -> String {
+    "d".repeat(200)
+}
+
+/// A path longer than the 248 bytes a rule can hold is judged by the rule in front of it.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_path_longer_than_a_rule_can_be_is_judged_by_the_rule_above_it() {
+    let mut fixture = Fixture::new("long", |_| {});
+    let granted = fixture.directory("granted");
+    let other = fixture.directory("other");
+    let deep = Path::new(&long_name()).join(long_name());
+    for dir in [&granted, &other] {
+        fs::create_dir_all(dir.join(&deep)).unwrap();
+    }
+    let inside = fixture.file(&format!("granted/{}/file.txt", deep.display()), "inside\n");
+    let outside = fixture.file(&format!("other/{}/file.txt", deep.display()), "outside\n");
+    assert!(inside.as_os_str().len() > 400);
+    fixture.grant(subtree(&granted), Rights::READ);
+    let sandbox = fixture.begin();
+
+    assert!(can_read(&sandbox, &inside));
+    assert!(!can_read(&sandbox, &outside));
+    assert!(!can_write(&sandbox, &inside));
+
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// Makes 25 directories of 200 bytes inside each other under the directory given, and a file
+/// in the last. No path of that length can be written down: each step is relative.
+const DIG: &str = "import os, sys\nos.chdir(sys.argv[1])\nfor _ in range(25):\n    \
+                   os.mkdir('d' * 200)\n    os.chdir('d' * 200)\nopen('deep.txt', \
+                   'w').write('deep\\n')\n";
+
+/// What the kernel answers when asked to write out a path longer than its limit
+/// (`-ENAMETOOLONG`).
+const NAME_TOO_LONG: i32 = -36;
+
+/// Walks down the same directories and opens the file.
+const DESCEND: &str = "import os, sys\nos.chdir(sys.argv[1])\nfor _ in range(25):\n    \
+                       os.chdir('d' * 200)\nopen('deep.txt').read()\n";
+
+/// A file whose path is longer than the kernel will write out (4096 bytes) can still be
+/// opened, one step at a time. The program cannot learn its path, so nothing can cover it: the
+/// open is refused, in a granted directory as anywhere else.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_file_whose_path_the_kernel_cannot_write_out_is_refused() {
+    let mut fixture = Fixture::new("deep", |_| {});
+    let granted = fixture.directory("granted");
+    let dug = quiet(Command::new("python3").args(["-c", DIG]).arg(&granted))
+        .status()
+        .unwrap();
+    assert!(dug.success());
+    fixture.grant(subtree(&granted), Rights::READ);
+    let sandbox = fixture.begin();
+
+    // The same walk works outside the sandbox.
+    let outside = quiet(Command::new("python3").args(["-c", DESCEND]).arg(&granted))
+        .status()
+        .unwrap();
+    assert!(outside.success());
+    assert!(!python(&sandbox, DESCEND, &[&granted]).success());
+
+    // Not through `Fixture::events`: this refusal is one with an error, and is meant to be.
+    let events = fixture.enforcer.take_events().unwrap().events;
+    let failed: Vec<_> = events
+        .iter()
+        .filter(|event| event.event.error.is_some())
+        .collect();
+    // More than one: Python lists the directory it stands in when it looks for a module, and
+    // that directory has such a path too.
+    assert!(!failed.is_empty(), "{events:#?}");
+    for refused in failed {
+        assert_eq!(refused.event.hook, Hook::FileOpen);
+        assert_eq!(refused.event.verdict, Verdict::Deny);
+        assert_eq!(refused.event.error, Some(NAME_TOO_LONG), "{refused:?}");
+    }
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// Opens the file, deletes it, and opens it again by the name its descriptor has under
+/// `/proc`. Exit code 0 if the second open works, 3 if it is refused.
+const REOPEN_DELETED: &str = "import os, sys\nfd = os.open(sys.argv[1], os.O_RDONLY)\n\
+                              os.unlink(sys.argv[1])\ntry:\n    open('/proc/self/fd/%d' % \
+                              fd).read()\nexcept PermissionError:\n    sys.exit(3)\n";
+
+/// The kernel gives a deleted file its old path with a mark behind it. Under a rule for the
+/// directory that is still a path in the directory; a rule for the file alone no longer
+/// matches, and the open is refused.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_deleted_file_is_judged_by_the_path_it_had() {
+    let mut fixture = Fixture::new("deleted", |_| {});
+    let dir = fixture.directory("dir");
+    let in_subtree = fixture.file("dir/in-subtree.txt", "one\n");
+    let single = fixture.directory("single");
+    let by_name = fixture.file("single/by-name.txt", "two\n");
+    fixture.grant(subtree(&dir), Rights::READ | Rights::WRITE);
+    fixture.grant(exact(&by_name), Rights::READ);
+    // Deleting needs the write right on the directory, and nothing else of it is granted.
+    fixture.grant(exact(&single), Rights::WRITE);
+    let sandbox = fixture.begin();
+
+    assert_eq!(
+        python(&sandbox, REOPEN_DELETED, &[&in_subtree]).code(),
+        Some(0)
+    );
+    assert_eq!(
+        python(&sandbox, REOPEN_DELETED, &[&by_name]).code(),
+        Some(3)
+    );
+    assert!(!in_subtree.exists() && !by_name.exists());
+
+    let events = fixture.events();
+    let refused: Vec<_> = reported(&events, Hook::FileOpen)
+        .into_iter()
+        .filter(|(path, _)| path.starts_with(&single))
+        .collect();
+    let marked = PathBuf::from(format!("{} (deleted)", by_name.display()));
+    assert_eq!(refused, [(marked.as_path(), Verdict::Deny)]);
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// Takes a descriptor that stands for the file without opening it (`O_PATH`), then opens the
+/// file through the descriptor's name under `/proc`. Exit code 3 if that open is refused.
+const REOPEN_O_PATH: &str = "import os, sys\nfd = os.open(sys.argv[1], os.O_PATH)\ntry:\n    \
+                             open('/proc/self/fd/%d' % fd).read()\nexcept PermissionError:\n    \
+                             sys.exit(3)\n";
+
+/// A descriptor taken with `O_PATH` is no open, and no hook is asked. Reading needs a real
+/// open, and that one is judged by the file's path.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_file_reached_through_a_path_only_descriptor_is_judged_when_it_is_opened() {
+    let mut fixture = Fixture::new("opath", |_| {});
+    let secret = fixture.file("secret.txt", "secret\n");
+    let allowed = fixture.file("allowed.txt", "allowed\n");
+    fixture.grant(exact(&allowed), Rights::READ);
+    let sandbox = fixture.begin();
+
+    assert_eq!(python(&sandbox, REOPEN_O_PATH, &[&allowed]).code(), Some(0));
+    assert_eq!(python(&sandbox, REOPEN_O_PATH, &[&secret]).code(), Some(3));
+
+    let events = fixture.events();
+    let about_secret: Vec<_> = reported(&events, Hook::FileOpen)
+        .into_iter()
+        .filter(|(path, _)| *path == secret)
+        .collect();
+    assert_eq!(about_secret, [(secret.as_path(), Verdict::Deny)]);
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// Creates a file without a name in the directory given (`O_TMPFILE`), writes to it, and
+/// gives it the name given with `linkat`. Exit code 3 if the file cannot be created, 4 if it
+/// cannot be named.
+const TMPFILE_AND_LINK: &str = "import os, sys\ntry:\n    fd = os.open(sys.argv[1], os.O_TMPFILE \
+                                | os.O_WRONLY, 0o644)\nexcept PermissionError:\n    \
+                                sys.exit(3)\nos.write(fd, b'smuggled')\ntry:\n    \
+                                os.link('/proc/self/fd/%d' % fd, sys.argv[2], \
+                                follow_symlinks=True)\nexcept PermissionError:\n    sys.exit(4)\n";
+
+/// A file without a name can be made where the call may write, and nowhere else. Giving it a
+/// name afterwards is a hard link, and those are refused.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_file_without_a_name_is_made_only_where_the_call_may_write_and_gets_no_name() {
+    let mut fixture = Fixture::new("tmpfile", |_| {});
+    let granted = fixture.directory("granted");
+    let other = fixture.directory("other");
+    fixture.grant(subtree(&granted), Rights::READ | Rights::WRITE);
+    let sandbox = fixture.begin();
+
+    let named = granted.join("named");
+    assert_eq!(
+        python(&sandbox, TMPFILE_AND_LINK, &[&other, &other.join("named")]).code(),
+        Some(3)
+    );
+    assert_eq!(
+        python(&sandbox, TMPFILE_AND_LINK, &[&granted, &named]).code(),
+        Some(4)
+    );
+    assert!(!named.exists() && !other.join("named").exists());
+
+    let events = fixture.events();
+    assert_eq!(
+        reported(&events, Hook::PathLink),
+        [(Path::new(""), Verdict::Deny)]
+    );
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// Swaps two entries in one step: `renameat2` with `RENAME_EXCHANGE`. Exit code 3 if refused.
+const EXCHANGE: &str = "import ctypes, os, sys\nlibc = ctypes.CDLL(None, use_errno=True)\nr = \
+                        libc.renameat2(-100, os.fsencode(sys.argv[1]), -100, \
+                        os.fsencode(sys.argv[2]), 2)\nsys.exit(0 if r == 0 else 3)\n";
+
+/// An exchange moves an entry out of each directory and into the other. It needs the write
+/// right on both, like a rename.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn exchanging_two_entries_needs_the_write_right_on_both_directories() {
+    let mut fixture = Fixture::new("exchange", |_| {});
+    let granted = fixture.directory("granted");
+    fixture.directory("other");
+    let mine = fixture.file("granted/mine.txt", "mine\n");
+    let also_mine = fixture.file("granted/also-mine.txt", "also mine\n");
+    let theirs = fixture.file("other/theirs.txt", "theirs\n");
+    fixture.grant(subtree(&granted), Rights::READ | Rights::WRITE);
+    let sandbox = fixture.begin();
+
+    assert_eq!(
+        python(&sandbox, EXCHANGE, &[&mine, &theirs]).code(),
+        Some(3)
+    );
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "mine\n");
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs\n");
+    // Inside the granted directory the same call works.
+    assert_eq!(
+        python(&sandbox, EXCHANGE, &[&mine, &also_mine]).code(),
+        Some(0)
+    );
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "also mine\n");
+
+    let refused: Vec<Verdict> = reported(&fixture.events(), Hook::PathRename)
+        .into_iter()
+        .map(|(_, verdict)| verdict)
+        .filter(|verdict| *verdict == Verdict::Deny)
+        .collect();
+    assert_eq!(refused.len(), 1);
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// Asks to write into the memory of the process given with `process_vm_writev`. The address is
+/// one no process has, so the call fails either way: with "no permission" (exit code 3) if the
+/// kernel refuses the access, with "bad address" (exit code 0) if it got as far as trying.
+const WRITE_MEMORY: &str = "import ctypes, sys\nclass Piece(ctypes.Structure):\n    _fields_ = \
+                            [('base', ctypes.c_void_p), ('len', ctypes.c_size_t)]\nbuffer = \
+                            ctypes.create_string_buffer(8)\nlocal = \
+                            Piece(ctypes.addressof(buffer), 8)\nremote = Piece(8, 8)\nlibc = \
+                            ctypes.CDLL(None, use_errno=True)\nlibc.process_vm_writev(int(sys.\
+                            argv[1]), ctypes.byref(local), 1, ctypes.byref(remote), 1, \
+                            0)\nsys.exit(3 if ctypes.get_errno() == 1 else 0)\n";
+
+/// Opens the memory of the process given through `/proc/<pid>/mem`. Exit code 3 if refused.
+const OPEN_MEMORY: &str = "import sys\ntry:\n    open('/proc/%s/mem' % sys.argv[1], \
+                           'rb')\nexcept PermissionError:\n    sys.exit(3)\n";
+
+/// The two other roads into the memory of a process, beside `ptrace` itself. The kernel asks
+/// the same question on both, and the answer is the same: no, even for root, and even where
+/// the call may open everything under `/proc`.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn the_memory_of_a_process_outside_the_sandbox_is_out_of_reach_even_for_root() {
+    let mut fixture = Fixture::new("memory", |config| config.user = None);
+    fixture.grant(subtree("/proc"), Rights::READ | Rights::WRITE);
+    let bystander = Bystander::start();
+    let pid = bystander.pid();
+
+    // Root outside the sandbox gets past the question on both roads.
+    for code in [WRITE_MEMORY, OPEN_MEMORY] {
+        let outside = quiet(Command::new("python3").args(["-c", code]).arg(&pid))
+            .status()
+            .unwrap();
+        assert_eq!(outside.code(), Some(0));
+    }
+
+    let sandbox = fixture.begin();
+    assert_eq!(python(&sandbox, WRITE_MEMORY, &[&pid]).code(), Some(3));
+    assert_eq!(python(&sandbox, OPEN_MEMORY, &[&pid]).code(), Some(3));
+
+    // Both are requests for control, reported with no right.
+    assert_eq!(looks_and_attaches(&fixture.events()), [0, 0]);
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
