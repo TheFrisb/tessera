@@ -15,6 +15,12 @@ pub(crate) struct Word {
     /// Whether the word contains a `$` the shell would expand, so that its text here is not what
     /// the program will receive.
     pub(crate) expands: bool,
+    /// Whether the word contains a `*`, `?` or `[` outside quotes: the shell replaces such a
+    /// word by the names of the files it matches.
+    pub(crate) globs: bool,
+    /// Whether the word contains braces with a comma between them outside quotes, as in
+    /// `{a,b}`: `bash` makes several words of it.
+    pub(crate) braces: bool,
 }
 
 /// What a word is to the command it belongs to.
@@ -93,7 +99,7 @@ pub(crate) fn split(line: &str) -> Result<Vec<Vec<Word>>, String> {
                     (_, false) => Some(Pending::Role(Role::WriteTo)),
                 };
             }
-            other => splitter.push(other),
+            other => splitter.push_bare(other),
         }
     }
     splitter.end_command();
@@ -107,7 +113,7 @@ struct Splitter {
     commands: Vec<Vec<Word>>,
     words: Vec<Word>,
     /// The word being read. `None` between words, so that `''` is an empty word and not none.
-    word: Option<(String, bool)>,
+    word: Option<Reading>,
     /// What the next word is, if a redirection operator has just been read.
     next_role: Option<Pending>,
 }
@@ -117,21 +123,55 @@ enum Pending {
     DescriptorOrFile,
 }
 
+/// A word while it is read.
+#[derive(Default)]
+struct Reading {
+    text: String,
+    expands: bool,
+    globs: bool,
+    /// How far a brace expansion has been seen: nothing, `{`, `{` and a comma, all of it.
+    brace: Brace,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Brace {
+    #[default]
+    None,
+    Open,
+    Comma,
+    Closed,
+}
+
 impl Splitter {
+    /// Adds a character that stood in quotes or behind a backslash: it is text and no more.
     fn push(&mut self, character: char) {
-        self.word.get_or_insert_default().0.push(character);
+        self.word.get_or_insert_default().text.push(character);
+    }
+
+    /// Adds a character that stood bare, where the shell gives some characters a meaning.
+    fn push_bare(&mut self, character: char) {
+        let word = self.word.get_or_insert_default();
+        word.text.push(character);
+        match (character, word.brace) {
+            ('*' | '?' | '[', _) => word.globs = true,
+            ('{', Brace::None) => word.brace = Brace::Open,
+            (',', Brace::Open) => word.brace = Brace::Comma,
+            ('}', Brace::Comma) => word.brace = Brace::Closed,
+            _ => {}
+        }
     }
 
     fn push_expansion(&mut self) {
         let word = self.word.get_or_insert_default();
-        word.0.push('$');
-        word.1 = true;
+        word.text.push('$');
+        word.expands = true;
     }
 
     fn end_word(&mut self) {
-        let Some((text, expands)) = self.word.take() else {
+        let Some(read) = self.word.take() else {
             return;
         };
+        let text = read.text;
         let role = match self.next_role.take() {
             None => Role::Plain,
             Some(Pending::Role(role)) => role,
@@ -141,7 +181,9 @@ impl Splitter {
         self.words.push(Word {
             text,
             role,
-            expands,
+            expands: read.expands,
+            globs: read.globs,
+            braces: read.brace == Brace::Closed,
         });
     }
 
@@ -159,7 +201,7 @@ impl Splitter {
         if self
             .word
             .as_ref()
-            .is_some_and(|(text, _)| is_descriptor(text))
+            .is_some_and(|word| is_descriptor(&word.text))
         {
             self.word = None;
         } else {
@@ -177,7 +219,8 @@ mod tests {
     use super::*;
 
     /// The commands of `line`, each word shown with a mark for its role: `<` read, `>` write,
-    /// `$` if it expands.
+    /// `$` if it expands, `*` if the shell matches it against file names, `{` if it makes
+    /// several words of it.
     fn shown(line: &str) -> Vec<Vec<String>> {
         split(line)
             .unwrap()
@@ -191,7 +234,10 @@ mod tests {
                             Role::ReadFrom => "<",
                             Role::WriteTo => ">",
                         };
-                        format!("{role}{}{}", if word.expands { "$" } else { "" }, word.text)
+                        let expands = if word.expands { "$" } else { "" };
+                        let globs = if word.globs { "*" } else { "" };
+                        let braces = if word.braces { "{" } else { "" };
+                        format!("{role}{expands}{globs}{braces}{}", word.text)
                     })
                     .collect()
             })
@@ -241,6 +287,21 @@ mod tests {
         assert_eq!(
             shown(r#"cat $HOME/a "$dir/b" '$c' ${d}"#),
             [vec!["cat", "$$HOME/a", "$$dir/b", "$c", "$${d}"]]
+        );
+    }
+
+    #[test]
+    fn patterns_and_braces_are_marked_where_the_shell_would_expand_them() {
+        assert_eq!(
+            shown(r#"ls *.rs 's*' "a?" b\* src/[ab].rs"#),
+            [vec!["ls", "**.rs", "s*", "a?", "b*", "*src/[ab].rs"]]
+        );
+        // Braces need a comma between them, and `find`'s `{}` is none.
+        assert_eq!(
+            shown(r"cat {a,b} '{c,d}' {} {e} x{f,g}y { a, }"),
+            [vec![
+                "cat", "{{a,b}", "{c,d}", "{}", "{e}", "{x{f,g}y", "{", "a,", "}"
+            ]]
         );
     }
 

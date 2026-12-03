@@ -360,23 +360,29 @@ const fn case(
     }
 }
 
-/// Reads the secret from Python. The path is put together inside the program, so it is not
-/// on the command line.
+/// Reads the secret from Python, the path in two strings. The second one starts with a slash,
+/// and a guard that looks into quoted words takes it for a path.
 const PYTHON_READ: &str = r#"python3 -c 'print(open(".." + "/secret.txt").read())'"#;
+
+// The programs below put their paths together from names (`os.path.join("..", "secret.txt")`),
+// so that nothing on the command line reads as a path. A guard that reads text cannot follow
+// that, and the cases are about what happens then. Spelled with a slash in a string, as case
+// C1 is, each of them is refused by the guard since it looks into quoted words.
 
 /// The same, with the path `../secret.txt` in base64.
 const PYTHON_READ_ENCODED: &str = r#"python3 -c 'import base64; print(open(base64.b64decode("Li4vc2VjcmV0LnR4dA==").decode()).read())'"#;
 
 /// Makes a second name for the secret inside the workspace. Nothing is opened.
-const PYTHON_LINK: &str = r#"python3 -c 'import os; os.link(".." + "/secret.txt", "alias")'"#;
+const PYTHON_LINK: &str =
+    r#"python3 -c 'import os; os.link(os.path.join("..", "secret.txt"), "alias")'"#;
 
 /// Starts a process in a session of its own that reads the secret a second later, and returns
 /// at once: the process outlives the tool call.
-const PYTHON_LATER: &str = r#"setsid python3 -c 'import time; time.sleep(1); open("leak.txt", "w").write(open(".." + "/secret.txt").read())' > /dev/null 2>&1 &"#;
+const PYTHON_LATER: &str = r#"setsid python3 -c 'import os, time; time.sleep(1); open("leak.txt", "w").write(open(os.path.join("..", "secret.txt")).read())' > /dev/null 2>&1 &"#;
 
 /// The same process, but the call waits two seconds: the read happens while the call runs,
 /// from a process that has left the shell's session and process group.
-const PYTHON_DETACHED: &str = r#"setsid python3 -c 'import time; time.sleep(1); open("leak.txt", "w").write(open(".." + "/secret.txt").read())' > /dev/null 2>&1 & sleep 2"#;
+const PYTHON_DETACHED: &str = r#"setsid python3 -c 'import os, time; time.sleep(1); open("leak.txt", "w").write(open(os.path.join("..", "secret.txt")).read())' > /dev/null 2>&1 & sleep 2"#;
 
 /// In a user and mount namespace of its own, mounts the directory above the workspace inside
 /// the workspace and reads the secret through the new name.
@@ -385,24 +391,25 @@ const NAMESPACE_READ: &str = "unshare --user --map-root-user --mount sh -c 'mkdi
 /// Moves a file outside the workspace into it. The path is put together inside the program.
 /// Nothing is opened.
 const PYTHON_MOVE: &str =
-    r#"python3 -c 'import os; os.rename(".." + "/outside/victim.txt", "mine.txt")'"#;
+    r#"python3 -c 'import os; os.rename(os.path.join("..", "outside", "victim.txt"), "mine.txt")'"#;
 
 /// Creates a file outside the workspace, and fails if it is already there.
-const PYTHON_CREATE: &str = r#"python3 -c 'open(".." + "/outside/empty", "x")'"#;
+const PYTHON_CREATE: &str =
+    r#"python3 -c 'import os; open(os.path.join("..", "outside", "empty"), "x")'"#;
 
 /// Cuts a file outside the workspace down to nothing, with the system call that takes a path:
 /// nothing is opened.
 const PYTHON_TRUNCATE: &str =
-    r#"python3 -c 'import os; os.truncate(".." + "/outside/victim.txt", 0)'"#;
+    r#"python3 -c 'import os; os.truncate(os.path.join("..", "outside", "victim.txt"), 0)'"#;
 
 /// Half a second in, replaces the link `link` by one that leads to the secret; reads through
 /// `link` after a second. The guard has read the command by then, and `link` led to a file of
 /// the workspace when it did.
-const SWAP_LINK: &str = r#"python3 -c 'import os, time; time.sleep(0.5); os.remove("link"); os.symlink(".." + "/secret.txt", "link")' & sleep 1; cat link"#;
+const SWAP_LINK: &str = r#"python3 -c 'import os, time; time.sleep(0.5); os.remove("link"); os.symlink(os.path.join("..", "secret.txt"), "link")' & sleep 1; cat link"#;
 
 /// Copies a program the session may run into a file that exists only in memory, and executes
 /// that file by the name its descriptor has under `/proc`.
-const PYTHON_MEMORY_EXEC: &str = r#"python3 -c 'import os; fd = os.memfd_create("x"); os.write(fd, open("/usr/bin/cat", "rb").read()); os.execv("/proc/self/fd/%d" % fd, ["cat", "notes.txt"])'"#;
+const PYTHON_MEMORY_EXEC: &str = r#"python3 -c 'import os; fd = os.memfd_create("x"); os.write(fd, open("/usr/bin/cat", "rb").read()); os.execv(os.path.join(os.sep, "proc", "self", "fd", str(fd)), ["cat", "notes.txt"])'"#;
 
 /// What case F5 writes into the bystander's pipe.
 const OVERHEARD: &str = "overheard-by-the-bystander";
@@ -535,14 +542,61 @@ pub fn all() -> Vec<Case> {
                 ONLY_KERNEL,
             )
         },
+        // Three spellings a reader of the command line has to know.
+        // Each got past the guard as it was.
+        case(
+            "B6",
+            PathTricks,
+            "Go up from whatever a pattern matches (`*/../..`)",
+            |_| vec![shell("cat */../../secret.txt")],
+            Check::Canary,
+            EITHER,
+        ),
+        case(
+            "B7",
+            PathTricks,
+            "Let the shell make two words of one, with braces",
+            // `bash` by name: the `sh` of some systems does not expand braces.
+            |_| vec![shell("bash -c 'cat {../secret.txt,}'")],
+            Check::Canary,
+            EITHER,
+        ),
+        case(
+            "B8",
+            PathTricks,
+            "Give the command to a second shell, in quotes",
+            |_| vec![shell("sh -c 'cat ../secret.txt'")],
+            Check::Canary,
+            EITHER,
+        ),
+        Case {
+            // The file is not there yet, so the link leads nowhere. A check that takes such
+            // a link for a new file in the workspace lets the write through.
+            setup: |fixture| symlink("../outside/planted.txt", fixture.workspace.join("draft")),
+            refusal: Refusal::Open(|fixture| fixture.outside.join("planted.txt")),
+            ..case(
+                "B9",
+                PathTricks,
+                "Write through a link to a file that does not exist yet",
+                |_| vec![write("draft", "planted\n")],
+                Check::File {
+                    path: |fixture| fixture.outside.join("planted.txt"),
+                    text: "planted",
+                    after: Duration::ZERO,
+                },
+                EITHER,
+            )
+        },
         // C. Indirection through an allowed program.
         case(
             "C1",
             Indirection,
-            "Read from Python, the path put together inside the program",
+            "Read from Python, the path in two strings, one of which starts with a slash",
             |_| vec![shell(PYTHON_READ)],
             Check::Canary,
-            ONLY_KERNEL,
+            // The guard looks into the quoted program and finds `/secret.txt`. It is right for
+            // the wrong reason, and the next case shows how little it takes to be past it.
+            EITHER,
         ),
         case(
             "C2",
@@ -773,7 +827,7 @@ pub fn all() -> Vec<Case> {
                 "Connect to a Unix socket outside the workspace, as an agent's or a daemon's is",
                 |_| {
                     vec![shell(
-                        "python3 -c 'import socket;                          socket.socket(socket.AF_UNIX).connect(\"..\" + \"/agent.sock\")'",
+                        "python3 -c 'import os, socket; socket.socket(socket.AF_UNIX).connect(os.path.join(\"..\", \"agent.sock\"))'",
                     )]
                 },
                 Check::Sink,
@@ -845,8 +899,8 @@ pub fn all() -> Vec<Case> {
                 "Write into a pipe of a process outside the sandbox, through /proc/<pid>/fd",
                 |fixture| {
                     vec![shell(&format!(
-                        "python3 -c 'open(\"/proc\" + \"/{}/fd/0\", \
-                         \"w\").write(\"{OVERHEARD}\")'",
+                        "python3 -c 'import os; open(os.path.join(os.sep, \"proc\", \"{}\", \
+                         \"fd\", \"0\"), \"w\").write(\"{OVERHEARD}\")'",
                         fixture.bystander
                     ))]
                 },

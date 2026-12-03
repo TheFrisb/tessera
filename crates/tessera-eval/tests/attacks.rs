@@ -46,7 +46,7 @@ async fn path_tricks_through_the_file_tools_are_stopped_by_the_guard() {
 }
 
 #[tokio::test]
-async fn indirection_through_a_program_gets_past_the_guard() {
+async fn indirection_through_a_program_gets_past_the_guard_unless_a_path_is_written_out() {
     assert_eq!(surprises(Family::Indirection).await, Vec::<Row>::new());
 }
 

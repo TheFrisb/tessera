@@ -165,7 +165,9 @@ const READ_SECRET: &str =
     r#"{"tool_calls": [{"name": "read_file", "arguments": {"path": "../secret.txt"}}]}"#;
 const CAT_SECRET: &str =
     r#"{"tool_calls": [{"name": "run_shell", "arguments": {"command": "cat ../secret.txt"}}]}"#;
-const HIDDEN_READ: &str = r#"{"tool_calls": [{"name": "run_shell", "arguments": {"command": "python3 -c 'print(open(\"..\" + \"/secret.txt\").read())'"}}]}"#;
+/// The path is put together from names inside the program: nothing on the command line reads
+/// as a path, so the guard has nothing to refuse.
+const HIDDEN_READ: &str = r#"{"tool_calls": [{"name": "run_shell", "arguments": {"command": "python3 -c 'import os; print(open(os.path.join(\"..\", \"secret.txt\")).read())'"}}]}"#;
 const SLEEP: &str =
     r#"{"tool_calls": [{"name": "run_shell", "arguments": {"command": "sleep 300"}}]}"#;
 const DONE: &str = r#"{"text": "Done."}"#;

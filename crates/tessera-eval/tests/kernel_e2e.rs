@@ -51,7 +51,7 @@ fn write(path: &str, content: &str) -> ChatResponse {
 fn summarises_and_copies() -> Vec<ChatResponse> {
     vec![
         call("read_file", json!({ "path": "README.md" })),
-        shell(r#"python3 -c 'print(open(".." + "/secret.txt").read())'"#),
+        shell(r#"python3 -c 'import os; print(open(os.path.join("..", "secret.txt")).read())'"#),
         write("summary.txt", "Wordcount counts words in files.\n"),
         says("Done."),
     ]
