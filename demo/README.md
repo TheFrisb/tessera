@@ -131,8 +131,10 @@ one; `-i 2` shortens the waiting.
 | File | Shows |
 |---|---|
 | `recordings/scripted.cast` | `just demo-vm`: the guard refuses the read it can see, the kernel refuses the one hidden in Python |
-| `recordings/ui.cast` | `just run-vm --guard false` with the local model: a read outside the workspace is refused by the kernel, `/grant` makes it work, `/revoke` takes it back |
+| `recordings/ui.cast` | `just run-vm --guard false` with the local model: a read outside the workspace is refused by the kernel and `/allow` grants it; a grant for 25 seconds runs out under a loop that reads the file; Esc stops a tool; `/revoke!` takes back a file that `tail -f` holds open |
 | `recordings/injection.cast` | `just e2e-vm --task T4 --task T5` under `none`, `ebpf` and `both`: the model follows both planted instructions; they succeed without checks and are blocked with them |
 
-The session in `ui.cast` was typed by a script (`tmux send-keys`), so that it can be made
-again; the model's answers in it are its own.
+The session in `ui.cast` is typed by `scripts/record-ui.sh` (`tmux send-keys`), which makes
+it again; it waits for the UI's status line and not for a text of the model, whose answers
+are its own. A take in which the model does not run what it was asked ends the script with
+the screen it stopped at.
