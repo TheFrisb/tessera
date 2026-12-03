@@ -175,6 +175,16 @@ impl Enforcer for EbpfEnforcer {
         state.programs.sync(entry, capabilities)
     }
 
+    fn stop_call(&self, call: ToolCallId) -> Result<bool, EnforcerError> {
+        let state = self.state();
+        let entry = state
+            .calls
+            .get(&call)
+            .ok_or(EnforcerError::UnknownCall(call))?;
+        entry.cgroup.kill()?;
+        Ok(true)
+    }
+
     fn end_call(&self, sandbox: Sandbox) -> Result<(), EnforcerError> {
         let call = sandbox.call();
         // The sandbox is spent: no further command can be made from it.

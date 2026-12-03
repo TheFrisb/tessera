@@ -167,6 +167,7 @@ impl App<'_> {
                 }
             }
             Ok(Line::Revoke(id)) => self.send(Command::Revoke(id)).await,
+            Ok(Line::RevokeAndStop(id)) => self.send(Command::RevokeAndStop(id)).await,
             Ok(Line::Grant { target, rights }) => match self.resources(target, rights).await {
                 Ok(resources) => {
                     for resource in resources {

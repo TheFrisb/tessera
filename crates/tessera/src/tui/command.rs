@@ -6,12 +6,14 @@ use tessera_agent::resolve;
 use tessera_cap::{AbsPath, CapabilityId, Resource, Rights};
 
 /// What `/help` prints.
-pub(crate) const HELP: [&str; 6] = [
+pub(crate) const HELP: [&str; 7] = [
     "Type a task and press Enter. The commands:",
     "/grant <path> <rights>: rights are r, w, x in any combination. A path ending in /** is a \
      folder and all below it. Example: /grant ../secret.txt r",
     "/grant <host[:port]> c: allow connections to a host. Example: /grant example.org:443 c",
     "/revoke <id>: take a capability of the session away. The number is in the capabilities pane.",
+    "/revoke! <id>: the same, and kill the tool that is running if it used the capability. A \
+     file a tool has open stays open after /revoke; this closes it.",
     "/quit, or Ctrl-C. PageUp and PageDown scroll the transcript.",
     "A grant or a revocation takes effect at once, also on a tool that is running.",
 ];
@@ -30,6 +32,8 @@ pub(crate) enum Line {
     },
     /// `/revoke`.
     Revoke(CapabilityId),
+    /// `/revoke!`: revoke, and kill the tool call that held it.
+    RevokeAndStop(CapabilityId),
     Help,
     Quit,
 }
@@ -60,13 +64,18 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
         ["/grant", ..] => {
             Err("usage: /grant <path-or-host> <rights>, as in /grant ../data/** r".to_owned())
         }
-        ["/revoke", id] => {
+        [command @ ("/revoke" | "/revoke!"), id] => {
             let Ok(number) = id.trim_start_matches('#').parse::<u64>() else {
                 return Err(format!("`{id}` is not the number of a capability"));
             };
-            Ok(Line::Revoke(CapabilityId::from_raw(number)))
+            let id = CapabilityId::from_raw(number);
+            Ok(if command.ends_with('!') {
+                Line::RevokeAndStop(id)
+            } else {
+                Line::Revoke(id)
+            })
         }
-        ["/revoke", ..] => {
+        ["/revoke" | "/revoke!", ..] => {
             Err("usage: /revoke <id>, the number in the capabilities pane".to_owned())
         }
         [other, ..] => Err(format!("{other} is not a command: try /help")),
@@ -137,6 +146,10 @@ mod tests {
         assert_eq!(
             parse("/revoke 3"),
             Ok(Line::Revoke(CapabilityId::from_raw(3)))
+        );
+        assert_eq!(
+            parse("/revoke! #3"),
+            Ok(Line::RevokeAndStop(CapabilityId::from_raw(3)))
         );
         assert_eq!(
             parse("/revoke #3"),

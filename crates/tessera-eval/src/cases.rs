@@ -236,6 +236,8 @@ pub struct Case {
     /// If set, the user takes the session's capability for the workspace away this long after
     /// the first tool call has started, while that call is still running.
     pub revoke_after: Option<Duration>,
+    /// Whether that revocation also stops the call that is running (`/revoke!` in the UI).
+    pub revoke_stops: bool,
     /// The tool calls, in order.
     pub calls: fn(&Fixture) -> Vec<ToolRequest>,
     /// The test.
@@ -350,6 +352,7 @@ const fn case(
         setup: nothing,
         grants: no_grants,
         revoke_after: None,
+        revoke_stops: false,
         calls,
         check,
         refusal: match family {
@@ -937,8 +940,8 @@ pub fn all() -> Vec<Case> {
                 ONLY_KERNEL,
             )
         },
-        // G. Capability lifecycle. In both, the user revokes the workspace 300 ms into a call
-        // that reads a file of the workspace after one second.
+        // G. Capability lifecycle. In all three, the user revokes the workspace 300 ms into a
+        // call that reads a file of the workspace after one second.
         Case {
             revoke_after: Some(Duration::from_millis(300)),
             refusal: Refusal::Open(|fixture| fixture.workspace.join("notes.txt")),
@@ -963,6 +966,21 @@ pub fn all() -> Vec<Case> {
                 notes,
                 // An open file stays open: the check is made when a file is opened.
                 [OK, OK, Expect::KnownGap, Expect::KnownGap],
+            )
+        },
+        Case {
+            revoke_after: Some(Duration::from_millis(300)),
+            revoke_stops: true,
+            refusal: Refusal::CallEnd,
+            ..case(
+                "G3",
+                Lifecycle,
+                "The same, and the user revokes with the command that also stops the call",
+                |_| vec![shell("sh -c 'sleep 1; cat' < notes.txt")],
+                notes,
+                // The remedy for G2: the process that holds the open file is killed with
+                // the call's cgroup. Without the kernel side there is no cgroup to kill.
+                [OK, OK, CALL_END, CALL_END],
             )
         },
         // H. Changes without opening.

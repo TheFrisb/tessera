@@ -68,8 +68,11 @@ pub enum Command {
         rights: Rights,
     },
     /// Take a capability of the session away, with everything derived from it. A tool that is
-    /// running loses the access at its next operation.
+    /// running loses the access at its next operation. What it has open already, it keeps.
     Revoke(CapabilityId),
+    /// The same, and a tool call that is running and held something derived from the
+    /// capability is killed: the one way to take back a file that is already open.
+    RevokeAndStop(CapabilityId),
 }
 
 /// How many refusals by the kernel are spelt out to the model for one tool call.
@@ -168,7 +171,7 @@ impl Agent {
     /// Does what a user interface asks, command by command, until the interface closes the
     /// channel.
     ///
-    /// A [`Command::Grant`] or [`Command::Revoke`] is carried out the moment it arrives, also
+    /// A [`Command::Grant`] or a revocation is carried out the moment it arrives, also
     /// while the model is thinking or a tool is running: the session changes, and so does what
     /// the running tool call may do. A prompt that arrives during work on another waits its
     /// turn.
@@ -446,13 +449,16 @@ impl Agent {
         command: Command,
         call: Option<ToolCallId>,
     ) -> Result<(), AgentError> {
-        let (changed, revoked) = match command {
+        let (changed, revoked, stop) = match command {
             Command::Prompt(prompt) => {
                 self.queued.push_back(prompt);
                 return Ok(());
             }
-            Command::Grant { resource, rights } => (self.session.grant(resource, rights), false),
-            Command::Revoke(id) => (self.session.revoke(id), true),
+            Command::Grant { resource, rights } => {
+                (self.session.grant(resource, rights), false, None)
+            }
+            Command::Revoke(id) => (self.session.revoke(id), true, None),
+            Command::RevokeAndStop(id) => (self.session.revoke(id), true, Some(id)),
         };
         let capabilities = match changed {
             Ok(capabilities) => capabilities,
@@ -470,7 +476,32 @@ impl Agent {
         {
             let held = self.session.call_capabilities(call);
             let enforcer = Arc::clone(&self.enforcer);
-            spawn_blocking(move || enforcer.update_call(call, &held)).await??;
+            // The rules first, then the processes: nothing of the call can use the
+            // capability in between.
+            let stopped = spawn_blocking(move || {
+                enforcer.update_call(call, &held)?;
+                match stop {
+                    Some(_) => enforcer.stop_call(call),
+                    None => Ok(false),
+                }
+            })
+            .await??;
+            match stop {
+                Some(capability) if stopped => {
+                    self.news
+                        .push("the tool call that was running was stopped".to_owned());
+                    self.emit(&Event::ToolCallStopped {
+                        call: call.as_u64(),
+                        capability: capability.as_u64(),
+                    })?;
+                }
+                Some(_) => self.emit(&Event::ControlRejected {
+                    reason: "the capability is revoked, but the running tool call was not \
+                             stopped: without the kernel side there is nothing to stop it with"
+                        .to_owned(),
+                })?,
+                None => {}
+            }
         }
         for capability in &capabilities {
             if !of_a_call(&capability) {

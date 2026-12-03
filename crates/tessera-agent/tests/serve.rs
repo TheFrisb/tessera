@@ -410,6 +410,51 @@ async fn a_prompt_that_arrives_during_work_waits_its_turn() {
     );
 }
 
+/// Without the kernel side nothing has a hold on the processes of a call. The command that
+/// revokes and stops still revokes, and says that it stopped nothing.
+#[tokio::test]
+async fn revoking_and_stopping_says_so_when_there_is_nothing_to_stop_the_call_with() {
+    let mut fixture = fixture(vec![shell("sleep 0.5"), say("Done.")]);
+    let sink = Arc::<MemorySink>::clone(&fixture.sink);
+    let (commands, receiver) = mpsc::channel(8);
+
+    let user = async move {
+        commands
+            .send(Command::Prompt("Wait.".to_owned()))
+            .await
+            .unwrap();
+        counted(&sink, "tool_call_started", 1).await;
+        commands
+            .send(Command::RevokeAndStop(CapabilityId::from_raw(1)))
+            .await
+            .unwrap();
+        counted(&sink, "finished", 1).await;
+    };
+    let (served, ()) = tokio::join!(fixture.agent.serve(receiver), user);
+
+    served.unwrap();
+    let events = fixture.sink.events();
+    let rejected: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ControlRejected { reason } => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert!(rejected[0].contains("was not stopped"), "{rejected:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::CapabilityRevoked(_)))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::ToolCallStopped { .. }))
+    );
+}
+
 #[tokio::test]
 async fn the_model_is_told_once_what_the_user_changed() {
     let provider = Arc::new(Listening {

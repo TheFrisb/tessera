@@ -206,6 +206,9 @@ impl State {
                     self.note(format!("stopped at the limit of {turns} turns"));
                 }
             }
+            Event::ToolCallStopped { call, capability } => self.note(format!(
+                "call {call} was stopped: it held what capability #{capability} gave it"
+            )),
             Event::ControlRejected { reason } => self.note(format!("not done: {reason}")),
             Event::Aborted { reason } => {
                 self.busy = Busy::Idle;

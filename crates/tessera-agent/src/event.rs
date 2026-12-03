@@ -116,6 +116,14 @@ pub enum Event {
         /// The model's last words.
         text: Option<String>,
     },
+    /// The user took a capability away and had the tool call that held it killed, so that
+    /// what the call had open is closed too.
+    ToolCallStopped {
+        /// The call.
+        call: u64,
+        /// The capability of the session whose revocation stopped it.
+        capability: u64,
+    },
     /// A change to the session that the user asked for was not made: there is no such
     /// capability, or the rights do not fit the resource.
     ControlRejected {

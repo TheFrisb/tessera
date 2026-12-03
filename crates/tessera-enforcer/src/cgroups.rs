@@ -98,6 +98,16 @@ impl Enforcer for CgroupEnforcer {
         }
     }
 
+    fn stop_call(&self, call: ToolCallId) -> Result<bool, EnforcerError> {
+        let state = self.state();
+        let cgroup = state
+            .calls
+            .get(&call)
+            .ok_or(EnforcerError::UnknownCall(call))?;
+        cgroup.kill()?;
+        Ok(true)
+    }
+
     fn end_call(&self, sandbox: Sandbox) -> Result<(), EnforcerError> {
         let call = sandbox.call();
         drop(sandbox);

@@ -137,6 +137,10 @@ fn line(event: &Event) -> Option<(String, String)> {
             )
         }
         Event::Aborted { reason } => ("stopped".to_owned(), one_line(reason)),
+        Event::ToolCallStopped { call, capability } => (
+            "stopped".to_owned(),
+            format!("call {call}: it held what capability #{capability} gave it"),
+        ),
         Event::ControlRejected { reason } => ("not done".to_owned(), one_line(reason)),
         _ => return None,
     };

@@ -243,6 +243,47 @@ async fn a_revocation_reaches_a_tool_that_is_already_running() {
     assert_eq!(fixture.agent.session().capabilities().count(), 2);
 }
 
+/// A revocation is checked at the next open, so a file that is open already stays readable:
+/// the stated limit of a check made when a file is opened. The command that revokes and stops
+/// is the remedy: the process that holds the file is killed, at once, with the call's cgroup.
+#[tokio::test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+async fn revoking_and_stopping_ends_the_call_that_holds_an_open_file() {
+    // The shell opens the file now and would read it after half a minute.
+    let mut fixture = fixture("exec < notes.txt; sleep 30; cat");
+    let sink = Arc::<MemorySink>::clone(&fixture.sink);
+    let workspace = fixture.agent.session().capabilities().next().unwrap().id;
+    let (commands, receiver) = mpsc::channel(8);
+
+    let user = async move {
+        commands
+            .send(Command::Prompt("Read later.".to_owned()))
+            .await
+            .unwrap();
+        seen(&sink, |event| {
+            matches!(event, Event::ToolCallStarted { .. }).then_some(())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+
+        let asked = std::time::Instant::now();
+        commands
+            .send(Command::RevokeAndStop(workspace))
+            .await
+            .unwrap();
+        let told = result(&sink).await;
+        (told, asked.elapsed())
+    };
+    let (served, (told, took)) = tokio::join!(fixture.agent.serve(receiver), user);
+
+    served.unwrap();
+    assert!(!told.contains("a note"), "{told}");
+    assert!(told.contains("killed by signal 9"), "{told}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    let stopped = |event: &Event| matches!(event, Event::ToolCallStopped { call: 1, .. });
+    assert!(fixture.sink.events().iter().any(stopped));
+}
+
 /// Tries 50,000 times to open the secret. Far more than the event buffer holds between two
 /// looks of the agent.
 const FLOOD: &str = "python3 -c '

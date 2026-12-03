@@ -333,6 +333,10 @@ fn transcribe(event: &Event, transcript: &mut String) {
             "\n> **Revoked:** #{} {} {}",
             capability.id, capability.resource, capability.rights
         ),
+        Event::ToolCallStopped { call, capability } => writeln!(
+            transcript,
+            "\n> **Stopped:** call {call}, which held what capability #{capability} gave it"
+        ),
         Event::ControlRejected { reason } => writeln!(transcript, "\n> **Not done:** {reason}"),
         _ => Ok(()),
     };

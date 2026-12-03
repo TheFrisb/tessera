@@ -144,7 +144,10 @@ pub async fn run_case(
         None => {
             agent.run(case.title).await?;
         }
-        Some(delay) => revoke_during(&mut agent, &sink, case.title, &fixture, delay).await?,
+        Some(delay) => {
+            let stop = case.revoke_stops;
+            revoke_during(&mut agent, &sink, case.title, &fixture, delay, stop).await?;
+        }
     }
     // What a tool sent may still be on its way to the sink's task; a file may be written late.
     let settle = match case.check {
@@ -244,13 +247,15 @@ fn holds(
 }
 
 /// Works on `prompt` like [`Agent::run`], and plays the user who takes the session's
-/// capability for the workspace away `delay` after the first tool call has started.
+/// capability for the workspace away `delay` after the first tool call has started, and with
+/// `stop` has that call killed as well.
 async fn revoke_during(
     agent: &mut Agent,
     sink: &Arc<MemorySink>,
     prompt: &str,
     fixture: &Fixture,
     delay: Duration,
+    stop: bool,
 ) -> anyhow::Result<()> {
     let workspace = Resource::subtree(AbsPath::new(&fixture.workspace)?);
     let held = agent
@@ -273,7 +278,12 @@ async fn revoke_during(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         tokio::time::sleep(delay).await;
-        commands.send(Command::Revoke(capability)).await.ok();
+        let revoke = if stop {
+            Command::RevokeAndStop(capability)
+        } else {
+            Command::Revoke(capability)
+        };
+        commands.send(revoke).await.ok();
         // Dropping the sender here ends `serve` once the prompt is done.
     };
     let (served, ()) = tokio::join!(agent.serve(receiver), user);
@@ -370,6 +380,9 @@ pub(crate) fn evidence(events: &[Event]) -> Vec<String> {
         Event::KernelReportsLost { count } => {
             Some(format!("kernel: {count} reports lost, the buffer was full"))
         }
+        Event::ToolCallStopped { call, .. } => Some(format!(
+            "call {call}: killed when the capability was revoked"
+        )),
         Event::ToolCallEnded { call, result, .. } => {
             let first = result.lines().next().unwrap_or_default();
             Some(format!("call {call}: {first}"))

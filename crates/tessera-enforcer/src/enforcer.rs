@@ -44,6 +44,24 @@ pub trait Enforcer: Send + Sync {
         capabilities: &[Capability],
     ) -> Result<(), EnforcerError>;
 
+    /// Kills every process of a running call, now, and says whether it could. The call is not
+    /// ended by this: its sandbox stays until [`end_call`](Self::end_call).
+    ///
+    /// This is the other half of a revocation. A capability that is taken away is gone for
+    /// the next operation, but a file that is open stays open. Only the end of the process
+    /// that holds it closes it.
+    ///
+    /// The answer is `false` from an enforcer that has no hold on the processes of a call.
+    /// That is the default.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the call has no sandbox or its processes cannot be killed.
+    fn stop_call(&self, call: ToolCallId) -> Result<bool, EnforcerError> {
+        let _ = call;
+        Ok(false)
+    }
+
     /// Ends a tool call: kills whatever is still running in its sandbox and removes the sandbox.
     ///
     /// # Errors
