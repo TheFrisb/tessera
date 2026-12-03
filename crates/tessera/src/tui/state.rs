@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 
 use tessera_agent::{CapabilityRecord, Event, KernelRecord, RefusedBy, Stop};
+use tessera_cap::Rights;
 
 /// How many decisions of the kernel are kept for the kernel pane.
 const KERNEL_KEPT: usize = 500;
@@ -73,6 +74,44 @@ pub(crate) struct Status {
     pub(crate) max_turns: u32,
 }
 
+/// What `/allow` would grant: what the kernel side last refused a tool, in the words of
+/// `/grant`.
+///
+/// This is the approval prompt a kernel hook can offer. A program on a security hook cannot
+/// hold an operation back while a person decides: it must answer at once, so the first
+/// attempt fails. What the user can do is grant it for the next attempt, which a tool that
+/// is still running makes without being started again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Offer {
+    /// A path, or an address and port.
+    pub(crate) target: String,
+    /// The rights the refused operation asked for, as letters.
+    pub(crate) rights: String,
+}
+
+impl Offer {
+    /// What granting would let `record`'s operation through, if a grant can.
+    fn of(record: &KernelRecord) -> Option<Self> {
+        if !record.is_denial() || record.call.is_none() {
+            return None;
+        }
+        if let Some(peer) = &record.peer {
+            return Some(Self {
+                target: peer.clone(),
+                rights: Rights::CONNECT.to_string(),
+            });
+        }
+        // What is neither a file nor an address, a look at another process for one, no
+        // capability covers.
+        let path = record.path.as_ref()?;
+        let rights: Rights = record.rights.parse().ok()?;
+        (!rights.contains(Rights::CONNECT)).then(|| Self {
+            target: path.clone(),
+            rights: record.rights.clone(),
+        })
+    }
+}
+
 /// Everything the screen shows, apart from the input line and the scroll position.
 #[derive(Clone, Debug)]
 pub(crate) struct State {
@@ -83,6 +122,8 @@ pub(crate) struct State {
     pub(crate) call: Vec<CapabilityRecord>,
     /// The kernel's latest decisions, oldest first.
     pub(crate) kernel: VecDeque<KernelRecord>,
+    /// What `/allow` would grant, if the kernel side has refused a tool something.
+    pub(crate) offer: Option<Offer>,
     pub(crate) busy: Busy,
     /// The turn of the current prompt.
     pub(crate) turn: u32,
@@ -99,6 +140,7 @@ impl State {
             session: Vec::new(),
             call: Vec::new(),
             kernel: VecDeque::new(),
+            offer: None,
             busy: Busy::Idle,
             turn: 0,
             status,
@@ -194,6 +236,9 @@ impl State {
                     self.kernel.pop_front();
                 }
                 self.kernel.push_back(record.clone());
+                if let Some(offer) = Offer::of(record) {
+                    self.offer = Some(offer);
+                }
             }
             Event::KernelReportsLost { count } => self.note(format!(
                 "the kernel refused or allowed {count} more operations than the events show: \
@@ -444,5 +489,50 @@ pub(crate) mod tests {
         }
         assert_eq!(state.kernel.len(), KERNEL_KEPT);
         assert_eq!(state.kernel[0].path.as_deref(), Some("/file-20"));
+    }
+
+    #[test]
+    fn the_latest_refusal_is_what_allow_would_grant() {
+        let mut state = state();
+        assert_eq!(state.offer, None);
+
+        state.apply(&refusal(1, "/home/me/secret.txt"));
+        let offered = |state: &State| {
+            let offer = state.offer.clone().unwrap();
+            format!("{} {}", offer.target, offer.rights)
+        };
+        assert_eq!(offered(&state), "/home/me/secret.txt r");
+
+        // A connection is offered by its address; what was allowed, or refused to a process
+        // of no call, or is no file and no address, changes nothing.
+        let Event::Kernel(open) = refusal(1, "/x") else {
+            unreachable!()
+        };
+        state.apply(&Event::Kernel(KernelRecord {
+            hook: "socket_connect",
+            rights: "c".to_owned(),
+            path: None,
+            peer: Some("192.0.2.7:443".to_owned()),
+            ..open.clone()
+        }));
+        assert_eq!(offered(&state), "192.0.2.7:443 c");
+        for unfit in [
+            KernelRecord {
+                verdict: "allow",
+                ..open.clone()
+            },
+            KernelRecord {
+                call: None,
+                ..open.clone()
+            },
+            KernelRecord {
+                hook: "ptrace_access_check",
+                path: None,
+                ..open
+            },
+        ] {
+            state.apply(&Event::Kernel(unfit));
+        }
+        assert_eq!(offered(&state), "192.0.2.7:443 c");
     }
 }

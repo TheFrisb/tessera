@@ -99,6 +99,11 @@ fn draw_kernel(frame: &mut Frame<'_>, state: &State, area: Rect) {
     for record in state.kernel.iter().skip(skipped) {
         lines.extend(kernel_lines(record, width));
     }
+    if let Some(offer) = &state.offer {
+        let text = format!("/allow grants {} on {}", offer.rights, offer.target);
+        let wrapped = wrap(&text, width).into_iter();
+        lines.extend(wrapped.map(|line| Line::styled(line, BOLD)));
+    }
     if lines.is_empty() {
         let text = if state.status.mode.is_some() {
             "Nothing reported yet."

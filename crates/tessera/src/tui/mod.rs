@@ -195,23 +195,42 @@ impl App<'_> {
             }
             Ok(Line::Revoke(id)) => self.send(Command::Revoke(id)).await,
             Ok(Line::RevokeAndStop(id)) => self.send(Command::RevokeAndStop(id)).await,
-            Ok(Line::Grant { target, rights }) => match self.resources(target, rights).await {
-                Ok(resources) => {
-                    for resource in resources {
-                        let grant = Command::Grant { resource, rights };
-                        if self.send(grant).await == Flow::Quit {
-                            return Flow::Quit;
-                        }
+            Ok(Line::Grant { target, rights }) => self.grant(target, rights).await,
+            Ok(Line::Allow) => {
+                // Taken, not read: what was offered is granted once.
+                let offer = self.sink.state().offer.take();
+                match offer.map(|offer| (offer.rights.parse::<Rights>(), offer.target)) {
+                    Some((Ok(rights), target)) => {
+                        self.note(format!("/grant {target} {rights}"));
+                        self.grant(target, rights).await
                     }
-                    Flow::Continue
+                    Some((Err(_), _)) | None => {
+                        self.note("The kernel has refused nothing that /allow could grant.");
+                        Flow::Continue
+                    }
                 }
-                Err(reason) => {
-                    self.note(format!("not done: {reason}"));
-                    Flow::Continue
-                }
-            },
+            }
             Err(reason) => {
                 self.note(reason);
+                Flow::Continue
+            }
+        }
+    }
+
+    /// Carries out a `/grant`.
+    async fn grant(&self, target: String, rights: Rights) -> Flow {
+        match self.resources(target, rights).await {
+            Ok(resources) => {
+                for resource in resources {
+                    let grant = Command::Grant { resource, rights };
+                    if self.send(grant).await == Flow::Quit {
+                        return Flow::Quit;
+                    }
+                }
+                Flow::Continue
+            }
+            Err(reason) => {
+                self.note(format!("not done: {reason}"));
                 Flow::Continue
             }
         }
@@ -366,6 +385,38 @@ mod tests {
         }
         assert_eq!(sent, ["/usr/bin/** rx", "127.0.0.1:8080 c"]);
         assert!(fixture.notes()[0].starts_with("not done: c is for hosts"));
+    }
+
+    #[tokio::test]
+    async fn allow_grants_what_the_kernel_last_refused_and_only_once() {
+        let mut fixture = fixture();
+        let mut app = fixture.app();
+
+        // Nothing was refused yet.
+        enter(&mut app, "/allow").await;
+        fixture
+            .sink
+            .state()
+            .apply(&state::tests::refusal(1, "/usr/bin/env"));
+        enter(&mut app, "/allow").await;
+        enter(&mut app, "/allow").await;
+
+        drop(app);
+        let mut sent = Vec::new();
+        while let Ok(Command::Grant { resource, rights }) = fixture.received.try_recv() {
+            sent.push(format!("{resource} {rights}"));
+        }
+        assert_eq!(sent, ["/usr/bin/env r"]);
+        let notes = fixture.notes();
+        assert!(
+            notes[0].starts_with("The kernel has refused nothing"),
+            "{notes:?}"
+        );
+        assert_eq!(notes[1], "/grant /usr/bin/env r");
+        assert!(
+            notes[2].starts_with("The kernel has refused nothing"),
+            "{notes:?}"
+        );
     }
 
     #[tokio::test]

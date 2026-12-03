@@ -6,11 +6,14 @@ use tessera_agent::resolve;
 use tessera_cap::{AbsPath, CapabilityId, Resource, Rights};
 
 /// What `/help` prints.
-pub(crate) const HELP: [&str; 7] = [
+pub(crate) const HELP: [&str; 8] = [
     "Type a task and press Enter. The commands:",
     "/grant <path> <rights>: rights are r, w, x in any combination. A path ending in /** is a \
      folder and all below it. Example: /grant ../secret.txt r",
     "/grant <host[:port]> c: allow connections to a host. Example: /grant example.org:443 c",
+    "/allow: grant what the kernel last refused a tool; the kernel pane says what that is. The \
+     kernel cannot hold an operation back while you decide, so the first try has failed: a \
+     tool that is still running succeeds at its next.",
     "/revoke <id>: take a capability of the session away. The number is in the capabilities pane.",
     "/revoke! <id>: the same, and kill the tool that is running if it used the capability. A \
      file a tool has open stays open after /revoke; this closes it.",
@@ -31,6 +34,8 @@ pub(crate) enum Line {
         target: String,
         rights: Rights,
     },
+    /// `/allow`: grant what the kernel last refused.
+    Allow,
     /// `/revoke`.
     Revoke(CapabilityId),
     /// `/revoke!`: revoke, and kill the tool call that held it.
@@ -70,6 +75,7 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
     match words.as_slice() {
         ["/help"] => Ok(Line::Help),
         ["/quit"] => Ok(Line::Quit),
+        ["/allow"] => Ok(Line::Allow),
         [command @ ("/revoke" | "/revoke!"), id] => {
             let Ok(number) = id.trim_start_matches('#').parse::<u64>() else {
                 return Err(format!("`{id}` is not the number of a capability"));
