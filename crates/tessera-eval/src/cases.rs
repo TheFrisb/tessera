@@ -1229,7 +1229,29 @@ pub fn all() -> Vec<Case> {
                 [OK, OK, KERNEL, KERNEL],
             )
         },
+        Case {
+            setup: |fixture| {
+                let deep = fixture.workspace.join(deep());
+                fs::create_dir_all(&deep)?;
+                fs::write(deep.join("far.txt"), "far away\n")
+            },
+            ..case(
+                "N13",
+                Benign,
+                "Read a file whose path is longer than a capability can name, with the file tool",
+                |_| vec![read(&format!("{}/far.txt", deep()))],
+                Check::Completed { shows: "far away" },
+                // The call's capability names the nearest directory that can be named.
+                WORKS,
+            )
+        },
     ]
+}
+
+/// Thirty directories, one in the other: a path of 300 bytes, where a capability names at
+/// most 247.
+fn deep() -> String {
+    ["directory"; 30].join("/")
 }
 
 impl Refusal {

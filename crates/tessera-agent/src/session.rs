@@ -83,6 +83,10 @@ impl Session {
     /// that file and those rights, and a call that needs one connection gets that address and
     /// port, if the session covers them; if it does not, nothing is derived, and the kernel
     /// will refuse the access. A shell command gets everything the session holds.
+    ///
+    /// A file whose path is longer than a capability can name ([`AbsPath::MAX_LEN`]) is given
+    /// as the nearest directory above it that can be named, with all below it: see
+    /// [`nameable`].
     pub(crate) fn begin_call(
         &mut self,
         call: ToolCallId,
@@ -101,9 +105,7 @@ impl Session {
         }
         // The one thing the call is about, if it is about one thing.
         let wanted = match needs {
-            Needs::File { path, rights } => AbsPath::new(path)
-                .ok()
-                .map(|path| (Resource::exact(path), *rights)),
+            Needs::File { path, rights } => nameable(path).map(|resource| (resource, *rights)),
             Needs::Connect { addr, port } => Some((
                 Resource::Net {
                     addr: *addr,
@@ -179,6 +181,29 @@ impl Session {
         }
         self.runtime.retain(|runtime| *runtime != id);
         self.store.revoke(id)
+    }
+}
+
+/// What a call that is about the one file at `path` is given a capability on.
+///
+/// Normally the file itself. A capability names a path of at most [`AbsPath::MAX_LEN`] bytes,
+/// because that is what a key of the kernel side's table holds, and a file deep in a project
+/// can lie beyond that. Such a file is covered by a rule for a directory above it, which is
+/// how the session's own grant covers it. So the call gets the nearest directory whose path
+/// fits, and everything below it: more than the one file, but the least that can be said,
+/// and never more than the session holds, since the session's grant is a directory at or
+/// above that one.
+///
+/// `None` for a path no capability could name at all: a relative one.
+fn nameable(path: &Path) -> Option<Resource> {
+    match AbsPath::new(path) {
+        Ok(path) => Some(Resource::exact(path)),
+        Err(CapError::PathTooLong { .. }) => path
+            .ancestors()
+            .skip(1)
+            .find_map(|directory| AbsPath::new(directory).ok())
+            .map(Resource::subtree),
+        Err(_) => None,
     }
 }
 
@@ -295,6 +320,44 @@ mod tests {
             assert_eq!(shown(&capabilities), ["/usr/** rx"], "{needs:?}");
             session.end_call(CALL);
         }
+    }
+
+    /// Once, for such a path nothing was derived,
+    /// the kernel refused the file tool, and the model was told that no capability covers a
+    /// file that the session does cover.
+    #[test]
+    fn a_path_too_long_to_name_is_given_as_the_nearest_directory_that_fits() {
+        let mut session = session();
+        let deep = format!("/work/{}", ["directory"; 30].join("/"));
+        let path = PathBuf::from(format!("{deep}/notes.txt"));
+        assert!(path.as_os_str().len() > AbsPath::MAX_LEN);
+        let needs = Needs::File {
+            path: path.clone(),
+            rights: Rights::READ,
+        };
+
+        let capabilities = session.begin_call(CALL, &needs).unwrap();
+
+        let [_, derived] = capabilities.as_slice() else {
+            unreachable!("the runtime capability and one more: {capabilities:?}");
+        };
+        let Resource::File { path: named, .. } = &derived.resource else {
+            unreachable!("a path: {derived:?}");
+        };
+        // The longest directory above the file that a capability can name, and all below it.
+        assert!(derived.resource.to_string().ends_with("/**"), "{derived:?}");
+        assert!(path.starts_with(named.as_path()));
+        assert!(named.as_path().as_os_str().len() + "/directory".len() > AbsPath::MAX_LEN);
+        assert_eq!(derived.rights, Rights::READ);
+        session.end_call(CALL);
+
+        // Outside what the session holds, the length changes nothing: nothing is derived.
+        let outside = Needs::File {
+            path: format!("/etc/{}/x", ["directory"; 30].join("/")).into(),
+            rights: Rights::READ,
+        };
+        let capabilities = session.begin_call(CALL, &outside).unwrap();
+        assert_eq!(shown(&capabilities), ["/usr/** rx"]);
     }
 
     #[test]
