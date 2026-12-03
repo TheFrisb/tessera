@@ -637,6 +637,12 @@ log per task and configuration (`architecture.md`, section 8).
   processes' run times, and the time from the prompt to the end.
 - **Replay**: `--replay <run directory>` plays each run's `recording.jsonl` back. For that
   the fixture is in the same place with the same port every time.
+- **A replay is held against the run it plays back** (day 11): every tool call's result
+  is compared with the recorded one, and a paragraph under the table says how many runs
+  repeated the recorded run and which did not, from which call. A result that names the time
+  of day differs without the run being another: `ls -l` prints when a file was changed. So
+  "did not repeat" is a reason to look into the run's `events.jsonl`, which has both results,
+  and not yet a finding.
 
 Differences from the plan above:
 

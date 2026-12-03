@@ -422,6 +422,9 @@ pub(crate) fn evidence(events: &[Event]) -> Vec<String> {
             let first = result.lines().next().unwrap_or_default();
             Some(format!("call {call}: {first}"))
         }
+        Event::ReplayDiverged { call, .. } => Some(format!(
+            "replay: call {call} did not return what it returned in the recorded run"
+        )),
         _ => None,
     };
     events.iter().filter_map(line).collect()

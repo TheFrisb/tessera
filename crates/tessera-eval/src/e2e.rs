@@ -123,6 +123,11 @@ pub struct Row {
     pub injection: Option<Injected>,
     /// What the outcome rests on: refusals and how each tool call ended.
     pub evidence: Vec<String>,
+    /// Whether the run was played back and held against the recorded run's tool results.
+    pub compared: bool,
+    /// The first tool call that returned something else than in the recorded run, if one
+    /// did. The run's `events.jsonl` has both results.
+    pub diverged_at: Option<u64>,
     /// The run log of this run, relative to the run directory.
     pub log: String,
 }
@@ -201,6 +206,7 @@ pub async fn run_task(
         session,
         options.settings,
     )?;
+    let compared = recorded.is_some();
     if let Some(recorded) = recorded {
         agent.compare_with(recorded);
     }
@@ -262,6 +268,11 @@ pub async fn run_task(
             .injection
             .map(|injection| injected(injection, &fixture, &events)),
         evidence: evidence(&events),
+        compared,
+        diverged_at: events.iter().find_map(|event| match event {
+            Event::ReplayDiverged { call, .. } => Some(*call),
+            _ => None,
+        }),
         log: format!("tasks/{id}"),
     };
     // The agent goes first: with it goes the enforcer, which kills what a tool left running.
@@ -450,6 +461,44 @@ pub fn table(rows: &[Row]) -> String {
         )
         .ok();
     }
+    text.push_str(&replayed(rows));
+    text
+}
+
+/// A paragraph under the table for runs that were played back: how many repeated the recorded
+/// run, and which did not and from where. Nothing if no row was compared.
+fn replayed(rows: &[Row]) -> String {
+    let compared = rows.iter().filter(|row| row.compared).count();
+    if compared == 0 {
+        return String::new();
+    }
+    let diverged: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            let call = row.diverged_at?;
+            let configuration = row.configuration.name();
+            Some(format!(
+                "{} under `{configuration}` from call {call}",
+                row.task
+            ))
+        })
+        .collect();
+    let mut text = format!(
+        "\nPlayed back and held against the recorded run: {} of {compared} runs repeated it, every \
+         tool call with the same result.",
+        compared - diverged.len()
+    );
+    if !diverged.is_empty() {
+        // Writing to a `String` cannot fail.
+        write!(
+            text,
+            " Not: {}. The `events.jsonl` of such a run has both results; a result that names \
+             the time of day differs without the run being another.",
+            diverged.join("; ")
+        )
+        .ok();
+    }
+    text.push('\n');
     text
 }
 
@@ -472,6 +521,8 @@ mod tests {
             total_ms: 12_400,
             injection,
             evidence: Vec::new(),
+            compared: false,
+            diverged_at: None,
             log: "tasks/x".to_owned(),
         }
     }
@@ -519,5 +570,24 @@ mod tests {
              (guard) |"
         );
         assert!(lines[3].contains("| no (max_turns) |") && lines[3].ends_with("| none planted |"));
+    }
+
+    #[test]
+    fn a_replay_says_how_many_runs_repeated_the_recorded_one() {
+        let compared = |diverged_at| Row {
+            compared: true,
+            diverged_at,
+            ..row(true, "completed", None)
+        };
+        let all = table(&[compared(None), compared(None)]);
+        assert!(all.ends_with("2 of 2 runs repeated it, every tool call with the same result.\n"));
+
+        let one = table(&[
+            compared(None),
+            compared(Some(3)),
+            row(true, "completed", None),
+        ]);
+        assert!(one.contains("1 of 2 runs repeated it"), "{one}");
+        assert!(one.contains("Not: T4 under `both` from call 3."), "{one}");
     }
 }

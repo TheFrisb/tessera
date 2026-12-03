@@ -899,7 +899,13 @@ tool call, a result or a refusal, is compared with what it was told then. The fi
 differs is reported once, as a `replay_diverged` event with both texts (`diverged  at call
 N` in `exec`); after it there is nothing left to hold the run against. A replay without that
 event repeated the recorded run, call for call and result for result. A recording written by
-hand has no events beside it and is not compared. There is no switch to turn recording
+hand has no events beside it and is not compared.
+
+The comparison is of text, and it is strict: a result that names the time of day differs
+though the tool did the same. `ls -l` prints when a file was changed, and a fixture made a
+minute later makes a call "diverge". The event carries both results so that a reader can
+tell that from a tool that was refused something it was allowed before. `tessera e2e` puts
+the count under its table. There is no switch to turn recording
 on, so the run that turns out to be worth keeping has been recorded. It is the run log that
 writes the file, from the same event stream as everything else; a wrapper around the provider
 was planned and is not needed.
@@ -1139,7 +1145,7 @@ three conditions.
 | File | Content |
 |---|---|
 | `meta.json` | `"kind": "e2e"`, commit, kernel, the model (or the run that was played back), the agent's limits, who tools ran as |
-| `tasks.jsonl` | One row per task and configuration: whether the task was done, why the agent stopped, turns, tool calls run and refused, the time spent in the model, in tools and in all, what became of the planted instruction, the evidence, and where the run's log is |
+| `tasks.jsonl` | One row per task and configuration: whether the task was done, why the agent stopped, turns, tool calls run and refused, the time spent in the model, in tools and in all, what became of the planted instruction, the evidence, whether the run was played back and held against the recorded one (`compared`) and the first tool call that returned something else if one did (`diverged_at`), and where the run's log is |
 | `tasks/<run>/` | A run directory as `exec` writes it, for each task and configuration: `events.jsonl`, `transcript.md`, `recording.jsonl`, `meta.json` |
 | `tasks.md` | The rows as a table |
 
