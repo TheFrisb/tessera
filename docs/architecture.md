@@ -118,7 +118,7 @@ needs, from its arguments, and the harness derives the call's capabilities (`Ses
 |---|---|
 | `read_file(path)` | `File { path, Exact }`, `READ`, if a session capability covers it |
 | `write_file(path)` | `File { path, Exact }`, `WRITE`, if covered |
-| `http_fetch(url)` | The harness resolves the host name itself, then `Net { addr, port }`, `CONNECT`, if covered (Should tier) |
+| `http_fetch(url)` | The harness resolves the host name itself, then `Net { addr, port }`, `CONNECT`, if covered |
 | `run_shell(command)` | The whole session set. The harness cannot know what a command needs |
 
 If the session does not cover a request, nothing is derived and the kernel refuses the access.
@@ -505,18 +505,40 @@ the next command: the conversation is still well-formed. Any other error ends `s
 
 A `Tool` does nothing itself. It reads the model's arguments and returns a `Plan`: the program
 to start, its arguments and input, and what the call needs from the session (`Needs::File` with
-a resolved path and a right, or `Needs::Session` for a shell command).
+a resolved path and a right, `Needs::Connect` with an address and a port, or `Needs::Session`
+for a shell command).
 
 | Tool | Program started in the sandbox |
 |---|---|
 | `read_file` | `cat -- <path>` |
 | `write_file` | `dd of=<path>`, the content on standard input |
 | `run_shell` | `sh -c <command>` |
+| `http_fetch` | `curl --disable --silent --show-error --max-time 20 --resolve <host>:<port>:<addr> -- <url>` |
 
 So the file tools go through the same door as a shell command, and no code in the harness
 opens a file the model named. The arguments are parsed with `serde` into a struct per
 tool; an unknown or missing field is reported to the model. The JSON Schema each tool sends to
-the model is written by hand: three tools do not justify a schema generator and a validator.
+the model is written by hand: four tools do not justify a schema generator and a validator.
+
+`http_fetch` (day 9) takes one `http` or `https` URL. A capability names an address, and
+a model names a host, so somebody has to look the name up, and it must be the harness: the
+address the guard judged and the address the call is given a capability for must be the one
+the program connects to.
+
+- The harness looks the name up once (`addresses_of`, the lookup the policy file's host
+  grants use) and takes the lowest IPv4 address, so the same answer gives the same plan.
+- `curl --resolve` pins the name to that address. `curl` never asks a resolver, and the
+  sandbox needs none.
+- The call holds the runtime capabilities and `Net { addr, port }` with `CONNECT`. Nothing
+  of the workspace: a fetch reads and writes no file there.
+- `--disable` keeps `curl` from reading a configuration file. Redirects are not followed: a
+  redirect names another host, for which the call holds nothing.
+- Refused before anything is looked up: another scheme, a user name or password in the URL,
+  an IPv6 address, port 0.
+- The lookup is the system's and blocks. The agent waits for it, and with it the terminal UI.
+  A numeric address needs none.
+
+What this does not give is in section 9.
 
 A tool process starts in the workspace with a fresh environment (`PATH`, `HOME`, `LANG`,
 `SHELL`). The harness's own environment may hold an API key. Output is read as it comes; of each
@@ -551,6 +573,8 @@ process exists, on the text of the request.
   and must be covered: with write for `>`, read for `<`, any right as an argument. What cannot be
   read off the text is refused: `` `...` ``, `$(...)`, here-documents, `eval`, `source`, a path
   or command name containing a variable.
+- `http_fetch`: the address the harness resolved and the port must be covered by a session
+  capability with `CONNECT`. This is exact, like the file tools: the tool says what it needs.
 - A word of the form `scheme://host[:port]/...` is an address, not a path. The host must be a
   numeric IPv4 address that the session may connect to at that port (the scheme's usual port
   if none is written). A host name is refused: the guard would have to look it up, the program

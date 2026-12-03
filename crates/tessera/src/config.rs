@@ -27,13 +27,13 @@
 
 use std::{
     fs,
-    net::{Ipv4Addr, SocketAddr, ToSocketAddrs as _},
     path::{Path, PathBuf},
 };
 
 use anyhow::Context as _;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
+use tessera_agent::addresses_of;
 use tessera_cap::{AbsPath, Grant, Policy};
 
 /// The content of a configuration file.
@@ -187,22 +187,6 @@ pub(crate) fn load_policy(path: &Path) -> anyhow::Result<(AbsPath, Vec<Grant>)> 
         .grants(&workspace, &mut addresses_of)
         .with_context(invalid)?;
     Ok((workspace, grants))
-}
-
-/// The IPv4 addresses of a host name. None if the name cannot be looked up.
-pub(crate) fn addresses_of(host: &str) -> Vec<Ipv4Addr> {
-    let Ok(addresses) = (host, 0).to_socket_addrs() else {
-        return Vec::new();
-    };
-    let mut found: Vec<Ipv4Addr> = addresses
-        .filter_map(|address| match address {
-            SocketAddr::V4(address) => Some(*address.ip()),
-            SocketAddr::V6(_) => None,
-        })
-        .collect();
-    found.sort_unstable();
-    found.dedup();
-    found
 }
 
 #[cfg(test)]

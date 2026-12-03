@@ -80,9 +80,9 @@ impl Session {
     /// Derives the capabilities of a tool call and returns them.
     ///
     /// Every call gets the runtime capabilities. Beyond that, a call that needs one file gets
-    /// that file and those rights, if the session covers them; if it does not, nothing is
-    /// derived, and the kernel will refuse the access. A shell command gets everything the
-    /// session holds.
+    /// that file and those rights, and a call that needs one connection gets that address and
+    /// port, if the session covers them; if it does not, nothing is derived, and the kernel
+    /// will refuse the access. A shell command gets everything the session holds.
     pub(crate) fn begin_call(
         &mut self,
         call: ToolCallId,
@@ -99,15 +99,26 @@ impl Session {
                     .attenuate(capability.id, holder, resource, capability.rights)?;
             }
         }
-        if let Needs::File { path, rights } = needs
-            && let Ok(path) = AbsPath::new(path)
-        {
-            let file = Resource::exact(path);
+        // The one thing the call is about, if it is about one thing.
+        let wanted = match needs {
+            Needs::File { path, rights } => AbsPath::new(path)
+                .ok()
+                .map(|path| (Resource::exact(path), *rights)),
+            Needs::Connect { addr, port } => Some((
+                Resource::Net {
+                    addr: *addr,
+                    port: Some(*port),
+                },
+                Rights::CONNECT,
+            )),
+            Needs::Session { .. } => None,
+        };
+        if let Some((resource, rights)) = wanted {
             let parent = session.iter().find(|capability| {
-                capability.resource.covers(&file) && capability.rights.contains(*rights)
+                capability.resource.covers(&resource) && capability.rights.contains(rights)
             });
             if let Some(parent) = parent {
-                self.store.attenuate(parent.id, holder, file, *rights)?;
+                self.store.attenuate(parent.id, holder, resource, rights)?;
             }
         }
         Ok(self.store.held_by(holder).cloned().collect())
@@ -196,6 +207,46 @@ mod tests {
             grant(subtree("/data"), Rights::READ, false),
         ];
         Session::new(&AbsPath::new("/work").unwrap(), &grants).unwrap()
+    }
+
+    fn endpoint(addr: [u8; 4], port: Option<u16>) -> Resource {
+        Resource::Net {
+            addr: addr.into(),
+            port,
+        }
+    }
+
+    #[test]
+    fn a_fetch_gets_the_runtime_and_its_one_endpoint() {
+        let grants = [
+            grant(subtree("/usr"), Rights::READ | Rights::EXEC, true),
+            grant(subtree("/work"), Rights::READ | Rights::WRITE, false),
+            // Every port of one host, and one port of another.
+            grant(endpoint([192, 0, 2, 1], None), Rights::CONNECT, false),
+            grant(endpoint([192, 0, 2, 2], Some(443)), Rights::CONNECT, false),
+        ];
+        let mut session = Session::new(&AbsPath::new("/work").unwrap(), &grants).unwrap();
+        let mut derived = |addr: [u8; 4], port| {
+            let needs = Needs::Connect {
+                addr: addr.into(),
+                port,
+            };
+            let capabilities = session.begin_call(CALL, &needs).unwrap();
+            session.end_call(CALL);
+            shown(&capabilities)
+        };
+
+        // The call gets the one port it asked for, not all the session has, and no files.
+        assert_eq!(
+            derived([192, 0, 2, 1], 8080),
+            ["/usr/** rx", "192.0.2.1:8080 c"]
+        );
+        assert_eq!(
+            derived([192, 0, 2, 2], 443),
+            ["/usr/** rx", "192.0.2.2:443 c"]
+        );
+        assert_eq!(derived([192, 0, 2, 2], 80), ["/usr/** rx"]);
+        assert_eq!(derived([192, 0, 2, 3], 443), ["/usr/** rx"]);
     }
 
     fn shown(capabilities: &[Capability]) -> Vec<String> {

@@ -17,7 +17,7 @@ use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyM
 use futures::StreamExt as _;
 use ratatui::{DefaultTerminal, widgets::Block};
 use ratatui_textarea::TextArea;
-use tessera_agent::Command;
+use tessera_agent::{Command, addresses_of};
 use tessera_cap::{Resource, Rights, parse_host};
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -34,7 +34,6 @@ pub(crate) use self::{
     sink::UiSink,
     state::{Busy, State, Status},
 };
-use crate::config::addresses_of;
 
 /// How often the spinner turns.
 const TICK: Duration = Duration::from_millis(100);

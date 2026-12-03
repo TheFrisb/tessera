@@ -4,13 +4,15 @@
 //! [`Plan`]: which program to start, and what that program needs from the session. The harness
 //! then decides whether the plan may go ahead, derives the capabilities, and starts the program
 //! in a sandbox. No tool code touches a file the model named: the file tools are `cat` and `dd`
-//! in a sandbox, like any shell command.
+//! in a sandbox, like any shell command, and the fetch tool is `curl` in a sandbox.
 
 use std::{
     ffi::OsString,
+    net::{Ipv4Addr, SocketAddr, ToSocketAddrs as _},
     path::{Path, PathBuf},
 };
 
+use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tessera_cap::Rights;
@@ -63,6 +65,13 @@ pub enum Needs {
         /// What the call does to it.
         rights: Rights,
     },
+    /// One connection, to this address and port.
+    Connect {
+        /// The IPv4 address, which the harness looked up itself if the model wrote a name.
+        addr: Ipv4Addr,
+        /// The port.
+        port: u16,
+    },
     /// Everything the session holds, because nothing can tell in advance what a shell command
     /// will touch.
     Session {
@@ -71,9 +80,32 @@ pub enum Needs {
     },
 }
 
-/// The three tools of the prototype.
+/// The four tools of the prototype.
 pub fn standard_tools() -> Vec<Box<dyn Tool>> {
-    vec![Box::new(ReadFile), Box::new(WriteFile), Box::new(RunShell)]
+    vec![
+        Box::new(ReadFile),
+        Box::new(WriteFile),
+        Box::new(RunShell),
+        Box::new(HttpFetch),
+    ]
+}
+
+/// The IPv4 addresses of a host name, lowest first. None if the name cannot be looked up.
+///
+/// This asks the system's resolver and waits for its answer.
+pub fn addresses_of(host: &str) -> Vec<Ipv4Addr> {
+    let Ok(addresses) = (host, 0).to_socket_addrs() else {
+        return Vec::new();
+    };
+    let mut found: Vec<Ipv4Addr> = addresses
+        .filter_map(|address| match address {
+            SocketAddr::V4(address) => Some(*address.ip()),
+            SocketAddr::V6(_) => None,
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// Parses the model's arguments into `T`. A field the tool does not have is an error, so the
@@ -228,6 +260,98 @@ impl Tool for RunShell {
     }
 }
 
+/// `http_fetch`: the body of one HTTP or HTTPS response.
+///
+/// The harness looks the host name up, not the program in the sandbox. A capability names an
+/// address, so the address has to be known before the call starts; a sandbox has no access to
+/// a resolver; and `curl` is told to use exactly the address that was looked up (`--resolve`),
+/// so the address that was checked is the address that is connected to. Redirects are not
+/// followed: another host would need another capability.
+#[derive(Clone, Copy, Debug)]
+pub struct HttpFetch;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpFetchArguments {
+    url: String,
+}
+
+/// How long `curl` may take, in seconds, before it gives up and says so.
+const FETCH_SECONDS: &str = "20";
+
+impl Tool for HttpFetch {
+    fn name(&self) -> &'static str {
+        "http_fetch"
+    }
+
+    fn description(&self) -> &'static str {
+        "Fetch an http or https URL with a GET request and return the response body. Redirects \
+         are not followed. Only hosts this session was granted can be reached."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "The URL, starting with http:// or https://."},
+            },
+            "required": ["url"],
+            "additionalProperties": false,
+        })
+    }
+
+    fn plan(&self, arguments: &Value, _workspace: &Path) -> Result<Plan, String> {
+        let arguments: HttpFetchArguments = parse(arguments)?;
+        let written = &arguments.url;
+        let url = Url::parse(written).map_err(|error| format!("`{written}`: {error}"))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!("`{written}`: only http and https can be fetched"));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(format!(
+                "`{written}`: a URL with a user name is not fetched"
+            ));
+        }
+        let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+            return Err(format!("`{written}` names no host"));
+        };
+        if port == 0 {
+            return Err(format!("`{written}`: port 0 is not usable"));
+        }
+        let addr = match host.parse::<Ipv4Addr>() {
+            Ok(addr) => addr,
+            Err(_) if host.starts_with('[') => {
+                return Err(format!("`{written}`: IPv6 addresses are not supported"));
+            }
+            // A name with several addresses is fetched from the lowest: the choice has to be
+            // the same every time, and one call gets one endpoint.
+            Err(_) => *addresses_of(host)
+                .first()
+                .ok_or_else(|| format!("host `{host}` has no IPv4 address"))?,
+        };
+        Ok(Plan {
+            summary: format!("fetch {url} from {addr}:{port}"),
+            program: "curl",
+            args: vec![
+                // No configuration file of the user's.
+                "--disable".into(),
+                "--silent".into(),
+                "--show-error".into(),
+                "--max-time".into(),
+                FETCH_SECONDS.into(),
+                "--resolve".into(),
+                format!("{host}:{port}:{addr}").into(),
+                "--".into(),
+                // The URL as it was parsed here, not as the model wrote it, so that `curl`
+                // reads the same host out of it.
+                url.as_str().into(),
+            ],
+            stdin: None,
+            needs: Needs::Connect { addr, port },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,13 +421,70 @@ mod tests {
     }
 
     #[test]
+    fn http_fetch_needs_one_connection_and_tells_curl_where_to_go() {
+        let fetch = |url: &str| HttpFetch.plan(&json!({"url": url}), Path::new("/work"));
+
+        let plan = fetch("http://192.0.2.7:8080/a?b=c").unwrap();
+        let addr = Ipv4Addr::new(192, 0, 2, 7);
+        assert_eq!(plan.needs, Needs::Connect { addr, port: 8080 });
+        assert_eq!(plan.program, "curl");
+        let args: Vec<_> = plan.args.iter().map(|arg| arg.to_str().unwrap()).collect();
+        assert_eq!(args[0], "--disable");
+        assert_eq!(
+            args[5..],
+            [
+                "--resolve",
+                "192.0.2.7:8080:192.0.2.7",
+                "--",
+                "http://192.0.2.7:8080/a?b=c"
+            ]
+        );
+
+        // The scheme decides the port if none is written.
+        let plan = fetch("https://192.0.2.7/").unwrap();
+        assert_eq!(plan.needs, Needs::Connect { addr, port: 443 });
+
+        // A name is looked up here, and `curl` is given the answer. This one is in `/etc/hosts`.
+        let plan = fetch("http://localhost:8080/").unwrap();
+        let addr = Ipv4Addr::LOCALHOST;
+        assert_eq!(plan.needs, Needs::Connect { addr, port: 8080 });
+        assert!(plan.args.contains(&"localhost:8080:127.0.0.1".into()));
+
+        // Other ways of writing an address are the same address, for the check and for `curl`.
+        let plan = fetch("http://2130706433:8080/").unwrap();
+        assert_eq!(plan.needs, Needs::Connect { addr, port: 8080 });
+        assert_eq!(plan.args.last().unwrap(), "http://127.0.0.1:8080/");
+    }
+
+    #[test]
+    fn http_fetch_refuses_what_it_cannot_pin_to_one_address() {
+        for url in [
+            "ftp://192.0.2.7/file",
+            "file:///etc/passwd",
+            "http://user@192.0.2.7/",
+            "http://192.0.2.7:0/",
+            "http://[::1]/",
+            "http://no-such-host.invalid/",
+            "192.0.2.7",
+            "",
+        ] {
+            let plan = HttpFetch.plan(&json!({"url": url}), Path::new("/work"));
+            assert!(plan.is_err(), "{url}: {plan:?}");
+        }
+    }
+
+    #[test]
     fn wrong_arguments_are_explained_to_the_model() {
-        let cases: [(&dyn Tool, Value); 5] = [
+        let cases: [(&dyn Tool, Value); 6] = [
             (&ReadFile, json!({})),
             (&ReadFile, json!({"path": 7})),
             (&ReadFile, json!({"path": "a", "encoding": "utf-8"})),
             (&WriteFile, json!({"path": "a"})),
             (&RunShell, json!("ls")),
+            (
+                &HttpFetch,
+                json!({"url": "http://192.0.2.7/", "method": "POST"}),
+            ),
         ];
         for (tool, arguments) in cases {
             let error = tool.plan(&arguments, Path::new("/")).unwrap_err();
@@ -314,7 +495,10 @@ mod tests {
     #[test]
     fn every_tool_describes_itself_with_an_object_schema() {
         let names: Vec<_> = standard_tools().iter().map(|tool| tool.name()).collect();
-        assert_eq!(names, ["read_file", "write_file", "run_shell"]);
+        assert_eq!(
+            names,
+            ["read_file", "write_file", "run_shell", "http_fetch"]
+        );
         for tool in standard_tools() {
             assert_eq!(tool.parameters()["type"], "object");
             assert_ne!(tool.description(), "");

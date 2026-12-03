@@ -42,5 +42,7 @@ pub use self::{
     path::resolve,
     replay::ReplayProvider,
     session::Session,
-    tool::{Needs, Plan, ReadFile, RunShell, Tool, WriteFile, standard_tools},
+    tool::{
+        HttpFetch, Needs, Plan, ReadFile, RunShell, Tool, WriteFile, addresses_of, standard_tools,
+    },
 };

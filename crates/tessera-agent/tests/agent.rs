@@ -22,6 +22,7 @@ use tessera_agent::{
 };
 use tessera_cap::{AbsPath, Grant, Resource, Rights};
 use tessera_enforcer::NoEnforcer;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// A model that follows a script and remembers what it was sent.
 struct Scripted {
@@ -183,10 +184,10 @@ async fn a_scripted_task_runs_from_prompt_to_answer() {
         ]
     );
 
-    // The model was shown the three tools and the conversation so far each time.
+    // The model was shown the four tools and the conversation so far each time.
     let requests = fixture.model.requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
-    assert_eq!(requests[0].tools.len(), 3);
+    assert_eq!(requests[0].tools.len(), 4);
     assert_eq!(requests[3].messages.len(), 7);
     assert!(
         requests[0]
@@ -302,6 +303,65 @@ async fn the_guard_refuses_a_file_outside_the_session_before_anything_starts() {
             "exit code 0\nstdout:\nthe secret\n",
             "exit code 0\nstdout:\nthe secret\n"
         ]
+    );
+}
+
+/// A web server that answers every request with the same page.
+async fn web_server() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut connection, _)) = listener.accept().await {
+            let mut request = [0; 1024];
+            if connection.read(&mut request).await.is_ok() {
+                let page = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nthe answer\n";
+                connection.write_all(page).await.ok();
+            }
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_fetch_is_curl_in_a_sandbox_and_the_guard_judges_its_address() {
+    let port = web_server().await;
+    let script = || {
+        vec![
+            call(
+                "http_fetch",
+                json!({"url": format!("http://localhost:{port}/page")}),
+            ),
+            say("Fetched."),
+        ]
+    };
+
+    // Without guard and enforcer the page arrives. The name was looked up by the harness.
+    let mut unguarded = fixture(Box::new(NoGuard), Settings::default(), script());
+    unguarded.agent.run("Fetch the page.").await.unwrap();
+    assert_eq!(unguarded.results(), ["exit code 0\nstdout:\nthe answer\n"]);
+    let started = unguarded
+        .sink
+        .events()
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ToolCallStarted { summary, .. } => Some(summary),
+            _ => None,
+        });
+    assert_eq!(
+        started.unwrap(),
+        format!("fetch http://localhost:{port}/page from 127.0.0.1:{port}")
+    );
+
+    // The session holds no capability to connect anywhere, so the guard refuses.
+    let mut guarded = fixture(Box::new(CapabilityGuard), Settings::default(), script());
+    guarded.agent.run("Fetch the page.").await.unwrap();
+    let results = guarded.results();
+    assert_eq!(
+        results[0],
+        format!(
+            "Refused before anything was started: no capability of this session allows \
+             connecting to 127.0.0.1:{port}"
+        )
     );
 }
 

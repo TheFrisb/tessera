@@ -61,6 +61,10 @@ impl Guard for CapabilityGuard {
                 "no capability of this session allows `{rights}` on {}",
                 path.display()
             )),
+            Needs::Connect { addr, port } if session.may_connect(*addr, *port) => Ok(()),
+            Needs::Connect { addr, port } => Err(format!(
+                "no capability of this session allows connecting to {addr}:{port}"
+            )),
             Needs::Session { command } => split(command)?
                 .iter()
                 .try_for_each(|words| check_command(words, session)),
@@ -364,6 +368,29 @@ mod tests {
             stdin: None,
         };
         CapabilityGuard.check(&plan, &fixture.session)
+    }
+
+    #[test]
+    fn a_fetch_needs_a_capability_for_its_address_and_port() {
+        let fixture = fixture();
+        let fetch = |addr: [u8; 4], port| {
+            let plan = Plan {
+                summary: String::new(),
+                needs: Needs::Connect {
+                    addr: addr.into(),
+                    port,
+                },
+                program: "curl",
+                args: Vec::new(),
+                stdin: None,
+            };
+            CapabilityGuard.check(&plan, &fixture.session)
+        };
+
+        assert_eq!(fetch([127, 0, 0, 1], 8080), Ok(()));
+        let refused = fetch([127, 0, 0, 1], 22).unwrap_err();
+        assert!(refused.contains("127.0.0.1:22"), "{refused}");
+        assert!(fetch([192, 0, 2, 1], 8080).is_err());
     }
 
     #[test]

@@ -396,7 +396,7 @@ fn a_model_server_is_a_matter_of_configuration_and_its_run_can_be_replayed() {
         body["messages"][3]["content"],
         "exit code 0\nstdout:\nfirst note\nsecond note\n"
     );
-    assert_eq!(body["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(body["tools"].as_array().unwrap().len(), 4);
 
     // The run says which model it was, and the key is in none of its files.
     let run = fixture.run_dir();
