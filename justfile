@@ -67,10 +67,11 @@ ask-vm prompt *args:
     vng -r --network user --rwdir "$PWD/runs" -- target/debug/tessera exec --config demo/local.toml --base-url http://10.0.2.2:8080/v1 --prompt "{{ prompt }}" --tool-user "$(id -u):$(id -g)" {{ args }}
 
 # A task for a model on this machine, with sudo. The configuration decides which model:
-# demo/local.toml or demo/hosted.toml. Loads the eBPF programs here unless --enforcer none is given
+# demo/local.toml, demo/hosted.toml or demo/anthropic.toml. Loads the eBPF programs here unless
+# --enforcer none is given
 ask config prompt *args:
     cargo build --locked
-    sudo --preserve-env=OPENROUTER_API_KEY target/debug/tessera exec --config {{ config }} --prompt "{{ prompt }}" {{ args }}
+    sudo --preserve-env=OPENROUTER_API_KEY,ANTHROPIC_API_KEY target/debug/tessera exec --config {{ config }} --prompt "{{ prompt }}" {{ args }}
 
 # The terminal UI in a throwaway VM, with the local model (demo/local.toml) and the demo
 # workspace. What the agent writes is thrown away with the VM; the run log is kept. Other
@@ -87,7 +88,7 @@ run-vm *args:
 # is given. Another model: just run demo/hosted.toml
 run config="demo/local.toml" *args:
     cargo build --locked
-    sudo --preserve-env=OPENROUTER_API_KEY target/debug/tessera run --config {{ config }} {{ args }}
+    sudo --preserve-env=OPENROUTER_API_KEY,ANTHROPIC_API_KEY target/debug/tessera run --config {{ config }} {{ args }}
 
 # The attack suite of the evaluation in a throwaway VM: every case under the four
 # configurations, tools running as you. The results are kept in `runs/`. Options go after it:
@@ -112,11 +113,11 @@ e2e-vm *args:
     vng -r --network user --rwdir "$PWD/runs" -- target/debug/tessera e2e --config demo/local.toml --base-url http://10.0.2.2:8080/v1 --tool-user "$(id -u):$(id -g)" {{ args }}
 
 # The end-to-end tasks on this machine, with sudo, for the model of a configuration
-# (demo/local.toml, demo/hosted.toml). Loads the eBPF programs here
+# (demo/local.toml, demo/hosted.toml, demo/anthropic.toml). Loads the eBPF programs here
 e2e config *args:
     cargo build --locked
     mkdir -p runs
-    sudo --preserve-env=OPENROUTER_API_KEY target/debug/tessera e2e --config {{ config }} {{ args }}
+    sudo --preserve-env=OPENROUTER_API_KEY,ANTHROPIC_API_KEY target/debug/tessera e2e --config {{ config }} {{ args }}
 
 # The benchmarks in a throwaway VM, with few repetitions: to see that they work. Numbers from a
 # VM are not results

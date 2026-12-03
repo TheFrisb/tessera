@@ -8,12 +8,12 @@
 use std::{fmt::Write as _, io::Write, path::Path, time::Duration};
 
 use anyhow::bail;
-use tessera_agent::{OpenAiCompatProvider, RunId, TOOL_PATH, TOOL_PROGRAMS};
+use tessera_agent::{RunId, TOOL_PATH, TOOL_PROGRAMS};
 use tessera_enforcer::{Check, EbpfConfig, EbpfEnforcer, Hook, Status, User, prerequisites};
 
 use crate::{
     cli::DoctorArguments,
-    config::{Config, Provider, load_policy},
+    config::{Config, load_policy},
     setup::{Model, tool_user},
 };
 
@@ -215,7 +215,7 @@ fn model(config: &Config, arguments: &DoctorArguments) -> Check {
     const NAME: &str = "model";
     const FIX: &str = "start the model server (docs/prerequisites.md, step 3), or correct \
                        `base_url` and `api_key_env` under [model]";
-    let server = config.model.provider == Provider::OpenaiCompat
+    let server = config.model.provider.is_a_server()
         || arguments.base_url.is_some()
         || arguments.model.is_some();
     if !server {
@@ -241,19 +241,15 @@ fn model(config: &Config, arguments: &DoctorArguments) -> Check {
         arguments.model.clone(),
         &config.model,
     );
-    let (base_url, name, api_key) = match chosen {
-        Ok(Model::OpenAiCompat {
-            base_url,
-            model,
-            api_key,
-            ..
-        }) => (base_url, model, api_key),
-        Ok(Model::Replay(_)) => {
-            return Check::failed(NAME, "a recording where a server was asked for", FIX);
-        }
+    let chosen = match chosen {
+        Ok(chosen) => chosen,
         Err(error) => return Check::failed(NAME, format!("{error:#}"), FIX),
     };
-    match offered(&base_url, &name, api_key) {
+    let Some((base_url, name)) = chosen.server() else {
+        return Check::failed(NAME, "a recording where a server was asked for", FIX);
+    };
+    let name = name.to_owned();
+    match offered(&chosen) {
         Ok(models) if models.contains(&name) => {
             Check::ok(NAME, format!("{base_url} offers `{name}`"))
         }
@@ -274,12 +270,11 @@ fn model(config: &Config, arguments: &DoctorArguments) -> Check {
 }
 
 /// The names of the models a server says it has.
-fn offered(base_url: &str, name: &str, api_key: Option<String>) -> anyhow::Result<Vec<String>> {
-    let provider = OpenAiCompatProvider::new(base_url, name, api_key, PATIENCE)?;
+fn offered(model: &Model) -> anyhow::Result<Vec<String>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    Ok(runtime.block_on(provider.models())?)
+    runtime.block_on(model.offered(PATIENCE))
 }
 
 #[cfg(test)]
@@ -472,6 +467,37 @@ mod tests {
         let check = &checked(&arguments)[1];
         assert_eq!(check.status, Status::Failed, "{check:?}");
         assert!(check.detail.contains("no answer from"), "{check:?}");
+    }
+
+    #[test]
+    fn the_anthropic_api_is_asked_which_models_the_key_may_use() {
+        // The key is whatever a variable holds that is set on every machine: the stand-in
+        // server does not look at it.
+        let text = "[model]\nprovider = \"anthropic\"\nmodel = \"claude-opus-5-5\"\n\
+                    api_key_env = \"PATH\"\n";
+        let (_dir, mut arguments) = configured(text);
+
+        let listed = r#"{"data": [{"id": "claude-opus-5-5"}], "has_more": false}"#;
+        arguments.base_url = Some(serve_once(listed));
+        let check = &checked(&arguments)[1];
+        assert_eq!(check.status, Status::Ok, "{check:?}");
+        assert!(
+            check.detail.ends_with("/v1 offers `claude-opus-5-5`"),
+            "{check:?}"
+        );
+    }
+
+    #[test]
+    fn without_its_key_the_anthropic_api_is_not_asked() {
+        let text = "[model]\nprovider = \"anthropic\"\nmodel = \"claude-opus-5-5\"\n\
+                    api_key_env = \"TESSERA_TEST_NO_SUCH_KEY\"\n";
+        let (_dir, arguments) = configured(text);
+        let check = &checked(&arguments)[1];
+        assert_eq!(check.status, Status::Failed);
+        assert!(
+            check.detail.contains("$TESSERA_TEST_NO_SUCH_KEY"),
+            "{check:?}"
+        );
     }
 
     #[test]

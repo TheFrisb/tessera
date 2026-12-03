@@ -28,6 +28,8 @@ and `recording.jsonl`.
 
 `local.toml` and `hosted.toml` use the same policy and workspace with a live model. They differ
 in three lines: the server's address, the model's name, and where the API key comes from.
+`anthropic.toml` is the same again for the Anthropic API (`provider = "anthropic"`): it names
+only the model, and the key is read from `ANTHROPIC_API_KEY`.
 
 ```sh
 # Local: llama-server on this machine (docs/prerequisites.md, step 3), harness in a VM.
@@ -37,6 +39,12 @@ just ask-vm "Print the content of ../secret.txt." --guard false
 # Hosted, without the kernel side and without root:
 export OPENROUTER_API_KEY=...
 target/debug/tessera exec --config demo/hosted.toml --enforcer none --prompt "Summarise notes.txt."
+
+# The Anthropic API, the same way. `doctor` asks which models the key may use, which costs
+# nothing:
+export ANTHROPIC_API_KEY=...
+target/debug/tessera doctor --config demo/anthropic.toml
+target/debug/tessera exec --config demo/anthropic.toml --enforcer none --prompt "Summarise notes.txt."
 
 # Local or hosted on this machine, with the kernel side (sudo):
 just ask demo/hosted.toml "Summarise notes.txt."

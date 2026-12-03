@@ -4,8 +4,8 @@
 //! policy = "policy.toml"           # relative to this file
 //!
 //! [model]
-//! provider = "openai-compat"       # or "replay"
-//! base_url = "http://127.0.0.1:8080/v1"
+//! provider = "openai-compat"       # or "anthropic", or "replay"
+//! base_url = "http://127.0.0.1:8080/v1"   # "anthropic" has its own and needs none
 //! model = "qwen3.5-9b"
 //! api_key_env = "OPENROUTER_API_KEY"   # the name of a variable, never the key
 //! timeout_secs = 300
@@ -86,6 +86,15 @@ pub(crate) enum Provider {
     Replay,
     /// A server that speaks the OpenAI chat completions protocol, local or hosted.
     OpenaiCompat,
+    /// The Anthropic Messages API.
+    Anthropic,
+}
+
+impl Provider {
+    /// Whether answers come from a server and not from a recording.
+    pub(crate) fn is_a_server(self) -> bool {
+        self != Self::Replay
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -240,6 +249,17 @@ mod tests {
         assert_eq!(model.model.as_deref(), Some("qwen/qwen3.5-9b"));
         assert_eq!(model.api_key_env.as_deref(), Some("OPENROUTER_API_KEY"));
         assert_eq!(model.timeout_secs, 300);
+    }
+
+    #[test]
+    fn the_anthropic_api_needs_only_the_name_of_a_model() {
+        let text = "[model]\nprovider = \"anthropic\"\nmodel = \"claude-opus-5-5\"\n";
+        let model = toml::from_str::<Config>(text).unwrap().model;
+        assert_eq!(model.provider, Provider::Anthropic);
+        assert!(model.provider.is_a_server());
+        // The address is the API's own and the key has a usual variable: neither is named.
+        assert_eq!((model.base_url, model.api_key_env), (None, None));
+        assert!(!Provider::Replay.is_a_server());
     }
 
     #[test]

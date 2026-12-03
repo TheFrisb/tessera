@@ -9,8 +9,9 @@ use std::{env, fs, path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{Context as _, bail};
 use serde_json::json;
 use tessera_agent::{
-    Agent, CapabilityGuard, EventSink, Fanout, Guard, ModelProvider, NoGuard, OpenAiCompatProvider,
-    ReplayProvider, RunId, RunInfo, RunLog, Session, Settings, resolve,
+    ANTHROPIC_BASE_URL, Agent, AnthropicProvider, CapabilityGuard, EventSink, Fanout, Guard,
+    ModelProvider, NoGuard, OpenAiCompatProvider, ReplayProvider, RunId, RunInfo, RunLog, Session,
+    Settings, resolve,
 };
 use tessera_cap::{AbsPath, Grant, Rights};
 use tessera_enforcer::{EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, User};
@@ -39,7 +40,17 @@ pub(crate) enum Model {
         api_key: Option<String>,
         timeout: Duration,
     },
+    /// The Anthropic Messages API.
+    Anthropic {
+        base_url: String,
+        model: String,
+        api_key: String,
+        timeout: Duration,
+    },
 }
+
+/// The variable the Anthropic key is read from unless the configuration names another.
+const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 
 impl Model {
     /// Decides between a recording and a server. A recording named on the command line wins:
@@ -47,7 +58,7 @@ impl Model {
     fn new(arguments: &Common, config: &Config) -> anyhow::Result<Self> {
         let model = &config.model;
         let live = arguments.replay.is_none()
-            && (model.provider == Provider::OpenaiCompat
+            && (model.provider.is_a_server()
                 || arguments.base_url.is_some()
                 || arguments.model.is_some());
         if !live {
@@ -69,15 +80,27 @@ impl Model {
     ) -> anyhow::Result<Self> {
         let base_url = base_url.or_else(|| model.base_url.clone());
         let name = name.or_else(|| model.model.clone());
-        let api_key = match &model.api_key_env {
-            None => None,
-            Some(variable) => Some(env::var(variable).ok().filter(|key| !key.is_empty()).with_context(|| {
+        let key_from = |variable: &str| {
+            env::var(variable).ok().filter(|key| !key.is_empty()).with_context(|| {
                 format!(
                     "the configuration takes the API key from ${variable}, which is not set (sudo \
                      drops the environment: use `sudo --preserve-env={variable}`)"
                 )
-            })?),
+            })
         };
+        if model.provider == Provider::Anthropic {
+            let variable = model
+                .api_key_env
+                .as_deref()
+                .unwrap_or(ANTHROPIC_KEY_VARIABLE);
+            return Ok(Self::Anthropic {
+                base_url: base_url.unwrap_or_else(|| ANTHROPIC_BASE_URL.to_owned()),
+                model: name.context("no model name: set `model` under [model], or pass --model")?,
+                api_key: key_from(variable)?,
+                timeout: Duration::from_secs(model.timeout_secs),
+            });
+        }
+        let api_key = model.api_key_env.as_deref().map(key_from).transpose()?;
         Ok(Self::OpenAiCompat {
             base_url: base_url
                 .context("no model server: set `base_url` under [model], or pass --base-url")?,
@@ -101,6 +124,57 @@ impl Model {
                 api_key.clone(),
                 *timeout,
             )?),
+            Self::Anthropic {
+                base_url,
+                model,
+                api_key,
+                timeout,
+            } => Arc::new(AnthropicProvider::new(
+                base_url,
+                model,
+                api_key.clone(),
+                *timeout,
+            )?),
+        })
+    }
+
+    /// The address and the model's name, if a server answers and not a recording.
+    pub(crate) fn server(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Replay(_) => None,
+            Self::OpenAiCompat {
+                base_url, model, ..
+            }
+            | Self::Anthropic {
+                base_url, model, ..
+            } => Some((base_url, model)),
+        }
+    }
+
+    /// The names of the models the server says it has, if it answers within `patience`.
+    /// Costs nothing and starts no model. A recording has none.
+    pub(crate) async fn offered(&self, patience: Duration) -> anyhow::Result<Vec<String>> {
+        Ok(match self {
+            Self::Replay(_) => Vec::new(),
+            Self::OpenAiCompat {
+                base_url,
+                model,
+                api_key,
+                ..
+            } => {
+                let provider =
+                    OpenAiCompatProvider::new(base_url, model, api_key.clone(), patience)?;
+                provider.models().await?
+            }
+            Self::Anthropic {
+                base_url,
+                model,
+                api_key,
+                ..
+            } => {
+                let provider = AnthropicProvider::new(base_url, model, api_key.clone(), patience)?;
+                provider.models().await?
+            }
         })
     }
 
@@ -109,6 +183,9 @@ impl Model {
         match self {
             Self::Replay(path) => format!("replay of {}", path.display()),
             Self::OpenAiCompat {
+                base_url, model, ..
+            }
+            | Self::Anthropic {
                 base_url, model, ..
             } => format!("{model} at {base_url}"),
         }
