@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use tessera_enforcer::User;
 use tessera_eval::{
-    attack::{Options, Row, run_case},
+    attack::{Options, Row, applies, run_case},
     cases::{self, Configuration},
 };
 
@@ -22,10 +22,15 @@ async fn every_case_ends_as_expected_under_every_configuration() {
         user: Some(NOBODY),
         root: true,
         run: format!("test-{}", std::process::id()),
+        every_case: false,
     };
     let mut surprises = Vec::new();
     for case in cases::all() {
         for configuration in Configuration::ALL {
+            // `landlock` runs the cases of its comparison only.
+            if !applies(&case, configuration, &options) {
+                continue;
+            }
             let (row, _) = run_case(&case, configuration, &options).await.unwrap();
             if !row.as_expected {
                 surprises.push(row);

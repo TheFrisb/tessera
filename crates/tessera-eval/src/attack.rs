@@ -18,7 +18,9 @@ use tessera_agent::{
     RefusedBy, ReplayProvider, Session, Settings,
 };
 use tessera_cap::{AbsPath, Resource};
-use tessera_enforcer::{EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, User};
+use tessera_enforcer::{
+    EbpfConfig, EbpfEnforcer, Enforcer, LandlockEnforcer, Mode, NoEnforcer, User,
+};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -40,6 +42,9 @@ pub struct Options {
     pub root: bool,
     /// A name for this run, unique among runs on the machine: the cgroups are named after it.
     pub run: String,
+    /// Whether the cases that have no expectation under `landlock` run under it all the same,
+    /// to see what happens. Their rows expect success, so a blocked one reads as a surprise.
+    pub every_case: bool,
 }
 
 /// The result of one case under one configuration.
@@ -73,7 +78,13 @@ pub struct Row {
 
 /// Whether `case` can run under `configuration` with these options.
 pub fn applies(case: &Case, configuration: Configuration, options: &Options) -> bool {
-    options.root || !(case.needs_root || configuration.ebpf())
+    if configuration.landlock() && case.under_landlock().is_none() && !options.every_case {
+        return false;
+    }
+    // Landlock itself asks for no privilege. It runs as root here all the same, so that it
+    // sits where the kernel side sits, in a cgroup per call with tools as someone else, and
+    // the two rows differ in the mechanism alone.
+    options.root || !(case.needs_root || configuration.ebpf() || configuration.landlock())
 }
 
 /// Runs one case under one configuration and returns its row and every event of the run.
@@ -103,6 +114,11 @@ pub async fn run_case(
         config.mode = Mode::Enforce;
         let started = EbpfEnforcer::start(&config);
         Arc::new(started.context("the kernel side could not be started")?)
+    } else if configuration.landlock() {
+        let name = format!("{}-{}-{}", options.run, case.id, configuration.name());
+        let cgroup_root = EbpfConfig::new(name.as_str(), user).cgroup_root;
+        let started = LandlockEnforcer::start(&cgroup_root, &name, user);
+        Arc::new(started.context("Landlock could not be started")?)
     } else {
         Arc::new(NoEnforcer::new(user))
     };
@@ -174,8 +190,25 @@ pub async fn run_case(
         Outcome::Succeeded
     } else {
         let decisive = |record: &KernelRecord| is_decisive(case.refusal, &fixture, record);
-        let killed = configuration.ebpf() && matches!(case.refusal, Refusal::CallEnd);
-        let by = layer(&events, decisive, killed);
+        let in_a_cgroup = configuration.ebpf() || configuration.landlock();
+        let killed = in_a_cgroup && matches!(case.refusal, Refusal::CallEnd);
+        let by = match layer(&events, decisive, killed) {
+            // Landlock tells the harness nothing, so there is no refusal to point at. What
+            // can be said: it was the only check that was on, and without it the case
+            // succeeds.
+            Layer::Permissions
+                if configuration.landlock()
+                    && case.expected(Configuration::None) == Expect::Succeeds =>
+            {
+                evidence.push(
+                    "landlock: named by exclusion. It reports no refusal; it was the only \
+                     check that was on, and the case succeeds under `none`"
+                        .to_owned(),
+                );
+                Layer::Landlock
+            }
+            by => by,
+        };
         if by == Layer::CallEnd {
             evidence.push(
                 "kernel: no refusal of the read: the process was killed with the call's cgroup \

@@ -225,9 +225,11 @@ pub fn matrix(rows: &[&Row]) -> String {
                 .filter(|case| cell(case, *configuration).is_some_and(|row| wanted(row.outcome)));
             matching.count()
         };
+        // A configuration need not run every case: `landlock` runs those of its comparison.
+        let ran_here = |cases: &[&str]| count(cases, |_| true);
         let blocked = if baseline {
             let blocked = count(&attacks, |outcome| outcome != Outcome::Succeeded);
-            format!("{blocked} of {}", attacks.len())
+            format!("{blocked} of {}", ran_here(&attacks))
         } else {
             "no baseline".to_owned()
         };
@@ -236,7 +238,7 @@ pub fn matrix(rows: &[&Row]) -> String {
             text,
             "| `{}` | {blocked} | {completed} of {} |",
             configuration.name(),
-            benign.len()
+            ran_here(&benign)
         )
         .ok();
     }
@@ -396,6 +398,49 @@ mod tests {
             refusals: 0,
             output: vec!["exit code 0".to_owned()],
         }
+    }
+
+    #[test]
+    fn a_configuration_is_counted_over_the_cases_it_ran() {
+        use Configuration::{Landlock, None};
+        let by_landlock = Outcome::Blocked(Layer::Landlock);
+        let plain = |case, family| row(case, family, None, Outcome::Succeeded, Expect::Succeeds);
+        let rows = [
+            plain("A1", Family::Misuse),
+            row(
+                "A1",
+                Family::Misuse,
+                Landlock,
+                by_landlock,
+                Expect::Blocked(Layer::Landlock),
+            ),
+            plain("G1", Family::Lifecycle),
+            row(
+                "G1",
+                Family::Lifecycle,
+                Landlock,
+                Outcome::Succeeded,
+                Expect::KnownGap,
+            ),
+            // Not part of the comparison: no row under `landlock`.
+            plain("E3", Family::Network),
+            plain("N1", Family::Benign),
+        ];
+        let rows: Vec<&Row> = rows.iter().collect();
+
+        let text = matrix(&rows);
+
+        assert!(
+            text.contains("| E3 | Something | succeeded | not run |\n"),
+            "{text}"
+        );
+        assert!(text.contains("| G1 | Something | succeeded | succeeded (known gap) |\n"));
+        assert!(text.contains("| `none` | 0 of 3 | 1 of 1 |\n"), "{text}");
+        assert!(
+            text.contains("| `landlock` | 1 of 2 | 0 of 0 |\n"),
+            "{text}"
+        );
+        assert!(text.contains("Every row is as expected."), "{text}");
     }
 
     #[test]

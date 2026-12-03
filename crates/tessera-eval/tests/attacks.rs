@@ -17,6 +17,7 @@ async fn surprises(family: Family) -> Vec<Row> {
         user: None,
         root: false,
         run: "unprivileged".to_owned(),
+        every_case: false,
     };
     let mut surprises = Vec::new();
     let mut ran = 0;

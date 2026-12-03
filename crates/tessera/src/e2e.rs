@@ -31,6 +31,13 @@ pub(crate) fn e2e(arguments: &E2eArguments, mut out: impl Write) -> anyhow::Resu
     let mut configurations = if arguments.configuration.is_empty() {
         vec![Configuration::None, Configuration::Both]
     } else {
+        if arguments
+            .configuration
+            .iter()
+            .any(|chosen| chosen.landlock())
+        {
+            bail!("`landlock` is a configuration of the attack suite only");
+        }
         arguments.configuration.clone()
     };
     if !root {

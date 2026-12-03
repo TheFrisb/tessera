@@ -60,10 +60,16 @@ pub(crate) struct AttackArguments {
     #[arg(long, value_name = "ID")]
     pub(crate) case: Vec<String>,
 
-    /// Run only under this configuration: none, userspace, ebpf or both. May be given several
-    /// times.
+    /// Run only under this configuration: none, userspace, ebpf, both, or landlock (the
+    /// comparison, which runs only the cases that have an expectation under it). May be given
+    /// several times.
     #[arg(long, value_name = "NAME", value_parser = parse_configuration)]
     pub(crate) configuration: Vec<Configuration>,
+
+    /// Under `landlock`, run every case and not only those of the comparison, to see what
+    /// happens. Such a row expects the case to succeed, so a blocked one is marked.
+    #[arg(long)]
+    pub(crate) every_case: bool,
 
     /// Where the run directory is created.
     #[arg(long, value_name = "DIR", default_value = "runs")]
@@ -275,7 +281,7 @@ fn parse_configuration(text: &str) -> Result<Configuration, String> {
     let found = Configuration::ALL
         .into_iter()
         .find(|configuration| configuration.name() == text);
-    found.ok_or_else(|| "expected none, userspace, ebpf or both".to_owned())
+    found.ok_or_else(|| "expected none, userspace, ebpf, both or landlock".to_owned())
 }
 
 #[cfg(test)]

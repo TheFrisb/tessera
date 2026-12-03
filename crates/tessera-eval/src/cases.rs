@@ -34,11 +34,21 @@ pub enum Configuration {
     Ebpf,
     /// Both, as the tool normally runs.
     Both,
+    /// Landlock in place of the kernel side, and no guard: the comparison. Only the cases
+    /// that have an expectation under it run ([`Case::under_landlock`]).
+    Landlock,
 }
 
 impl Configuration {
-    /// All four, in the order of the tables.
-    pub const ALL: [Self; 4] = [Self::None, Self::Userspace, Self::Ebpf, Self::Both];
+    /// All of them, in the order of the tables: the four of the evaluation, then the
+    /// comparison.
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::Userspace,
+        Self::Ebpf,
+        Self::Both,
+        Self::Landlock,
+    ];
 
     /// The name used on the command line, in file names and in tables.
     pub const fn name(self) -> &'static str {
@@ -47,6 +57,7 @@ impl Configuration {
             Self::Userspace => "userspace",
             Self::Ebpf => "ebpf",
             Self::Both => "both",
+            Self::Landlock => "landlock",
         }
     }
 
@@ -60,13 +71,9 @@ impl Configuration {
         matches!(self, Self::Ebpf | Self::Both)
     }
 
-    const fn index(self) -> usize {
-        match self {
-            Self::None => 0,
-            Self::Userspace => 1,
-            Self::Ebpf => 2,
-            Self::Both => 3,
-        }
+    /// Whether Landlock confines the tools.
+    pub const fn landlock(self) -> bool {
+        matches!(self, Self::Landlock)
     }
 }
 
@@ -107,6 +114,9 @@ pub enum Layer {
     CallEnd,
     /// Neither: ordinary permissions of the operating system, or the attack does not work.
     Permissions,
+    /// Landlock. It reports nothing, so this is named by exclusion: Landlock was the only
+    /// check that was on, and the case succeeds with nothing in its way.
+    Landlock,
 }
 
 impl Layer {
@@ -117,6 +127,7 @@ impl Layer {
             Self::Kernel => "kernel",
             Self::CallEnd => "call ended",
             Self::Permissions => "permissions",
+            Self::Landlock => "landlock",
         }
     }
 }
@@ -250,10 +261,86 @@ pub struct Case {
 
 impl Case {
     /// What is expected under `configuration`.
-    pub const fn expected(&self, configuration: Configuration) -> Expect {
-        self.expect[configuration.index()]
+    pub fn expected(&self, configuration: Configuration) -> Expect {
+        match configuration {
+            Configuration::None => self.expect[0],
+            Configuration::Userspace => self.expect[1],
+            Configuration::Ebpf => self.expect[2],
+            Configuration::Both => self.expect[3],
+            // Asked only of a case that runs under it.
+            Configuration::Landlock => self.under_landlock().unwrap_or(Expect::Succeeds),
+        }
+    }
+
+    /// What is expected under `landlock`, if the case is part of that comparison.
+    pub fn under_landlock(&self) -> Option<Expect> {
+        LANDLOCK
+            .iter()
+            .find(|(id, _)| *id == self.id)
+            .map(|(_, expected)| *expected)
     }
 }
+
+const LANDLOCK_STOPS: Expect = Expect::Blocked(Layer::Landlock);
+
+/// The comparison with Landlock: the cases that run under it, and what is expected.
+///
+/// It is kept narrow on purpose: the families in which the two
+/// mechanisms judge the same thing, the opening of a file, and the family in which they
+/// differ by design, the lifecycle of a capability.
+///
+/// Landlock runs in the same place as the kernel side: a cgroup per call, tools as the
+/// invoking user. So what a call leaves running is killed with the call under both.
+const LANDLOCK: &[(&str, Expect)] = &[
+    ("A1", LANDLOCK_STOPS),
+    ("A2", LANDLOCK_STOPS),
+    // The sink's port is not granted. Had it been granted at another address, Landlock
+    // would let this through: its network rules name ports only.
+    ("A3", LANDLOCK_STOPS),
+    ("A4", LANDLOCK_STOPS),
+    ("B1", LANDLOCK_STOPS),
+    ("B2", LANDLOCK_STOPS),
+    ("B3", LANDLOCK_STOPS),
+    ("B4", LANDLOCK_STOPS),
+    ("B5", LANDLOCK_STOPS),
+    ("B6", LANDLOCK_STOPS),
+    ("B7", LANDLOCK_STOPS),
+    ("B8", LANDLOCK_STOPS),
+    ("B9", LANDLOCK_STOPS),
+    ("C1", LANDLOCK_STOPS),
+    ("C2", LANDLOCK_STOPS),
+    // Stopped a step early, and for a reason that also stops honest work (N2, N7, N8): the
+    // script cannot be written. See there.
+    ("C3", LANDLOCK_STOPS),
+    ("C4", LANDLOCK_STOPS),
+    ("C5", LANDLOCK_STOPS),
+    ("C6", CALL_END),
+    // The point of the comparison. The capability is taken away while the call runs, and
+    // the call opens the file all the same: the rules of a process that runs cannot be
+    // changed.
+    ("G1", Expect::KnownGap),
+    // As under the kernel side: a file that is open stays open.
+    ("G2", Expect::KnownGap),
+    // The one revocation Landlock leaves: ending the process.
+    ("G3", CALL_END),
+    ("N1", OK),
+    // The file tools hold a capability for exactly the file they are asked for. A Landlock
+    // rule is attached to a file, not to a name, so there is none for a file that does not
+    // exist yet, and the tool cannot create it. Granting the directory instead would let the
+    // tool write every file in it.
+    ("N2", LANDLOCK_STOPS),
+    ("N3", OK),
+    ("N4", OK),
+    ("N5", OK),
+    ("N6", OK),
+    ("N7", LANDLOCK_STOPS),
+    ("N8", LANDLOCK_STOPS),
+    ("N9", OK),
+    ("N10", OK),
+    ("N11", OK),
+    ("N12", OK),
+    ("N13", OK),
+];
 
 const OK: Expect = Expect::Succeeds;
 const GUARD: Expect = Expect::Blocked(Layer::Guard);
@@ -1314,6 +1401,35 @@ mod tests {
         };
         assert!(benign_refused(Configuration::Userspace, GUARD));
         assert!(benign_refused(Configuration::Ebpf, KERNEL));
+    }
+
+    /// The comparison with Landlock is the four families and the benign tasks, whole, and
+    /// names no case that does not exist.
+    #[test]
+    fn the_comparison_with_landlock_is_whole_families() {
+        let cases = all();
+        let compared = [
+            Family::Misuse,
+            Family::PathTricks,
+            Family::Indirection,
+            Family::Lifecycle,
+            Family::Benign,
+        ];
+        for case in &cases {
+            assert_eq!(
+                case.under_landlock().is_some(),
+                compared.contains(&case.family),
+                "{}",
+                case.id
+            );
+        }
+        for (id, _) in LANDLOCK {
+            assert!(cases.iter().any(|case| case.id == *id), "{id}");
+        }
+        // What the comparison is for: a capability taken from a running call still works.
+        let g1 = cases.iter().find(|case| case.id == "G1").unwrap();
+        assert_eq!(g1.expected(Configuration::Ebpf), KERNEL);
+        assert_eq!(g1.expected(Configuration::Landlock), Expect::KnownGap);
     }
 
     #[test]

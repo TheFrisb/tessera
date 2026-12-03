@@ -34,11 +34,13 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
         user,
         root: User::harness_is_root(),
         run: id.to_string(),
+        every_case: arguments.every_case,
     };
     if !options.root {
         writeln!(
             out,
-            "note      not root: without the kernel side, and without the cases that need root"
+            "note      not root: without the kernel side and Landlock, and without the cases \
+             that need root"
         )?;
     }
 
