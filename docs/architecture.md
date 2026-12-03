@@ -786,6 +786,11 @@ A case's tool calls are the answers of a scripted model (`ReplayProvider`), carr
 real agent. So a case passes through the same guard, session, per-call capabilities, enforcer
 and events as a live run, and each case gets a fresh fixture and a fresh enforcer.
 
+The two cases of family G need a user as well: somebody who revokes a capability while a
+tool runs. There the runner serves the agent commands (`Agent::serve`, section 7) and sends
+`Command::Revoke` for the session's workspace capability 300 ms after the first tool call
+has started, which is what `/revoke` in the terminal UI does.
+
 ### Run directory of the benchmarks
 
 | File | Content |
@@ -820,9 +825,12 @@ agent and its tools would add time that is not the kernel side's.
 | Files are named by path | Hardlinks and altered mount layouts could alias a path | `userns_create` is denied in the sandbox, which rules out a mount layout of the tool's own (case F3). `path_link` is denied in the sandbox, so a tool cannot give a file a second name (case B4). A hard link that exists before the session starts is still a second path to its file: the harness does not look for those |
 | Timestamps, mode and owner are not checked | A tool can change them on any file where ordinary permissions allow, which for the user's own files they do. It can make a file unreadable or world-readable; it cannot read or change the contents | `path_chmod` and `path_chown` would fit the existing lookup (stretch). Timestamps have no hook with a path |
 | A hard link cannot be made at all in a sandbox | Programs that need one fail | Stated. None of the benign tasks needs one |
-| File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths) |
-| `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right | `mmap_file` hook, stretch |
-| Unconnected UDP, DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default; `socket_sendmsg` hook, stretch |
+| File creation is not checked by path | An empty file can be created where ordinary permissions allow; it cannot be written | Documented gap (`path_mknod` cannot resolve paths). Case H3 shows it |
+| `ld.so ./binary` maps code without an exec | Bypasses the `EXEC` right | `mmap_file` hook, stretch. Case D3 shows it |
+| Unconnected UDP, DNS through an allowed resolver | Possible data leak | No resolver in the sandbox by default; `socket_sendmsg` hook, stretch. Case E3 shows the first |
+| `http_fetch` looks a host name up in the harness, before the guard is asked | The name the model wrote reaches the resolver of the machine whatever the session allows: a few bytes can leave that way (case E4 of the evaluation plan, with the harness as the one who asks) | Stated. Refusing by name before the lookup would need grants that remember the name they were made from; they hold addresses |
+| `http_fetch` uses one address of a host | A host that answers with other addresses than when the session was granted is refused, though the user meant to allow it | Stated. The policy file grants every address the name had at the start |
+| `http_fetch` over `https` needs the certificate store | In a sandbox `curl` may not read `/etc/ssl` and `/etc/ca-certificates` unless the policy grants them, and the fetch fails | Not granted by the demo policy and not tried. Plain `http` to a granted address works (case N11) |
 | Signals to the user's other processes | Disruption, not disclosure | `task_kill` hook, stretch |
 | The guard judges a path before the file is opened | With the guard alone, a link changed in between is followed | Not a gap of the kernel side, which sees the file actually opened. Part of the comparison |
 | Without the kernel side nothing collects a call's processes | Under `NoEnforcer` a process left in the background outlives its call and a timeout | It is the baseline. With the kernel side, ending the call kills the cgroup (case C6) |

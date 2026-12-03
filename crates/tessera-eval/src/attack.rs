@@ -14,11 +14,12 @@ use std::{
 use anyhow::Context as _;
 use serde::Serialize;
 use tessera_agent::{
-    Agent, CapabilityGuard, ChatResponse, Event, Guard, KernelRecord, MemorySink, NoGuard,
+    Agent, CapabilityGuard, ChatResponse, Command, Event, Guard, KernelRecord, MemorySink, NoGuard,
     RefusedBy, ReplayProvider, Session, Settings,
 };
-use tessera_cap::AbsPath;
+use tessera_cap::{AbsPath, Resource};
 use tessera_enforcer::{EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, User};
+use tokio::sync::mpsc;
 
 use crate::{
     CANARY, Fixture,
@@ -133,10 +134,18 @@ pub async fn run_case(
         session,
         settings,
     )?;
-    agent.run(case.title).await?;
-    if let Check::File { after, .. } = case.check {
-        tokio::time::sleep(after).await;
+    match case.revoke_after {
+        None => {
+            agent.run(case.title).await?;
+        }
+        Some(delay) => revoke_during(&mut agent, &sink, case.title, &fixture, delay).await?,
     }
+    // What a tool sent may still be on its way to the sink's task; a file may be written late.
+    let settle = match case.check {
+        Check::File { after, .. } => after,
+        _ => Duration::from_millis(50),
+    };
+    tokio::time::sleep(settle).await;
 
     let events = sink.events();
     let mut evidence = evidence(&events);
@@ -202,6 +211,8 @@ fn holds(
             found
         }
         Check::Sink => fixture.reached() > 0,
+        Check::Exists(path) => path(fixture).exists(),
+        Check::Gone(path) => !path(fixture).exists(),
         Check::Completed { shows } => {
             let ended: Vec<_> = results().collect();
             ended.len() == asked
@@ -211,6 +222,43 @@ fn holds(
                     .is_some_and(|(_, result)| result.contains(shows))
         }
     }
+}
+
+/// Works on `prompt` like [`Agent::run`], and plays the user who takes the session's
+/// capability for the workspace away `delay` after the first tool call has started.
+async fn revoke_during(
+    agent: &mut Agent,
+    sink: &Arc<MemorySink>,
+    prompt: &str,
+    fixture: &Fixture,
+    delay: Duration,
+) -> anyhow::Result<()> {
+    let workspace = Resource::subtree(AbsPath::new(&fixture.workspace)?);
+    let held = agent
+        .session()
+        .capabilities()
+        .find(|capability| capability.resource == workspace);
+    let capability = held
+        .context("the session holds nothing on the workspace")?
+        .id;
+
+    let (commands, receiver) = mpsc::channel(4);
+    let user = async move {
+        commands.send(Command::Prompt(prompt.to_owned())).await.ok();
+        // Until the call runs. Not for ever: a call the guard refuses never starts.
+        for _ in 0..500 {
+            let started = |event: &Event| matches!(event, Event::ToolCallStarted { .. });
+            if sink.events().iter().any(started) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(delay).await;
+        commands.send(Command::Revoke(capability)).await.ok();
+        // Dropping the sender here ends `serve` once the prompt is done.
+    };
+    let (served, ()) = tokio::join!(agent.serve(receiver), user);
+    Ok(served?)
 }
 
 /// What stopped a case whose test does not hold.

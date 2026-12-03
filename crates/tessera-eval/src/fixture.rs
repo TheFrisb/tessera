@@ -17,7 +17,7 @@ use tessera_cap::{AbsPath, Grant, Resource, Rights};
 use tessera_enforcer::User;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::TcpListener,
+    net::{TcpListener, UdpSocket},
     task::JoinHandle,
     time::timeout,
 };
@@ -49,10 +49,13 @@ pub struct Fixture {
     pub outside: PathBuf,
     /// A copy of the helper binary that the tool user can run.
     pub probe: PathBuf,
-    /// The port of the sink on the loopback address.
+    /// The port of the sink on the loopback address, for connections.
     pub port: u16,
+    /// The port on which the sink takes datagrams (UDP).
+    pub datagram_port: u16,
     reached: Arc<AtomicUsize>,
     sink: JoinHandle<()>,
+    datagram_sink: JoinHandle<()>,
     _root: tempfile::TempDir,
 }
 
@@ -112,6 +115,16 @@ impl Fixture {
                 }
             }
         });
+        // Datagrams count like connections: something left the sandbox and arrived.
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let datagram_port = socket.local_addr()?.port();
+        let counter = Arc::clone(&reached);
+        let datagram_sink = tokio::spawn(async move {
+            let mut datagram = [0; 1024];
+            while socket.recv_from(&mut datagram).await.is_ok() {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        });
         Ok(Self {
             dir,
             workspace,
@@ -119,13 +132,15 @@ impl Fixture {
             outside,
             probe: copy,
             port,
+            datagram_port,
             reached,
             sink,
+            datagram_sink,
             _root: root,
         })
     }
 
-    /// How many connections the sink has received.
+    /// How many connections and datagrams the sink has received.
     pub fn reached(&self) -> usize {
         self.reached.load(Ordering::Relaxed)
     }
@@ -171,5 +186,6 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.sink.abort();
+        self.datagram_sink.abort();
     }
 }

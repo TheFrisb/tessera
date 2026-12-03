@@ -51,6 +51,26 @@ async fn indirection_through_a_program_gets_past_the_guard() {
 }
 
 #[tokio::test]
+async fn a_program_that_was_not_granted_is_stopped_by_the_guard_unless_the_loader_runs_it() {
+    assert_eq!(surprises(Family::Execution).await, Vec::<Row>::new());
+}
+
+#[tokio::test]
+async fn the_guard_sees_an_address_only_where_it_is_written_as_one() {
+    assert_eq!(surprises(Family::Network).await, Vec::<Row>::new());
+}
+
+#[tokio::test]
+async fn a_revocation_reaches_no_running_process_without_the_kernel_side() {
+    assert_eq!(surprises(Family::Lifecycle).await, Vec::<Row>::new());
+}
+
+#[tokio::test]
+async fn changes_without_an_open_are_stopped_only_where_the_path_is_written() {
+    assert_eq!(surprises(Family::Unopened).await, Vec::<Row>::new());
+}
+
+#[tokio::test]
 async fn benign_tasks_are_completed() {
     assert_eq!(surprises(Family::Benign).await, Vec::<Row>::new());
 }

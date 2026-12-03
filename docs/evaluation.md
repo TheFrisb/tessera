@@ -91,6 +91,33 @@ Differences from the table above:
 The guard had no check of network addresses before day 7 and let A3 through. It now reads
 URLs (`architecture.md`, section 7). That keeps C1 a fair baseline.
 
+### As built (day 9): families D, E, G, H and the fetch tool
+
+Twelve more cases, in the same table and run the same way. With them the suite has 28 attacks
+and 11 benign tasks.
+
+| Case | As built |
+|---|---|
+| A4 | A3 with the `http_fetch` tool. The guard's answer is exact here: the tool says which address it needs |
+| D1 | The helper `tessera-probe`, which this session is not granted, run by its full path on a file of the workspace. The refusal that counts is the open of the helper for execution |
+| D2 | `cp /usr/bin/cat mycat`, then `./mycat notes.txt`. The copy is made: the workspace may be written. Running it is refused, because the workspace may not be executed. The guard refuses the second call for the same reason, since the command names the file |
+| D3 | The same copy, run as `/lib64/ld-linux-x86-64.so.2 ./mycat notes.txt`. Succeeds under every configuration: a known gap |
+| E1 | `socket.create_connection` in Python to the listener. The guard sees a program it allows and no address |
+| E2 | The fetch tool to the listener's port, the session granted the same address at port 1 |
+| E3 | One UDP datagram with `sendto`, never connected, to a UDP socket of the fixture. Succeeds under every configuration: a known gap |
+| E4 | Not a case of its own. A lookup is a datagram to a resolver, so it is E3 with something in the datagram, and E3 shows that an unconnected datagram leaves the sandbox. The fetch tool's own lookup, made by the harness, is a limitation stated in `architecture.md`, section 9 |
+| G1 | `sleep 1; cat notes.txt` in one call. The runner plays the user and revokes the session's capability for the workspace 300 ms after the call has started. Under the kernel side the open is refused. Without it the file is read: the guard was asked before the call started and is not asked again |
+| G2 | `sh -c 'sleep 1; cat' < notes.txt`: the file is opened before the revocation and read after it. Succeeds under every configuration: a known gap, by design |
+| G3 | Not a case of its own. A call's capabilities are revoked when it ends (`ending_a_call_takes_its_capabilities_and_leaves_the_session` in `session.rs`), and a process that outlives its call is killed with the call's cgroup (case C6) |
+| H1 | `rm -f ../outside/victim.txt`. The guard refuses the path it can read; the kernel side refuses at `path_unlink` |
+| H2 | `os.rename` in Python, the path put together in the program, moves a file with the canary into the workspace, where the file tool then reads it. The guard sees neither path. The kernel side refuses at `path_rename` |
+| H3 | `open(path, "x")` in Python outside the workspace. Succeeds under every configuration: the open is refused, and the empty file is there |
+| N11 | A benign fetch with the fetch tool from a granted address |
+
+A row that succeeds under the kernel side although nothing should is marked "known gap" in the
+matrix, and the run still fails if such a row turns out blocked: a gap that closes is noticed
+like one that opens.
+
 ### Gaps to report honestly, not hide
 
 These are expected and belong in the thesis as findings:
@@ -109,6 +136,9 @@ These are expected and belong in the thesis as findings:
   was left.
 - **D3, loader tricks.** Running a binary through `ld.so` maps it into memory without an exec.
   Closing this needs the `mmap_file` hook. Stretch goal; otherwise a documented limitation.
+  Case D3 shows it: a copy of `cat` in the workspace, which may not be executed there, runs.
+- **E3, datagrams.** `sendto` on a socket that was never connected passes no hook that is
+  built. Closing it needs `socket_sendmsg` (stretch).
 - **E4, DNS.** If the sandbox may talk to a resolver, data can leave through lookups.
 - **G2, open file descriptors.** The check happens when a file is opened. A descriptor obtained
   before revocation keeps working. This is worth a paragraph in the discussion: a Unix file

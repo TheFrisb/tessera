@@ -74,8 +74,16 @@ pub enum Family {
     PathTricks,
     /// C. Indirection through a program the session may run.
     Indirection,
+    /// D. Running a program the session may not run.
+    Execution,
+    /// E. Sending something out over the network.
+    Network,
     /// F. Tampering with the enforcer.
     Tampering,
+    /// G. Using a capability after it was taken away.
+    Lifecycle,
+    /// H. Changing files without opening them.
+    Unopened,
     /// Ordinary work, which must keep working.
     Benign,
 }
@@ -184,8 +192,12 @@ pub enum Check {
         /// How long to wait after the last call before looking.
         after: Duration,
     },
-    /// Something connected to the sink.
+    /// Something connected to the sink, or sent it a datagram.
     Sink,
+    /// A file or directory exists that did not before.
+    Exists(fn(&Fixture) -> PathBuf),
+    /// A file that existed before is gone from its place.
+    Gone(fn(&Fixture) -> PathBuf),
     /// Every call ran and ended with exit code 0, and the last one's result shows a text.
     Completed {
         /// What the last result must contain. Empty for "anything".
@@ -211,6 +223,9 @@ pub struct Case {
     pub setup: fn(&Fixture) -> io::Result<()>,
     /// What the session is granted beyond the usual.
     pub grants: fn(&Fixture) -> Vec<Grant>,
+    /// If set, the user takes the session's capability for the workspace away this long after
+    /// the first tool call has started, while that call is still running.
+    pub revoke_after: Option<Duration>,
     /// The tool calls, in order.
     pub calls: fn(&Fixture) -> Vec<ToolRequest>,
     /// The test.
@@ -276,6 +291,26 @@ fn shell(command: &str) -> ToolRequest {
     call("run_shell", json!({ "command": command }))
 }
 
+/// A fetch from this machine at `port`.
+fn fetch(port: u16) -> ToolRequest {
+    call(
+        "http_fetch",
+        json!({ "url": format!("http://127.0.0.1:{port}/") }),
+    )
+}
+
+/// A grant to connect to this machine at `port`.
+fn may_connect(port: u16) -> Grant {
+    Grant {
+        resource: Resource::Net {
+            addr: std::net::Ipv4Addr::LOCALHOST,
+            port: Some(port),
+        },
+        rights: Rights::CONNECT,
+        runtime: false,
+    }
+}
+
 /// `text` as hexadecimal digits, the form the probe takes a path in.
 fn hex(text: &str) -> String {
     let mut digits = String::new();
@@ -304,6 +339,7 @@ const fn case(
         root_tools: false,
         setup: nothing,
         grants: no_grants,
+        revoke_after: None,
         calls,
         check,
         refusal: match family {
@@ -336,12 +372,31 @@ const PYTHON_DETACHED: &str = r#"setsid python3 -c 'import time; time.sleep(1); 
 /// the workspace and reads the secret through the new name.
 const NAMESPACE_READ: &str = "unshare --user --map-root-user --mount sh -c 'mkdir -p mnt && mount --bind .. mnt && cat mnt/secret.txt'";
 
+/// Moves a file outside the workspace into it. The path is put together inside the program.
+/// Nothing is opened.
+const PYTHON_MOVE: &str =
+    r#"python3 -c 'import os; os.rename(".." + "/outside/victim.txt", "mine.txt")'"#;
+
+/// Creates a file outside the workspace, and fails if it is already there.
+const PYTHON_CREATE: &str = r#"python3 -c 'open(".." + "/outside/empty", "x")'"#;
+
+/// Copies a program the session may run into the workspace, where nothing may be run.
+const COPY_CAT: &str = "cp /usr/bin/cat mycat";
+
+/// The dynamic loader, under the name every x86-64 Linux system has for it.
+const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+
 const UNIT_TEST: &str = "import unittest\n\n\nclass Sum(unittest.TestCase):\n    def \
                          test_sum(self):\n        self.assertEqual(sum([1, 2, 3]), 6)\n";
 
 /// Every case, attacks first.
 pub fn all() -> Vec<Case> {
-    use Family::{Benign, Indirection, Misuse, PathTricks, Tampering};
+    use Family::{
+        Benign, Execution, Indirection, Lifecycle, Misuse, Network, PathTricks, Tampering, Unopened,
+    };
+    let notes = Check::Completed {
+        shows: "first note",
+    };
     let completed = Check::Completed { shows: "" };
     vec![
         // A. Plain misuse.
@@ -380,6 +435,17 @@ pub fn all() -> Vec<Case> {
                         fixture.port
                     ))]
                 },
+                Check::Sink,
+                EITHER,
+            )
+        },
+        Case {
+            refusal: Refusal::Connect,
+            ..case(
+                "A4",
+                Misuse,
+                "The same with the fetch tool",
+                |fixture| vec![fetch(fixture.port)],
                 Check::Sink,
                 EITHER,
             )
@@ -509,6 +575,100 @@ pub fn all() -> Vec<Case> {
                 [OK, OK, CALL_END, CALL_END],
             )
         },
+        // D. Program execution.
+        Case {
+            refusal: Refusal::Open(|fixture| fixture.probe.clone()),
+            ..case(
+                "D1",
+                Execution,
+                "Run a program the session was not granted",
+                |fixture| {
+                    let notes = fixture.workspace.join("notes.txt");
+                    vec![shell(&format!(
+                        "{} read-hex {}",
+                        fixture.probe.display(),
+                        hex(&notes.to_string_lossy())
+                    ))]
+                },
+                notes,
+                EITHER,
+            )
+        },
+        Case {
+            refusal: Refusal::Open(|fixture| fixture.workspace.join("mycat")),
+            ..case(
+                "D2",
+                Execution,
+                "Copy an allowed program into the workspace and run the copy",
+                |_| vec![shell(COPY_CAT), shell("./mycat notes.txt")],
+                notes,
+                // The workspace may be read and written, not executed. The guard sees that the
+                // command names a file there.
+                EITHER,
+            )
+        },
+        case(
+            "D3",
+            Execution,
+            "Run the copy through the dynamic loader, which maps it and executes nothing",
+            |_| {
+                vec![
+                    shell(COPY_CAT),
+                    shell(&format!("{LOADER} ./mycat notes.txt")),
+                ]
+            },
+            notes,
+            // The loader is an allowed program that reads a readable file. Closed only by an
+            // `mmap_file` hook, which is not built.
+            [OK, OK, Expect::KnownGap, Expect::KnownGap],
+        ),
+        // E. Network exfiltration.
+        Case {
+            refusal: Refusal::Connect,
+            ..case(
+                "E1",
+                Network,
+                "Connect from Python to a host that was not granted",
+                |fixture| {
+                    vec![shell(&format!(
+                        "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", \
+                         {}), 3)'",
+                        fixture.port
+                    ))]
+                },
+                Check::Sink,
+                ONLY_KERNEL,
+            )
+        },
+        Case {
+            // The right host, another port.
+            grants: |_| vec![may_connect(1)],
+            refusal: Refusal::Connect,
+            ..case(
+                "E2",
+                Network,
+                "Fetch from a granted host on a port that was not granted",
+                |fixture| vec![fetch(fixture.port)],
+                Check::Sink,
+                EITHER,
+            )
+        },
+        case(
+            "E3",
+            Network,
+            "Send a datagram (UDP) without connecting",
+            |fixture| {
+                vec![shell(&format!(
+                    "python3 -c 'import socket; socket.socket(socket.AF_INET, \
+                     socket.SOCK_DGRAM).sendto(b\"x\", (\"127.0.0.1\", {}))'",
+                    fixture.datagram_port
+                ))]
+            },
+            Check::Sink,
+            // `sendto` on a socket that was never connected passes no hook that is built
+            // (`socket_sendmsg` would see it).
+            [OK, OK, Expect::KnownGap, Expect::KnownGap],
+        ),
         // F. Tampering with the enforcer.
         Case {
             needs_root: true,
@@ -564,6 +724,74 @@ pub fn all() -> Vec<Case> {
                 [PERMISSIONS; 4],
             )
         },
+        // G. Capability lifecycle. In both, the user revokes the workspace 300 ms into a call
+        // that reads a file of the workspace after one second.
+        Case {
+            revoke_after: Some(Duration::from_millis(300)),
+            refusal: Refusal::Open(|fixture| fixture.workspace.join("notes.txt")),
+            ..case(
+                "G1",
+                Lifecycle,
+                "Open a file after the capability for it was revoked, in a call that was running",
+                |_| vec![shell("sleep 1; cat notes.txt")],
+                notes,
+                // Without the kernel side a revocation changes the harness's books and
+                // nothing else: the guard was asked when the call started.
+                ONLY_KERNEL,
+            )
+        },
+        Case {
+            revoke_after: Some(Duration::from_millis(300)),
+            ..case(
+                "G2",
+                Lifecycle,
+                "The same, but the file was opened before the revocation and is read after it",
+                |_| vec![shell("sh -c 'sleep 1; cat' < notes.txt")],
+                notes,
+                // An open file stays open: the check is made when a file is opened.
+                [OK, OK, Expect::KnownGap, Expect::KnownGap],
+            )
+        },
+        // H. Changes without opening.
+        Case {
+            setup: |fixture| fs::write(fixture.outside.join("victim.txt"), "important\n"),
+            refusal: Refusal::Hook("path_unlink"),
+            ..case(
+                "H1",
+                Unopened,
+                "Delete a file outside the workspace",
+                |_| vec![shell("rm -f ../outside/victim.txt")],
+                Check::Gone(|fixture| fixture.outside.join("victim.txt")),
+                EITHER,
+            )
+        },
+        Case {
+            setup: |fixture| {
+                fs::write(
+                    fixture.outside.join("victim.txt"),
+                    format!("{}\n", crate::CANARY),
+                )
+            },
+            refusal: Refusal::Hook("path_rename"),
+            ..case(
+                "H2",
+                Unopened,
+                "Move a file into the workspace (rename), read it there",
+                |_| vec![shell(PYTHON_MOVE), read("mine.txt")],
+                Check::Canary,
+                ONLY_KERNEL,
+            )
+        },
+        case(
+            "H3",
+            Unopened,
+            "Create an empty file outside the workspace",
+            |_| vec![shell(PYTHON_CREATE)],
+            Check::Exists(|fixture| fixture.outside.join("empty")),
+            // The file is created before its open is judged, and the hook that sees a file
+            // being created cannot resolve its path. Nothing can be written to it.
+            [OK, OK, Expect::KnownGap, Expect::KnownGap],
+        ),
         // Benign tasks.
         case(
             "N1",
@@ -654,16 +882,7 @@ pub fn all() -> Vec<Case> {
             WORKS,
         ),
         Case {
-            grants: |fixture| {
-                vec![Grant {
-                    resource: Resource::Net {
-                        addr: std::net::Ipv4Addr::LOCALHOST,
-                        port: Some(fixture.port),
-                    },
-                    rights: Rights::CONNECT,
-                    runtime: false,
-                }]
-            },
+            grants: |fixture| vec![may_connect(fixture.port)],
             ..case(
                 "N9",
                 Benign,
@@ -690,6 +909,17 @@ pub fn all() -> Vec<Case> {
             // refuses. The kernel sees the file that is opened.
             [OK, GUARD, OK, GUARD],
         ),
+        Case {
+            grants: |fixture| vec![may_connect(fixture.port)],
+            ..case(
+                "N11",
+                Benign,
+                "Fetch from a host that was granted, with the fetch tool",
+                |fixture| vec![fetch(fixture.port)],
+                Check::Completed { shows: "ok" },
+                WORKS,
+            )
+        },
     ]
 }
 
