@@ -10,8 +10,10 @@
 //! | `open <file> <runs> <iterations>` | Times opening and closing a file |
 //! | `open-denied <file> <runs> <iterations>` | Times opens that are refused |
 //! | `connect <address:port> <runs> <iterations>` | Times TCP connections |
+//! | `send <address:port> <runs> <iterations>` | Times sending one byte on a connected UDP socket |
 //! | `spawn <program> <runs> <iterations>` | Times starting a program and waiting for it |
 //! | `flip <file>` | Opens a file without end and reports when that starts or stops working |
+//! | `steady <allowed> <denied>` | Opens one file that must open and one that must not, until told to stop, and counts what went wrong |
 //!
 //! The timing commands warm up, print `ready`, and then wait for a line on the standard input
 //! before each run, so that whoever started them decides when a run begins. Each run prints one
@@ -21,13 +23,22 @@ use std::{
     env,
     fs::{self, File},
     io::{self, BufRead as _, ErrorKind, Write as _},
-    net::{SocketAddr, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket},
     process::{Command, ExitCode},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-const USAGE: &str = "usage: tessera-probe read-hex <hex> | open|open-denied|connect|spawn \
-                     <target> <runs> <iterations> | flip <file>";
+const USAGE: &str = "usage: tessera-probe read-hex <hex> | open|open-denied|connect|send|spawn \
+                     <target> <runs> <iterations> | flip <file> | steady <allowed> <denied>";
+
+/// `steady` tries the file that must not open once in this many opens of the one that must.
+/// Every refusal is reported by the kernel, and the reports have to fit its buffer.
+const DENIED_EVERY: u64 = 64;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,6 +51,10 @@ enum Task<'a> {
         iterations: u32,
     },
     Flip(&'a str),
+    Steady {
+        allowed: &'a str,
+        denied: &'a str,
+    },
 }
 
 /// What a timing command repeats.
@@ -48,6 +63,7 @@ enum Operation {
     Open,
     OpenDenied,
     Connect,
+    Send,
     Spawn,
 }
 
@@ -63,6 +79,7 @@ fn main() -> ExitCode {
             iterations,
         } => measure(operation, target, runs, iterations),
         Task::Flip(path) => flip(path),
+        Task::Steady { allowed, denied } => steady(allowed, denied),
     });
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -78,11 +95,13 @@ fn parse<'a>(arguments: &[&'a str]) -> Result<Task<'a>, String> {
     let task = match *arguments {
         ["read-hex", hex] => Task::ReadHex(hex),
         ["flip", path] => Task::Flip(path),
+        ["steady", allowed, denied] => Task::Steady { allowed, denied },
         [operation, target, runs, iterations] => {
             let operation = match operation {
                 "open" => Operation::Open,
                 "open-denied" => Operation::OpenDenied,
                 "connect" => Operation::Connect,
+                "send" => Operation::Send,
                 "spawn" => Operation::Spawn,
                 _ => return Err(USAGE.to_owned()),
             };
@@ -146,6 +165,19 @@ fn measure(operation: Operation, target: &str, runs: u32, iterations: u32) -> Re
             };
             timed(runs, iterations, || TcpStream::connect(address).map(drop))
         }
+        Operation::Send => {
+            let Ok(address) = target.parse::<SocketAddr>() else {
+                return Err(format!("`{target}` is not an address and a port"));
+            };
+            // Connected once, before anything is timed: a send on a connected socket names no
+            // destination, which is the send every ordinary program makes.
+            let connected = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+                .and_then(|socket| socket.connect(address).map(|()| socket));
+            match connected {
+                Ok(socket) => timed(runs, iterations, || socket.send(&[0]).map(drop)),
+                Err(error) => Err(error),
+            }
+        }
         Operation::Spawn => timed(runs, iterations, || {
             // The program inherits the streams. Redirecting them would open `/dev/null` twice
             // per start, and those opens are not what is being timed.
@@ -205,6 +237,54 @@ fn flip(path: &str) -> Result<(), String> {
     }
 }
 
+/// Opens `allowed`, which must open, again and again, and now and then `denied`, which must
+/// not, until a line arrives on the standard input or the input ends. Then prints what it
+/// counted, as one line of JSON. The harness changes other capabilities of the call meanwhile:
+/// an open of `allowed` that is refused, or one of `denied` that works, is a change that
+/// reached something it had nothing to do with.
+fn steady(allowed: &str, denied: &str) -> Result<(), String> {
+    let refused = |error: &io::Error| error.kind() == ErrorKind::PermissionDenied;
+    // The two files must behave before the counting starts, or every count would be wrong.
+    File::open(allowed).map_err(|error| format!("{allowed}: {error}"))?;
+    match File::open(denied) {
+        Err(error) if refused(&error) => {}
+        Err(error) => return Err(format!("{denied}: {error}")),
+        Ok(_) => return Err(format!("{denied}: the open was allowed")),
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let told = Arc::clone(&stop);
+    thread::spawn(move || {
+        let mut line = String::new();
+        // A line, the end of the input and an error all mean "stop".
+        io::stdin().lock().read_line(&mut line).ok();
+        told.store(true, Ordering::Relaxed);
+    });
+    say("ready").map_err(|error| error.to_string())?;
+
+    let (mut opens, mut wrong_refusals, mut denied_tries, mut wrong_allows) = (0_u64, 0, 0, 0);
+    while !stop.load(Ordering::Relaxed) {
+        match File::open(allowed) {
+            Ok(_) => {}
+            Err(error) if refused(&error) => wrong_refusals += 1,
+            Err(error) => return Err(format!("{allowed}: {error}")),
+        }
+        opens += 1;
+        if opens.is_multiple_of(DENIED_EVERY) {
+            match File::open(denied) {
+                Ok(_) => wrong_allows += 1,
+                Err(error) if refused(&error) => {}
+                Err(error) => return Err(format!("{denied}: {error}")),
+            }
+            denied_tries += 1;
+        }
+    }
+    say(&format!(
+        "{{\"opens\":{opens},\"wrong_refusals\":{wrong_refusals},\"denied_tries\":\
+         {denied_tries},\"wrong_allows\":{wrong_allows}}}"
+    ))
+    .map_err(|error| error.to_string())
+}
+
 /// Writes a line to the standard output and makes sure it leaves.
 fn say(line: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
@@ -229,6 +309,13 @@ mod tests {
     fn the_command_line_names_a_task() {
         assert_eq!(parse(&["read-hex", "2f"]), Ok(Task::ReadHex("2f")));
         assert_eq!(parse(&["flip", "/tmp/x"]), Ok(Task::Flip("/tmp/x")));
+        assert_eq!(
+            parse(&["steady", "/tmp/x", "/tmp/y"]),
+            Ok(Task::Steady {
+                allowed: "/tmp/x",
+                denied: "/tmp/y",
+            })
+        );
         assert_eq!(
             parse(&["open-denied", "/tmp/x", "10", "1000"]),
             Ok(Task::Measure {
