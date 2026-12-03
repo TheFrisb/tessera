@@ -255,6 +255,10 @@ impl State {
                 "call {call} was stopped: it held what capability #{capability} gave it"
             )),
             Event::ControlRejected { reason } => self.note(format!("not done: {reason}")),
+            Event::ReplayDiverged { call, .. } => self.note(format!(
+                "call {call} did not return what it returned in the recorded run: from here on \
+                 this is another run than the recorded one"
+            )),
             Event::Aborted { reason } => {
                 self.busy = Busy::Idle;
                 self.note(format!("stopped: {reason}"));

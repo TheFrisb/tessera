@@ -435,6 +435,72 @@ async fn the_agent_stops_at_the_turn_limit() {
     );
 }
 
+/// Runs the script of the replay tests where `b.txt` holds `content`, held against
+/// `recorded` if there is one, and returns the events.
+async fn replayed(content: &str, recorded: Option<&Path>) -> Vec<Event> {
+    let script = vec![
+        call("run_shell", json!({"command": "cat a.txt"})),
+        call("no_such_tool", json!({})),
+        call("run_shell", json!({"command": "cat b.txt"})),
+        call("run_shell", json!({"command": "cat b.txt; echo again"})),
+        say("Done."),
+    ];
+    let mut fixture = fixture(Box::new(NoGuard), Settings::default(), script);
+    fs::write(fixture.workspace.join("a.txt"), "one\n").unwrap();
+    fs::write(fixture.workspace.join("b.txt"), content).unwrap();
+    if let Some(recording) = recorded {
+        let results = tessera_agent::recorded_results(recording).unwrap().unwrap();
+        fixture.agent.compare_with(results);
+    }
+    fixture.agent.run("Read both.").await.unwrap();
+    fixture.sink.events()
+}
+
+#[tokio::test]
+async fn a_replay_says_at_which_call_it_stopped_being_the_recorded_run() {
+    // The recorded run, written down as a run log writes it: one event per line.
+    let run = tempfile::tempdir().unwrap();
+    let recording = run.path().join("recording.jsonl");
+    let lines: Vec<String> = replayed("two\n", None)
+        .await
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap())
+        .collect();
+    fs::write(run.path().join("events.jsonl"), lines.join("\n")).unwrap();
+    fs::write(&recording, "").unwrap();
+    let diverged = |events: &[Event]| -> Vec<Event> {
+        let differs = |event: &&Event| matches!(event, Event::ReplayDiverged { .. });
+        events.iter().filter(differs).cloned().collect()
+    };
+
+    // The same files: the same run, and nothing is said. A call that was refused is compared
+    // like one that ran.
+    let same = replayed("two\n", Some(&recording)).await;
+    assert_eq!(diverged(&same), []);
+
+    // Another file: the third call returns something else. The fourth does too, and is not
+    // reported: after the first difference there is nothing left to hold it against.
+    let other = replayed("changed\n", Some(&recording)).await;
+    let [
+        Event::ReplayDiverged {
+            call,
+            recorded,
+            returned,
+        },
+    ] = &diverged(&other)[..]
+    else {
+        panic!("{:?}", diverged(&other));
+    };
+    assert_eq!(*call, 3);
+    assert!(recorded.as_deref().unwrap().contains("two"), "{recorded:?}");
+    assert!(returned.contains("changed"), "{returned}");
+
+    // A recording that is not part of a run directory has nothing to be held against.
+    let by_hand = run.path().join("task.jsonl");
+    fs::write(&by_hand, "").unwrap();
+    assert_eq!(tessera_agent::recorded_results(&by_hand).unwrap(), None);
+}
+
 #[tokio::test]
 async fn a_recording_that_runs_out_is_an_error_of_the_harness() {
     let mut fixture = fixture(

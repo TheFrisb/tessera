@@ -1,7 +1,7 @@
 //! The agent loop: ask the model, run the tools it asks for, tell it what happened, repeat.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Write as _,
     sync::Arc,
     time::{Duration, Instant},
@@ -18,6 +18,7 @@ use tokio::{
 use crate::{
     AgentError, ChatRequest, ChatResponse, Event, EventSink, Guard, KernelRecord, Message,
     ModelProvider, Plan, RefusedBy, Session, Stop, Tool, ToolDefinition, ToolRequest,
+    replay::refused,
     run::{self, Output},
     tool::standard_tools,
 };
@@ -102,6 +103,9 @@ pub struct Agent {
     queued: VecDeque<String>,
     /// What the user granted or revoked since the model was last given a prompt.
     news: Vec<String>,
+    /// What each tool call returned in the run whose recording is being played back, until
+    /// the first call that returns something else.
+    recorded: Option<BTreeMap<u64, String>>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -144,11 +148,39 @@ impl Agent {
             calls: 0,
             queued: VecDeque::new(),
             news: Vec::new(),
+            recorded: None,
         };
         for capability in agent.session.capabilities() {
             agent.emit(&Event::CapabilityMinted(capability.into()))?;
         }
         Ok(agent)
+    }
+
+    /// Holds this run against a recorded one: `recorded` is what each tool call returned
+    /// then ([`recorded_results`](crate::recorded_results)). The first call that returns
+    /// something else is reported as [`Event::ReplayDiverged`].
+    pub fn compare_with(&mut self, recorded: BTreeMap<u64, String>) {
+        self.recorded = Some(recorded);
+    }
+
+    /// Says so if `told`, what the model is told about `call`, is not what it was told in
+    /// the recorded run.
+    fn compare(&mut self, call: ToolCallId, told: &str) -> Result<(), AgentError> {
+        let Some(recorded) = &self.recorded else {
+            return Ok(());
+        };
+        let then = recorded.get(&call.as_u64());
+        if then.map(String::as_str) == Some(told) {
+            return Ok(());
+        }
+        let event = Event::ReplayDiverged {
+            call: call.as_u64(),
+            recorded: then.cloned(),
+            returned: told.to_owned(),
+        };
+        // Once: after the first difference the two runs are different runs.
+        self.recorded = None;
+        self.emit(&event)
     }
 
     /// The session.
@@ -364,7 +396,9 @@ impl Agent {
                     by,
                     reason: reason.clone(),
                 })?;
-                return Ok(format!("Refused before anything was started: {reason}"));
+                let told = refused(&reason);
+                self.compare(call, &told)?;
+                return Ok(told);
             }
         };
 
@@ -462,6 +496,7 @@ impl Agent {
         if cancelled {
             return Err(AgentError::Cancelled);
         }
+        self.compare(call, &result)?;
         Ok(result)
     }
 

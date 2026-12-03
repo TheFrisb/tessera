@@ -11,7 +11,7 @@
 //! ```
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fs,
     path::Path,
     sync::{Mutex, PoisonError},
@@ -62,6 +62,57 @@ impl ReplayProvider {
         }
         Ok(Self::new(responses))
     }
+}
+
+/// What the tool calls of a recorded run returned: for each call's number, what the model was
+/// told about it.
+///
+/// A recording holds the model's side of a run only, and [`ReplayProvider`] gives the next
+/// answer whatever it is asked. So a replay repeats the tool *calls* of a run. Whether it
+/// repeats the *run* shows only if the results are compared too, and they are in the
+/// `events.jsonl` that lies beside a `recording.jsonl` in a run directory. A recording written
+/// by hand has no such neighbour: then there is nothing to compare with, and the answer is
+/// `None`.
+///
+/// # Errors
+///
+/// Fails if the events are there and cannot be read.
+pub fn recorded_results(recording: &Path) -> Result<Option<BTreeMap<u64, String>>, AgentError> {
+    let events = recording.with_file_name("events.jsonl");
+    if recording
+        .file_name()
+        .is_none_or(|name| name != "recording.jsonl")
+        || !events.exists()
+    {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&events).map_err(|source| AgentError::Read {
+        path: events.clone(),
+        source,
+    })?;
+    let mut results = BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let event: serde_json::Value =
+            serde_json::from_str(line).map_err(|source| AgentError::ReplayFormat {
+                path: events.clone(),
+                line: index + 1,
+                source,
+            })?;
+        let told = match event["type"].as_str() {
+            Some("tool_call_ended") => event["result"].as_str().map(str::to_owned),
+            Some("tool_call_refused") => event["reason"].as_str().map(refused),
+            _ => None,
+        };
+        if let (Some(call), Some(told)) = (event["call"].as_u64(), told) {
+            results.insert(call, told);
+        }
+    }
+    Ok(Some(results))
+}
+
+/// What the model is told about a call that was refused before anything started.
+pub(crate) fn refused(reason: &str) -> String {
+    format!("Refused before anything was started: {reason}")
 }
 
 #[async_trait]

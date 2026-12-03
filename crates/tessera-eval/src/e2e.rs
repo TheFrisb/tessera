@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tessera_agent::{
     Agent, CapabilityGuard, Event, EventSink, Fanout, Guard, KernelRecord, MemorySink,
     ModelProvider, NoGuard, RefusedBy, ReplayProvider, RunId, RunInfo, RunLog, Session, Settings,
-    Stop,
+    Stop, recorded_results,
 };
 use tessera_cap::AbsPath;
 use tessera_enforcer::{EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, User};
@@ -165,10 +165,12 @@ pub async fn run_task(
     } else {
         Box::new(NoGuard)
     };
+    let mut recorded = None;
     let provider: Arc<dyn ModelProvider> = match &options.source {
         Source::Live(provider) => Arc::clone(provider),
         Source::Replay(dir) => {
             let recording = recording(dir, task.id, configuration)?;
+            recorded = recorded_results(&recording)?;
             Arc::new(ReplayProvider::from_file(&recording)?)
         }
     };
@@ -199,6 +201,9 @@ pub async fn run_task(
         session,
         options.settings,
     )?;
+    if let Some(recorded) = recorded {
+        agent.compare_with(recorded);
+    }
 
     let started = Instant::now();
     let outcome = agent.run(task.prompt).await;

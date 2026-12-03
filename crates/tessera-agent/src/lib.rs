@@ -43,7 +43,7 @@ pub use self::{
     model::{ChatRequest, ChatResponse, Message, ModelProvider, ToolDefinition, ToolRequest},
     openai::OpenAiCompatProvider,
     path::resolve,
-    replay::ReplayProvider,
+    replay::{ReplayProvider, recorded_results},
     run::TOOL_PATH,
     session::Session,
     tool::{

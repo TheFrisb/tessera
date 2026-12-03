@@ -146,6 +146,16 @@ fn line(event: &Event) -> Option<(String, String)> {
             format!("call {call}: it held what capability #{capability} gave it"),
         ),
         Event::ControlRejected { reason } => ("not done".to_owned(), one_line(reason)),
+        Event::ReplayDiverged { call, recorded, .. } => (
+            "diverged".to_owned(),
+            match recorded {
+                Some(_) => format!(
+                    "at call {call}: it returned something else than in the recorded run \
+                     (events.jsonl has both)"
+                ),
+                None => format!("at call {call}: the recorded run has no such call"),
+            },
+        ),
         _ => return None,
     };
     Some(line)

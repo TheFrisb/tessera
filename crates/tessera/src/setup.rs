@@ -11,7 +11,7 @@ use serde_json::json;
 use tessera_agent::{
     ANTHROPIC_BASE_URL, Agent, AnthropicProvider, CapabilityGuard, EventSink, Fanout, Guard,
     ModelProvider, NoGuard, OpenAiCompatProvider, ReplayProvider, RunId, RunInfo, RunLog, Session,
-    Settings, resolve,
+    Settings, recorded_results, resolve,
 };
 use tessera_cap::{AbsPath, Grant, Rights};
 use tessera_enforcer::{
@@ -281,7 +281,13 @@ impl Setup {
             tool_output_limit: agent.tool_output_limit,
         };
         let sink = Arc::<Fanout>::clone(&events);
-        let agent = Agent::new(provider, enforcer, guard, sink, session, settings)?;
+        let mut agent = Agent::new(provider, enforcer, guard, sink, session, settings)?;
+        // A recording from a run directory is held against what the tools returned then.
+        if let Model::Replay(recording) = &self.model
+            && let Some(recorded) = recorded_results(recording)?
+        {
+            agent.compare_with(recorded);
+        }
         Ok(Run { agent, log, events })
     }
 

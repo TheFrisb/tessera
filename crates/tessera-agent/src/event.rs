@@ -130,6 +130,18 @@ pub enum Event {
         /// Why, for a person.
         reason: String,
     },
+    /// A run that plays a recording back is no longer the recorded run: a tool call returned
+    /// something else than it did then. Reported once, for the first call that differs. The
+    /// model's answers still come from the recording, so from here on the run shows what
+    /// those tool calls do now, not what the recorded run did.
+    ReplayDiverged {
+        /// The call.
+        call: u64,
+        /// What the model was told in the recorded run. `None` if that run had no such call.
+        recorded: Option<String>,
+        /// What it is told now.
+        returned: String,
+    },
     /// Work on the prompt ended without the agent finishing it: the harness could not go on,
     /// or the user stopped it.
     Aborted {

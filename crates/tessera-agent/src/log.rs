@@ -402,6 +402,14 @@ fn transcribe(event: &Event, transcript: &mut String) {
             "\n> **Stopped:** call {call}, which held what capability #{capability} gave it"
         ),
         Event::ControlRejected { reason } => writeln!(transcript, "\n> **Not done:** {reason}"),
+        Event::ReplayDiverged { call, recorded, .. } => writeln!(
+            transcript,
+            "\n> **Not the recorded run from here on:** call {call} {}",
+            match recorded {
+                Some(_) => "returned something else than in the recorded run",
+                None => "has no counterpart in the recorded run",
+            }
+        ),
         _ => Ok(()),
     };
     debug_assert!(written.is_ok(), "writing to a string failed");
