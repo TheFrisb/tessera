@@ -43,8 +43,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tessera_cap::{AbsPath, Capability, CapabilityStore, Holder, Resource, Rights, ToolCallId};
 use tessera_enforcer::{
-    CgroupEnforcer, EbpfConfig, EbpfEnforcer, Enforcer, LsmProgram, Mode, NoEnforcer, Sandbox,
-    User, Verdict, lsm_programs,
+    CgroupEnforcer, EbpfConfig, EbpfEnforcer, Enforcer, LandlockEnforcer, LsmProgram, Mode,
+    NoEnforcer, Sandbox, User, Verdict, lsm_programs,
 };
 
 use crate::machine::is_virtual;
@@ -225,6 +225,10 @@ enum Condition {
     Outside,
     /// The process is in a tool call's cgroup, in enforce mode.
     Inside,
+    /// No eBPF program is loaded. The process is in a cgroup of its own and confined by
+    /// Landlock rules made from the capabilities it would hold under `inside`. The
+    /// comparison: only opens and the setting up of a call are measured under it.
+    Landlock,
 }
 
 impl Condition {
@@ -233,6 +237,7 @@ impl Condition {
             Self::Unloaded => "unloaded",
             Self::Outside => "outside",
             Self::Inside => "inside",
+            Self::Landlock => "landlock",
         }
     }
 }
@@ -244,6 +249,8 @@ pub struct Sample {
     pub operation: &'static str,
     /// `unloaded`: no eBPF program is loaded. `outside`: loaded, the probe in a cgroup the
     /// programs were not told about. `inside`: the probe in a tool call's cgroup, enforcing.
+    /// `landlock`: none loaded, the probe confined by Landlock rules from the same
+    /// capabilities.
     pub condition: &'static str,
     /// The round, from 1.
     pub round: u32,
@@ -287,7 +294,9 @@ pub struct Workload {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Setup {
     /// `unloaded`: no kernel side, so that only the program is started. `inside`: the kernel
-    /// side makes a cgroup, writes the capabilities, and removes both afterwards.
+    /// side makes a cgroup, writes the capabilities, and removes both afterwards. `landlock`:
+    /// a cgroup is made, the capabilities become Landlock rules, and the program applies
+    /// them to itself before it runs.
     pub condition: &'static str,
     /// The round, from 1.
     pub round: u32,
@@ -439,6 +448,14 @@ pub fn run(
     let ebpf = |part: &str| {
         EbpfEnforcer::start(&config(part)).context("the kernel side could not be started")
     };
+    let landlock = |part: &str| {
+        let config = config(part);
+        LandlockEnforcer::start(&config.cgroup_root, &config.run_id, options.user)
+            .context("Landlock could not be started")
+    };
+    // The comparison is made where the kernel side is measured, as root, and only on a
+    // kernel that has Landlock.
+    let with_landlock = options.root && LandlockEnforcer::is_offered();
     // Where the probe runs when it is not in a tool call: a cgroup like a call's, which no
     // program was told about. Without root there are no cgroups to make.
     let plain: Box<dyn Enforcer> = if options.root {
@@ -464,17 +481,19 @@ pub fn run(
         kernel_stats: Vec::new(),
     };
     let rounds = options.counts.rounds;
-    let compared: &[Condition] = if options.root {
-        &[Condition::Unloaded, Condition::Outside, Condition::Inside]
-    } else {
-        &[Condition::Unloaded]
-    };
+    let mut compared = vec![Condition::Unloaded];
+    if options.root {
+        compared.extend([Condition::Outside, Condition::Inside]);
+    }
+    if with_landlock {
+        compared.push(Condition::Landlock);
+    }
 
     let mut samples = Vec::new();
     let wanted = |part| options.parts.contains(&part);
     if wanted(Part::Micro) {
         for round in 1..=rounds {
-            for (place, condition) in order.shuffled(compared).into_iter().enumerate() {
+            for (place, condition) in order.shuffled(&compared).into_iter().enumerate() {
                 let at = Place::new(condition, round, place)?;
                 // The programs are loaded for one condition and gone again after it: what
                 // comes next in the round starts from the same state every time.
@@ -486,6 +505,9 @@ pub fn run(
                     }
                     Condition::Inside => {
                         bench.condition(at, &ebpf(&format!("micro-{round}-inside"))?)
+                    }
+                    Condition::Landlock => {
+                        bench.condition(at, &landlock(&format!("micro-{round}-landlock"))?)
                     }
                 };
                 samples.extend(measured?);
@@ -539,15 +561,21 @@ pub fn run(
                 workloads.extend(measured?);
             }
         }
+        let mut compared = compared.to_vec();
+        if with_landlock {
+            compared.push(Condition::Landlock);
+        }
         for round in 1..=rounds {
-            for (place, condition) in order.shuffled(compared).into_iter().enumerate() {
+            for (place, condition) in order.shuffled(&compared).into_iter().enumerate() {
                 let at = Place::new(condition, round, place)?;
                 // Here the baseline is no call at all: what is measured is everything the
                 // kernel side adds around a program, its cgroup included.
-                let measured = if condition == Condition::Inside {
-                    bench.setups(at, &ebpf(&format!("setup-{round}"))?)
-                } else {
-                    bench.setups(at, &none)
+                let measured = match condition {
+                    Condition::Inside => bench.setups(at, &ebpf(&format!("setup-{round}"))?),
+                    Condition::Landlock => {
+                        bench.setups(at, &landlock(&format!("setup-{round}-landlock"))?)
+                    }
+                    Condition::Unloaded | Condition::Outside => bench.setups(at, &none),
                 };
                 setups.extend(measured?);
             }
@@ -660,10 +688,13 @@ struct Bench<'a> {
 
 impl Bench<'_> {
     /// Measures every operation once under one condition. Under `inside` the probe runs in a
-    /// call's cgroup with capabilities, where a refused open can be measured too.
+    /// call's cgroup with capabilities, where a refused open can be measured too. Under
+    /// `landlock` it holds the same capabilities as Landlock rules, and only opens are
+    /// measured: the comparison is about what a check on an open costs.
     fn condition(&mut self, at: Place, enforcer: &dyn Enforcer) -> anyhow::Result<Vec<Sample>> {
         let counts = self.options.counts;
         let inside = at.condition == Condition::Inside;
+        let landlock = at.condition == Condition::Landlock;
         let condition = at.condition.name();
         let listener = Listener::start()?;
         let mut operations = vec![
@@ -676,15 +707,18 @@ impl Bench<'_> {
             ("send", listener.datagrams.to_string(), counts.send),
             ("spawn", "/usr/bin/true".to_owned(), counts.spawn),
         ];
-        if inside {
+        if inside || landlock {
             let denied = self.files.denied.display().to_string();
             operations.insert(1, ("open-denied", denied, counts.open_denied));
+        }
+        if landlock {
+            operations.truncate(2);
         }
 
         let mut samples = Vec::new();
         for (operation, target, iterations) in operations {
             let call = self.next_call();
-            let capabilities = if inside {
+            let capabilities = if inside || landlock {
                 let endpoints = [listener.address, listener.datagrams];
                 let (store, _) = self
                     .files

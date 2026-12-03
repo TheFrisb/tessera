@@ -7,7 +7,7 @@
 
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 
-use tessera_enforcer::User;
+use tessera_enforcer::{LandlockEnforcer, User};
 use tessera_eval::bench::{self, Counts, Flip, Options, Part};
 
 /// The user the probe runs as: `nobody`, who owns nothing and may enter no home directory.
@@ -50,7 +50,13 @@ fn every_condition_is_measured_and_every_change_reaches_the_probe() {
     // A refused open can only be measured where something refuses.
     assert_eq!(runs("open-denied", "inside"), 4);
     assert_eq!(runs("open-denied", "outside"), 0);
-    // Each round goes through the three conditions once, each at a place of its own.
+    // Landlock is the comparison for an open, allowed and refused, and for nothing else.
+    let landlock = LandlockEnforcer::is_offered();
+    for (operation, measured) in [("open", 4), ("open-denied", 4), ("connect", 0)] {
+        let expected = if landlock { measured } else { 0 };
+        assert_eq!(runs(operation, "landlock"), expected, "{operation}");
+    }
+    // Each round goes through the conditions once, each at a place of its own.
     for round in [1, 2] {
         let mut places: Vec<(u32, &str)> = results
             .samples
@@ -61,7 +67,8 @@ fn every_condition_is_measured_and_every_change_reaches_the_probe() {
         places.sort_unstable();
         places.dedup();
         let positions: Vec<u32> = places.iter().map(|(position, _)| *position).collect();
-        assert_eq!(positions, [1, 2, 3], "{places:?}");
+        let expected: &[u32] = if landlock { &[1, 2, 3, 4] } else { &[1, 2, 3] };
+        assert_eq!(positions, expected, "{places:?}");
     }
 
     for sample in &results.samples {
@@ -182,7 +189,14 @@ fn every_condition_is_measured_and_every_change_reaches_the_probe() {
             .filter(|setup| setup.condition == condition);
         assert_eq!(calls.count(), 6, "{condition}");
     }
-    // Only the kernel side has anything to do when a call begins and ends.
+    // The set-up of a call is measured under Landlock too, where there is Landlock.
+    let under_landlock = |setup: &&bench::Setup| setup.condition == "landlock";
+    let expected = if landlock { 6 } else { 0 };
+    assert_eq!(
+        results.setups.iter().filter(under_landlock).count(),
+        expected
+    );
+    // Without a mechanism there is nothing to do when a call begins and ends.
     assert!(results.setups.iter().all(|setup| {
         setup.condition == "unloaded" || (setup.begin_ns > 1_000 && setup.end_ns > 1_000)
     }));

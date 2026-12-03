@@ -50,7 +50,7 @@ SHORT_RUN_NS = 50e6
 
 # The order of the tables and of the bars.
 OPERATIONS = ["open", "open-denied", "connect", "send", "spawn"]
-CONDITIONS = ["unloaded", "outside", "inside"]
+CONDITIONS = ["unloaded", "outside", "inside", "landlock"]
 OPERATION_NAMES = {
     "open": "open and close a file",
     "open-denied": "open, refused",
@@ -69,11 +69,12 @@ CONDITION_NAMES = {
     "unloaded": "not loaded",
     "outside": "loaded,\noutside",
     "inside": "loaded,\ninside",
+    "landlock": "Landlock",
 }
 
 # Three hues that stay apart for colour-blind readers (checked, all pairs). Two of them are
 # pale against white, so every bar also carries its condition as a label and its value as text.
-COLOURS = {"unloaded": "#257de0", "outside": "#f47230", "inside": "#00b894"}
+COLOURS = {"unloaded": "#257de0", "outside": "#f47230", "inside": "#00b894", "landlock": "#8e5bd0"}
 TEXT = "#191919"
 QUIET = "#666666"
 GRID = "#e6e6e6"
@@ -223,6 +224,9 @@ def micro(run, meta, samples):
                 theirs = cells.get((base_operation, baseline))
                 if (operation, condition) == (base_operation, baseline):
                     compared.append("baseline")
+                elif (condition, baseline) == ("landlock", "outside"):
+                    # Under `landlock` no eBPF program is loaded: there is no "outside" of it.
+                    compared.append("")
                 elif theirs and CONDITIONS.index(baseline) < CONDITIONS.index(condition):
                     compared.append(against(values, theirs, rng))
                 else:
@@ -241,6 +245,17 @@ def micro(run, meta, samples):
         "`inside`: it is in a tool call's cgroup, in enforce mode, holding the capabilities it "
         "needs. `inside` against `outside` is what the lookup costs; `outside` against "
         "`unloaded` is what every other process on the machine pays.",
+        *(
+            [
+                "",
+                "`landlock` is the comparison: no eBPF program is loaded, and the process is "
+                "confined by Landlock rules made from the same capabilities. Only opens are "
+                "measured under it. Landlock reports nothing to the harness, so the time of an "
+                "open it refuses holds no report.",
+            ]
+            if any(condition == "landlock" for _, condition in stats)
+            else []
+        ),
         "",
         ROUNDS_NOTE,
         "",
@@ -265,8 +280,9 @@ def micro(run, meta, samples):
         if (operation, "unloaded") not in stats:
             continue
         bars = [(operation, condition) for condition in CONDITIONS if (operation, condition) in stats]
-        if operation == "open" and ("open-denied", "inside") in stats:
-            bars.append(("open-denied", "inside"))
+        for confined in ("inside", "landlock"):
+            if operation == "open" and ("open-denied", confined) in stats:
+                bars.append(("open-denied", confined))
         drawn = [
             (condition, stats[(operation_, condition)], operation_ == "open-denied")
             for operation_, condition in bars
@@ -281,7 +297,12 @@ def bar_panels(stem, panels):
     the bars as (condition, (median, low, high) in nanoseconds, whether hatched)."""
     if not panels:
         return
-    figure, axes = plt.subplots(1, len(panels), figsize=(3.4 * len(panels), 3.6), squeeze=False)
+    # A panel is as wide as its bars need: a label under each bar takes the same room in
+    # every panel, also where there are six bars.
+    slots = [max(len(bars), 3) for _, _, bars in panels]
+    figure, axes = plt.subplots(
+        1, len(panels), figsize=(1.14 * sum(slots), 3.6), squeeze=False, width_ratios=slots,
+    )
     for axis, (title, per, bars) in zip(axes[0], panels):
         top = max(high for _, (_, _, high), _ in bars)
         unit, scale = ("ms", 1e6) if top >= 1e6 else ("µs", 1e3) if top >= 1e4 else ("ns", 1.0)
@@ -597,7 +618,14 @@ def whole_programs(run, meta, rows, setups):
             "call to begin or end, and what is left is the start of a program. Under "
             "`inside` the call gets a cgroup and its capabilities are written before the "
             "program starts, and both are removed after it. The steps are medians over all "
-            "calls; the whole call is treated by rounds like the programs above.",
+            "calls; the whole call is treated by rounds like the programs above."
+            + (
+                " Under `landlock`, the comparison, the call gets a cgroup as well, its "
+                "capabilities become Landlock rules (each needs its file opened), and the "
+                "program applies them to itself before it runs."
+                if "landlock" in by_condition
+                else ""
+            ),
             "",
             "| Condition | " + " | ".join(name for _, name in steps) + " | Whole call | "
             "Against `unloaded` | Rounds |",
