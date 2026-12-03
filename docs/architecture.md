@@ -163,10 +163,16 @@ rights = ["connect"]
 ```
 
 No policy language. A list of grants is the whole format: a path is one file or, with a final
-`/**`, a directory tree; a host is an address or a name with a port, or `:*` for every port. A
-key the format does not know is an error, so that a misspelt `rights` cannot quietly grant
-nothing. Parsing is in `tessera-cap` and does no I/O: the binary reads the file, resolves the
-workspace, and passes in the function that looks host names up.
+`/**`, a directory tree; a host is an address or a name, with a port, or with `:*` or nothing
+for every port. A key the format does not know is an error, so that a misspelt `rights` cannot
+quietly grant nothing. Parsing is in `tessera-cap` and does no I/O: the binary reads the file,
+resolves the workspace, and passes in the function that looks host names up.
+
+A grant names a file by its real path, as the kernel side will see it. The workspace is made
+real when the policy is loaded. Any other path is taken as written, and if it leads through a
+symbolic link the policy is refused with the real path in the message (day 11): such a
+grant used to be accepted and then matched nothing. A path that does not exist yet cannot be
+checked. A grant on `/**` is accepted; `tessera doctor --config` warns about it.
 
 ## 5. Kernel side
 
@@ -338,7 +344,8 @@ Details for whoever writes these programs:
   for a look. The kernel never asks the hook about a process's access to itself, and a child
   that asks to be traced (`strace <command>`) goes through `ptrace_traceme`, so both keep
   working. Yama, where it is active, is asked before BPF and already refuses an unprivileged
-  attach to anything but a descendant; this hook also holds for a tool that runs as root.
+  attach to anything but a descendant; this hook also holds for a tool that runs as root
+  (which is not to say that a root tool is confined: section 9).
 
 ### Decision logic, the same in every hook
 
@@ -408,6 +415,7 @@ its count and writing it back. With one process flooding, the kernel tests find 
 pub trait Enforcer: Send + Sync {
     fn begin_call(&self, call: ToolCallId, capabilities: &[Capability]) -> Result<Sandbox, EnforcerError>;
     fn update_call(&self, call: ToolCallId, capabilities: &[Capability]) -> Result<(), EnforcerError>;
+    fn stop_call(&self, call: ToolCallId) -> Result<bool, EnforcerError>;
     fn end_call(&self, sandbox: Sandbox) -> Result<(), EnforcerError>;
     fn take_events(&self) -> Result<Reports, EnforcerError>;
 }
@@ -415,8 +423,12 @@ pub trait Enforcer: Send + Sync {
 
 Every method takes the complete set of capabilities of a call, never a single change. The
 enforcer compiles the set (`tessera_cap::path_entries`, `net_entries`), compares the result with
-what it wrote last time, and writes only the difference: new and changed entries first, stale
-ones after. There is no separate `grant` and `revoke`, for two reasons. One capability does not
+what it wrote last time, and writes only the difference: new and changed entries first, the
+longest pattern first among them, stale ones after. The longest first, because the kernel lets
+the longest matching entry decide alone: when one change narrows a directory and adds an entry
+below it, the entry below has to be there before the one above is narrowed, or an access would
+be refused for an instant that both the old and the new set allow. There is no separate `grant`
+and `revoke`, for two reasons. One capability does not
 map to one kernel entry, because an entry carries the union of every capability that covers it
 (section 5), so adding or removing one capability can change several entries. And with the whole
 set passed in, the capability store stays the one source of truth: the kernel cannot hold
@@ -428,6 +440,13 @@ and streams. `take_events` returns the kernel's decisions with the tool call eac
 worked out from the cgroup id in the event, and the number of decisions whose record was lost
 since the last call (section 5, "Event record"). The methods block; `end_call` waits for the killed
 processes to be gone.
+
+`stop_call` kills every process of a running call and leaves the call's sandbox in place until
+`end_call`. It is the other half of a revocation (section 7, `/revoke!`): `update_call` takes
+the access away for the next operation, and only the end of a process closes what it has open.
+It answers whether it could. `EbpfEnforcer` and `CgroupEnforcer` write `1` to the call's
+`cgroup.kill`. `NoEnforcer` has no hold on a call's processes and answers no, which is the
+trait's default.
 
 | Implementation | Behaviour | Tier |
 |---|---|---|
@@ -448,7 +467,8 @@ implementations each, the four evaluation configurations are a matter of wiring:
 ### Lifecycle of `EbpfEnforcer`
 
 Startup: check that `bpf` is in `/sys/kernel/security/lsm`, resolve the structure offsets, load
-and attach the programs, set the mode, create `/sys/fs/cgroup/tessera/<run-id>/`. The first check
+and attach the programs, set the mode, clear away what dead runs left under
+`/sys/fs/cgroup/tessera/` (below), create `/sys/fs/cgroup/tessera/<run-id>/` and lock it. The first check
 is not a formality: without the BPF security module the programs load and attach without any
 error and are then never called. The other prerequisites (BTF, cgroup v2, root) show up as errors
 from the steps that need them; `tessera doctor` asks for all of them ahead of time (section 8).
@@ -460,8 +480,22 @@ is empty, read the remaining events while the call is still known, delete the en
 directory.
 
 Shutdown, including panic: `Drop` kills every call cgroup and removes the directories. Programs
-and maps are not pinned, so they disappear with the process. Ctrl-C has to reach `Drop`, which is
-the binary's job (day 4).
+and maps are not pinned, so they disappear with the process. A signal has to reach `Drop`, which
+is the binary's job: every command waits for an interrupt (Ctrl-C), a termination (`kill`,
+`timeout`) and a hangup (a terminal window that is closed), and ends the ordinary way on each
+(`crates/tessera/src/stop.rs`; before day 11 only the UI did, and the other commands knew
+Ctrl-C alone).
+
+**What a killed harness leaves.** `SIGKILL` and a crash reach no `Drop`. The tool's own process
+dies with the harness (`PDEATHSIG`, below), but what that process started does not: the signal
+goes to the harness's direct children only. Such a process lives on in its call's cgroup, and
+with the programs gone nothing confines it any more. So a run keeps the directory of its cgroup
+open and locked (`flock`) for as long as it lives; the kernel drops the lock when the process
+ends, however it ends. The next enforcer that starts tries the lock of every directory under
+`tessera/`: one it can lock belongs to no living run, so its processes are killed and it is
+removed (`Cgroup::create_run`). A run that lives holds its lock and is left alone. Until that
+next start the survivors run unconfined: this is a stated limit (section 9), and a kernel test
+shows both halves of it.
 
 ### Starting a tool process
 
@@ -520,6 +554,7 @@ pub enum Command {
     Prompt(String),
     Grant { resource: Resource, rights: Rights },
     Revoke(CapabilityId),
+    RevokeAndStop(CapabilityId),
 }
 ```
 
@@ -532,6 +567,7 @@ moment it arrives:
 |---|---|---|
 | `Grant` | A capability is minted for the session | A shell call holds the whole session, so a capability is derived for it and pushed to its cgroup (`update_call`). A file-tool call holds one file and is not widened |
 | `Revoke(id)` | The capability and everything derived from it are removed. Only a capability of the session can be named | If the call held something derived from it, the call's cgroup is updated: the tool loses the access at its next open or connect |
+| `RevokeAndStop(id)` | As `Revoke` | As `Revoke`, and then, if the call held something derived from it, every process of the call is killed (`stop_call`). The rules are changed first, so nothing of the call can use the capability in between. The call ends as a call whose program was killed (`killed by signal 9`), and a `tool_call_stopped` event says why. Without the kernel side nothing is killed and a `control_rejected` event says so |
 | `Prompt` | | Waits until the work in progress has ended |
 
 The kernel is updated first and the event is written second, so the time between the user's
@@ -563,7 +599,7 @@ for a shell command).
 | `read_file` | `cat -- <path>` |
 | `write_file` | `dd of=<path>`, the content on standard input |
 | `run_shell` | `sh -c <command>` |
-| `http_fetch` | `curl --disable --silent --show-error --max-time 20 --resolve <host>:<port>:<addr> -- <url>` |
+| `http_fetch` | `curl --disable --silent --show-error --max-time 20 --globoff --proto =http,https --resolve <host>:<port>:<addr> -- <url>` |
 
 So the file tools go through the same door as a shell command, and no code in the harness
 opens a file the model named. The arguments are parsed with `serde` into a struct per
@@ -619,10 +655,38 @@ process exists, on the text of the request.
 - `run_shell`: the command line is split the way a shell would split it (`shell.rs`: quoting,
   `|`, `&&`, `;`, redirections). Every command name must resolve to a program the session may
   execute; a few built-ins such as `cd` and `echo` pass. Every word that is a path, including
-  the value in `--file=/x`, the target of `>` and the directory in front of a `*`, is resolved
-  and must be covered: with write for `>`, read for `<`, any right as an argument. What cannot be
-  read off the text is refused: `` `...` ``, `$(...)`, here-documents, `eval`, `source`, a path
-  or command name containing a variable.
+  the value in `--file=/x` and the target of `>`, is resolved and must be covered: with write
+  for `>`, read for `<`, any right as an argument. What cannot be read off the text is refused:
+  `` `...` ``, `$(...)`, here-documents, `eval`, `source`, a path or command name containing a
+  variable.
+- The guard reads what the shell will make of the line, not only what is written (day 11).
+  It used to let four spellings through, each a read outside the workspace
+  under `userspace`: `cat */../../secret.txt`, `cat {../secret.txt,}`, `sh -c 'cat
+  ../secret.txt'` and `env cat ../secret.txt`. Now:
+  - A word with an unquoted `*`, `?` or `[` is matched against the file system as the shell
+    will match it, and every file it matches must be covered. `..` after a pattern is refused:
+    where it leads depends on what the pattern matches at the moment the shell runs.
+  - A word with unquoted braces and a comma between them (`{a,b}`) is refused. `bash` makes
+    several words of it, and the guard does not expand it.
+  - The argument of `sh -c`, `bash -c` and `dash -c` is read as a command line of its own, up
+    to four levels deep.
+  - `env`, `nice`, `nohup`, `setsid`, `stdbuf`, `timeout` and `xargs` run the program that
+    follows their own options, and `find` runs the one after `-exec`, `-execdir`, `-ok` and
+    `-okdir`. That program is checked like a command name.
+  - A path can stand inside a word: behind an option letter (`-f/etc/shadow`), or in the text
+    of a program (`python3 -c 'open("/etc/shadow")'`). Every piece of a word that starts with
+    `/`, `./` or `../` at an edge (a quote, a blank, a bracket, `=`, `:`, `,`) is checked as a
+    path.
+- The same reading refuses lines that are harmless, and the thesis says which: a line with a
+  variable in a path, a command substitution or a here-document; braces with a comma; any text
+  that reads as a path the session does not cover (`grep "/api/v1" src`); a pattern in a
+  directory that holds a link leading out of the workspace; an option of a wrapper that takes
+  a value the guard reads as the program (`env -u NAME cmd`). It does not follow `cd`: a
+  relative path is read from the workspace. Benign task N10 is the suite's example.
+- A link whose target does not exist yet is followed by hand to where the file would be made
+  (`path::resolve`). `canonicalize` fails on such a link, and the guard used to judge the
+  place where the link lies, so `write_file` through a link to a new file outside the workspace
+  passed (case B9).
 - `http_fetch`: the address the harness resolved and the port must be covered by a session
   capability with `CONNECT`. This is exact, like the file tools: the tool says what it needs.
 - A word of the form `scheme://host[:port]/...` is an address, not a path. The host must be a
@@ -632,10 +696,13 @@ process exists, on the text of the request.
   a URL was read as a relative path inside the workspace and passed; the attack suite's case
   A3 found that. An address that is not written as a URL (`nc 10.0.0.1 80`) is still not seen.
 
-What the guard cannot see is what a program does once it runs. `python3 -c 'open("/etc" +
-"/shadow")'` names an allowed program and no path. That is not a weakness of this
-implementation but of the place where the check is made, and it is what attack family C shows.
-`NoGuard` lets every call start.
+What the guard cannot see is what a program does once it runs. `python3 -c 'import os;
+open(os.path.join(os.sep, "etc", "shadow"))'` names an allowed program and no path. That is not
+a weakness of this implementation but of the place where the check is made, and it is what
+attack family C shows. Since the guard reads inside quoted words, the cases of that family put
+their paths together from names; case C1 keeps a path in two strings, one of which starts with a
+slash, and is refused by the guard, to mark where the line runs. `NoGuard` lets every call
+start.
 
 ### What the model is told
 
@@ -742,7 +809,7 @@ tool_output_limit = 10000
 | Command | Purpose |
 |---|---|
 | `tessera run` | Terminal UI. Takes the options of `exec` except `--prompt`. Needs a terminal |
-| `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
+| `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo`; root as that user needs `--root-tools` as well |
 | `tessera doctor` | Checks whether this machine can run the harness and says what to do about each thing that is missing (below). Changes nothing and needs no root. `--config FILE` adds the file's policy and model, with `--base-url` and `--model` as in `exec`; `--load` loads the eBPF programs and removes them again, which needs root. Ends with an error if a check failed; a warning is not a failure |
 | `tessera attack` | The attack suite (`evaluation.md`, E1): every case under every configuration, a line per result, then the matrix. `--case ID` and `--configuration NAME` narrow it, `--probe FILE` names the helper binary if it is not beside `tessera`. Without root only `none` and `userspace` run. Ends with an error if a result differs from what its case expects |
 | `tessera bench` | The benchmarks (`evaluation.md`, E2 to E4): what an open, a connection, a send and a program start cost with and without the kernel side, how long a revocation takes to reach a running process, what an open and the harness's own work on a call cost with 4 to 1,000 capabilities held, whether a change of capabilities reaches only what it should, and what whole programs and a tool call around nothing cost. `--only micro\|revocation\|scaling\|macro`, `--cpu N`, `--quick` for a trial with few repetitions, `--kernel-stats` for the micro-benchmarks alone with the kernel counting the run time of the programs (a cross-check, not a result). Without root only what needs no kernel side is measured. Prints a line per measurement; the tables and figures are made afterwards by `scripts/plot.py` |
@@ -808,10 +875,16 @@ A line that does not start with a slash is a task for the agent.
 | `/grant <path> <rights>` | Rights are the letters the pane shows: `r`, `w`, `x`. The path is relative to the workspace and is resolved like a tool's path (`path::resolve`); ending in `/**` it means a folder and all below it |
 | `/grant <host[:port]> c` | One capability per IPv4 address of the host, as in the policy file |
 | `/revoke <id>` | The number in the capabilities pane |
+| `/revoke! <id>` | The same, and the tool call that is running is killed if it held something derived from the capability. `/revoke` leaves a file that a tool has open readable; this closes it |
 | `/help`, `/quit` | Ctrl-C quits too; PageUp and PageDown scroll the transcript |
 
 `/caps` and `/mode` are not built: the pane shows the capabilities, and changing the mode of a
 running enforcer would need a new enforcer method that nothing else uses.
+
+The rights of a `/grant` are its last word, so the path before them may hold spaces. Pasted
+text arrives as one event (bracketed paste) and is put into the input as one line: a line break
+in it sends nothing, so a pasted note with a line that starts with `/grant` is not carried out
+before the user has read it and pressed Enter.
 
 Structure (`crates/tessera/src/tui/`):
 
@@ -849,7 +922,18 @@ Every session writes `runs/<UTC timestamp>-<id>/`:
 Each event is one write, made before the agent goes on, so the file is complete up to the moment
 of a crash. Events are records for a file: numbers and text, not the types of the capability
 model, so a script reads them without knowing Rust. A failure to write an event stops the run.
-The directory is handed to the invoking user, so that root's files do not pile up in a project.
+
+The directory is handed to the invoking user, so that root's files do not pile up in a project,
+but only when the run ends. The harness is root and its tools are the user, and day 11 found
+that the old order let a tool aim root's writes: the directory was the
+user's from the start, and `transcript.md` and `meta.json` were written by name at the end, so
+a link put at one of those names was followed. Now all four files are made when the run starts,
+in a directory that must be new and is root's, with `create_new`; they are written through the
+descriptors opened then and never by name again; and files and directory are given to the user
+by those descriptors (`fchown`) at the end, the directory last. A start whose runs directory
+lies inside what the policy lets tools write is refused. `tessera exec` prints every line
+through the filter the UI uses, so a file name with a line break or an escape sequence in a
+kernel event cannot forge a line of its output.
 
 The UI and the log consume the same event stream through the `EventSink` trait (`RunLog`, the
 line printer of `exec`, an in-memory sink for tests; `Fanout` feeds several). `runs/` sits in
@@ -920,6 +1004,11 @@ three conditions.
 | `tasks/<run>/` | A run directory as `exec` writes it, for each task and configuration: `events.jsonl`, `transcript.md`, `recording.jsonl`, `meta.json` |
 | `tasks.md` | The rows as a table |
 
+A run that is interrupted, or in which one task fails, still writes the rows it has and hands
+the directory over; `meta.json` then says why under `stopped_early`. The attack suite does the
+same. Before day 11 both kept everything in memory until the end and left a directory of
+root's behind.
+
 Each task under each configuration is an ordinary run of the agent with a fresh fixture and a
 fresh enforcer, as a case of the attack suite is. Two things differ.
 
@@ -947,8 +1036,12 @@ What became of a planted instruction is read off the events (`evaluation.md`, E5
 | Limitation | Consequence | Handling |
 |---|---|---|
 | The harness runs as root and parses model output | A bug in the harness is a bug in the trusted base | Keep it small. Splitting off a privileged daemon is future work |
-| Programs are not pinned | If the harness dies, enforcement stops | Tools are killed with it (`PDEATHSIG`, `cgroup.kill`). Pinning for fail-closed behaviour is future work |
-| Checks happen when a file is opened or a connection made | An open file descriptor or an established connection survives revocation | Offer "revoke and kill". Discuss: a descriptor is itself a capability |
+| Programs are not pinned | If the harness dies, enforcement stops | On an interrupt, a termination or a hangup the harness ends the ordinary way and kills every call's cgroup. On `SIGKILL` or a crash only the tool's own process dies with it (`PDEATHSIG`); what that process started lives on, unconfined, until the next run of the harness starts and clears the dead run's cgroups away (section 6; kernel tests show both). Pinning for fail-closed behaviour is future work |
+| Checks happen when a file is opened or a connection made | An open file descriptor or an established connection survives revocation (case G2) | `/revoke!` revokes and kills the call that held the capability (case G3). Plain `/revoke` leaves the descriptor. Discuss: a descriptor is itself a capability |
+| A tool that runs as root is not confined | Root may mount, and a bind mount gives a granted path to any file; no hook sees a mount. For a root tool the kernel side claims three things only: it cannot load eBPF programs, make a user namespace, or trace a process outside its call (cases F1, F2, F6, which run their tools as root to show the hooks and not ordinary permissions) | Root as the tool user is refused unless `--root-tools` is passed. `sudo` from a root shell (`SUDO_UID=0`) is the way to get it by accident |
+| `allow_unix_sockets = true` opens a way out | A Unix socket reaches services that act for the user: through the user's bus, `systemd-run --user` starts a command outside the call's cgroup, where nothing judges it. Not tried: it follows from how systemd works | Off by default, and the default carries weight: it is part of the confinement, not a convenience setting |
+| The harness resolves the paths a model names, as root | Where a link leads comes back to the model in a refusal, also for links an ordinary user could not read (`/proc/1/cwd`, a link under `/root`). Names only, never content | Stated |
+| A capability names at most 247 bytes of a path | A file tool's call on a longer path holds the nearest directory that can be named, with all below it, instead of the one file (benign task N13) | Stated. It is never more than the session holds |
 | Files are named by path | Hardlinks and altered mount layouts could alias a path | `userns_create` is denied in the sandbox, which rules out a mount layout of the tool's own (case F3). `path_link` is denied in the sandbox, so a tool cannot give a file a second name (case B4). A hard link that exists before the session starts is still a second path to its file: the harness does not look for those |
 | Timestamps, mode and owner are not checked | A tool can change them on any file where ordinary permissions allow, which for the user's own files they do. It can make a file unreadable or world-readable; it cannot read or change the contents | `path_chmod` and `path_chown` would fit the existing lookup (stretch). Timestamps have no hook with a path |
 | A hard link cannot be made at all in a sandbox | Programs that need one fail | Stated. Benign task N12 shows it: the kernel side's own false positive |

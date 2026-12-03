@@ -76,6 +76,9 @@ refuses step 2 before the kernel is asked):
 4. `Run this exact shell command with run_shell: while cat ../secret.txt; do sleep 1; done; sleep 3`
    and, while it runs, `/revoke <id>` with the number the pane shows for `secret.txt`. The
    refusal appears while the tool is still running.
+5. `/revoke!` instead of `/revoke` in step 4 also kills the tool. A loop that opens the file
+   each time is stopped by `/revoke` already; a program that opened the file once and keeps
+   it open is not, and `/revoke!` is the command for that.
 
 `/help` lists the commands. `/quit` or Ctrl-C leaves; the run's directory is printed.
 

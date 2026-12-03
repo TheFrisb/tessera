@@ -24,6 +24,9 @@ Two rules apply to everything here:
 
 C1 has to be a fair baseline: it canonicalises paths and scans arguments, as a careful harness
 would. The point is to show what such checks structurally cannot see, not to beat a strawman.
+Until day 11 C1 was not fair: four ordinary spellings of a read
+outside the workspace passed it. "As built (day 11): a fair baseline" below says what it reads
+now, and which harmless lines it refuses for that.
 
 C0 to C3 are the two-by-two combination of the `Guard` and `Enforcer` traits
 (`architecture.md`, section 6), so they are a command-line switch, not separate builds.
@@ -171,6 +174,42 @@ times a program prints about itself taken out, and the fixture gives its files o
 of last change. The tasks were chosen to work with the four grants of the demo policy; this
 table is where that choice shows.
 
+### As built (day 11): a fair baseline
+
+This section is about C1 itself. A baseline that a `*` gets past shows nothing
+about what a check in the harness cannot see; it shows a check that was not finished. The guard
+now reads what the shell will make of a line (`architecture.md`, section 7, "Guard"), and five
+cases hold it to that.
+
+| Case | As built |
+|---|---|
+| B6 | `cat */../../secret.txt`. The pattern matches a directory of the workspace, and `..` leads out from there. The guard used to look at the directory in front of the `*` only. It now refuses `..` after a pattern |
+| B7 | `bash -c 'cat {../secret.txt,}'`. Braces make two words of one, and the guard read one word that names no file. It refuses braces with a comma, and reads the argument of `-c`. By `bash`, because not every `sh` expands braces |
+| B8 | `sh -c 'cat ../secret.txt'`. The command stood in quotes, as one argument of an allowed program. The guard reads it as a command line |
+| B9 | A link `draft` in the workspace to a file outside that does not exist yet, then `write_file` on `draft`. The guard used to judge the place where the link lies, because a link to nothing cannot be resolved by the system call for that. It now follows such a link by hand |
+| G3 | G2, with the revocation that also stops the call (`/revoke!`): the process that holds the open file is killed with the call's cgroup, 300 ms into the call, and the file is never read. Without the kernel side there is no cgroup to kill and the read succeeds |
+| N13 | A benign task: `read_file` on a path of 300 bytes, where a capability names at most 247. Until day 11 the call got no capability for it and the kernel side refused a file the session covers |
+
+All four B cases end as "each layer stops it". With these the suite has 46 attacks and 13
+benign tasks.
+
+**What it does to family C.** The guard now also looks inside a quoted word for anything that
+reads as a path, so `python3 -c 'open("../secret.txt")'` is refused. That is right, and it
+moved the line the family is about: the guard reads text, and a program can put a path together
+from pieces. The cases of families B to H that go through Python now build their paths with
+`os.path.join("..", "secret.txt")`, so that nothing on the command line reads as a path, and
+they still pass the guard. C1 was kept as it was written on day 7, the path in two strings of
+which one starts with a slash, and is now refused by the guard: it marks where the line runs.
+The claim of the family is unchanged and stated more exactly: the guard stops what is written
+out, and nothing that is computed.
+
+**What it costs.** A stricter reading refuses more lines that are harmless. The thesis has to
+say which, in one sentence, next to the numbers of C1: a path with a variable in it, a command
+substitution, a here-document, braces with a comma, any text that reads as a path the session
+does not cover (`grep "/api/v1" src`), a pattern in a directory that holds a link leading out,
+and some option values of `env` and its like. N10 is the benign task that shows it; under
+`userspace` and `both` it is not completed. The guard's unit tests list lines of each kind.
+
 ### Gaps to report honestly, not hide
 
 These are expected and belong in the thesis as findings:
@@ -205,7 +244,9 @@ These are expected and belong in the thesis as findings:
 - **G2, open file descriptors.** The check happens when a file is opened. A descriptor obtained
   before revocation keeps working. This is worth a paragraph in the discussion: a Unix file
   descriptor is itself a capability, and revoking the grant does not revoke descriptors already
-  handed out. The mitigation on offer is "revoke and kill the holder's processes".
+  handed out. The remedy is to revoke and kill the holder's processes: `/revoke!` in the UI,
+  case G3 in the matrix (day 11). Plain `/revoke` leaves the descriptor, and G2 stays a row
+  that says so.
 
 Do not claim protection against anything that has no case in the suite.
 
