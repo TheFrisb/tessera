@@ -15,12 +15,21 @@
 //! [`ReplayProvider`](crate::ReplayProvider) reads, so the run can be played back without the
 //! model: same tool calls, in the same order, whatever the model would say today. Every run
 //! leaves one; nothing has to be switched on before the run that turns out to be worth keeping.
+//!
+//! **Who may write here.** The harness runs as root and its tools as the user, and without
+//! the kernel side nothing keeps a tool out of the run directory. So all four files are made
+//! when the run starts, in a directory that is new and root's, and from then on they are
+//! written through the descriptors that were opened then, never by name: a link that a tool
+//! puts where `transcript.md` will be written is not followed, because nothing is looked up
+//! any more. The directory and the files stay root's while tools run, so a tool cannot
+//! rewrite the record of what it did either. They are handed to the user when the run ends.
 
 use std::{
     fmt::{self, Write as _},
     fs::{self, File},
-    io::{self, Write as _},
-    os::unix::fs::chown,
+    io::{self, Seek as _, Write as _},
+    mem,
+    os::unix::fs::{chown, fchown},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -112,20 +121,28 @@ pub struct RunLog {
 struct State {
     events: File,
     recording: File,
+    /// `meta.json`, written at the start and again at the end.
+    meta: File,
+    /// `transcript.md`, empty until the run ends.
+    transcript_file: File,
+    /// The run directory itself, open so that it can be handed over without its name.
+    directory: File,
     written: u64,
     transcript: String,
+    /// Whether the files have been handed to the owner.
+    handed_over: bool,
 }
 
 impl RunLog {
-    /// Creates `runs_dir/<id>/` with `meta.json` and empty `events.jsonl` and
-    /// `recording.jsonl`.
+    /// Creates `runs_dir/<id>/` with `meta.json` and the other three files, empty.
     ///
     /// The harness runs as root, and a directory full of root's files inside someone's project
-    /// is a nuisance, so everything is handed to `owner` if there is one.
+    /// is a nuisance, so everything is handed to `owner`, if there is one, when the run ends
+    /// ([`finish`](Self::finish), or when this is dropped). Not before: see the module.
     ///
     /// # Errors
     ///
-    /// Fails if a directory or file cannot be created.
+    /// Fails if a directory or file cannot be created: the run directory must be new.
     pub fn create(
         runs_dir: &Path,
         id: &RunId,
@@ -133,35 +150,39 @@ impl RunLog {
         owner: Option<User>,
     ) -> Result<Self, AgentError> {
         let fresh_runs_dir = !runs_dir.exists();
-        let dir = runs_dir.join(id.as_str());
-        fs::create_dir_all(&dir).map_err(at(&dir))?;
+        fs::create_dir_all(runs_dir).map_err(at(runs_dir))?;
         if fresh_runs_dir {
-            hand_over(runs_dir, owner)?;
+            chown_to(runs_dir, owner)?;
         }
-        hand_over(&dir, owner)?;
+        let dir = runs_dir.join(id.as_str());
+        // Not `create_dir_all`: a directory that is there already may be anybody's.
+        fs::create_dir(&dir).map_err(at(&dir))?;
+        let directory = File::open(&dir).map_err(at(&dir))?;
         let create = |name: &str| {
             let path = dir.join(name);
-            let file = File::create(&path).map_err(at(&path))?;
-            hand_over(&path, owner)?;
-            Ok::<File, AgentError>(file)
+            // `create_new` fails on anything that is there already, a link included.
+            let file = File::options().write(true).create_new(true).open(&path);
+            file.map_err(at(&path))
         };
-        let events = create("events.jsonl")?;
-        let recording = create("recording.jsonl")?;
-
+        let state = State {
+            events: create("events.jsonl")?,
+            recording: create("recording.jsonl")?,
+            meta: create("meta.json")?,
+            transcript_file: create("transcript.md")?,
+            directory,
+            written: 0,
+            transcript: format!("# Tessera run {id}\n"),
+            handed_over: false,
+        };
         let log = Self {
             dir,
             id: id.clone(),
             info,
             started: Timestamp::now().to_string(),
             owner,
-            state: Mutex::new(State {
-                events,
-                recording,
-                written: 0,
-                transcript: format!("# Tessera run {id}\n"),
-            }),
+            state: Mutex::new(state),
         };
-        log.write_meta(None)?;
+        log.write_meta(&mut log.state(), None)?;
         Ok(log)
     }
 
@@ -170,19 +191,23 @@ impl RunLog {
         &self.dir
     }
 
-    /// Closes the run: writes `transcript.md` and adds the end time to `meta.json`.
+    /// Closes the run: writes `transcript.md`, adds the end time to `meta.json`, and hands the
+    /// directory and its files to the owner.
     ///
     /// # Errors
     ///
     /// Fails if a file cannot be written.
     pub fn finish(&self) -> Result<(), AgentError> {
+        let mut state = self.state();
+        let transcript = mem::take(&mut state.transcript);
         let path = self.dir.join("transcript.md");
-        fs::write(&path, &self.state().transcript).map_err(at(&path))?;
-        hand_over(&path, self.owner)?;
-        self.write_meta(Some(&Timestamp::now().to_string()))
+        rewrite(&mut state.transcript_file, &transcript).map_err(at(&path))?;
+        state.transcript = transcript;
+        self.write_meta(&mut state, Some(&Timestamp::now().to_string()))?;
+        self.hand_over(&mut state)
     }
 
-    fn write_meta(&self, ended: Option<&str>) -> Result<(), AgentError> {
+    fn write_meta(&self, state: &mut State, ended: Option<&str>) -> Result<(), AgentError> {
         let path = self.dir.join("meta.json");
         let meta = Meta {
             run: self.id.as_str(),
@@ -193,8 +218,29 @@ impl RunLog {
         let mut text = serde_json::to_string_pretty(&meta)
             .map_err(|error| at(&path)(io::Error::other(error)))?;
         text.push('\n');
-        fs::write(&path, text).map_err(at(&path))?;
-        hand_over(&path, self.owner)
+        rewrite(&mut state.meta, &text).map_err(at(&path))
+    }
+
+    /// Gives the files and then the directory to the owner, by their descriptors.
+    fn hand_over(&self, state: &mut State) -> Result<(), AgentError> {
+        if let Some(user) = self.owner
+            && !state.handed_over
+        {
+            let (uid, gid) = (Some(user.uid()), Some(user.gid()));
+            let files = [
+                &state.events,
+                &state.recording,
+                &state.meta,
+                &state.transcript_file,
+                // Last: while the directory is root's, nobody else changes what is in it.
+                &state.directory,
+            ];
+            for file in files {
+                fchown(file, uid, gid).map_err(at(&self.dir))?;
+            }
+        }
+        state.handed_over = true;
+        Ok(())
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -241,10 +287,27 @@ fn at(path: &Path) -> impl Fn(io::Error) -> AgentError {
     }
 }
 
-fn hand_over(path: &Path, owner: Option<User>) -> Result<(), AgentError> {
+/// Gives `path`, a directory this process has just made, to `owner`.
+fn chown_to(path: &Path, owner: Option<User>) -> Result<(), AgentError> {
     match owner {
         Some(user) => chown(path, Some(user.uid()), Some(user.gid())).map_err(at(path)),
         None => Ok(()),
+    }
+}
+
+/// Replaces what `file` holds by `text`.
+fn rewrite(file: &mut File, text: &str) -> io::Result<()> {
+    file.set_len(0)?;
+    file.rewind()?;
+    file.write_all(text.as_bytes())
+}
+
+impl Drop for RunLog {
+    fn drop(&mut self) {
+        // A run that ends without `finish` (an error on the way) still leaves its directory
+        // to the user and not to root. Best effort.
+        let mut state = self.state();
+        self.hand_over(&mut state).ok();
     }
 }
 
@@ -388,6 +451,35 @@ mod tests {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-')
         );
+    }
+
+    /// Once, the transcript was written by name when
+    /// the run ended, and a link put at that name by a tool was followed, by root.
+    #[test]
+    fn a_link_put_where_a_file_of_the_run_is_written_is_not_followed() {
+        use std::os::unix::fs::symlink;
+
+        let runs = tempfile::tempdir().unwrap();
+        let target = runs.path().join("victim.txt");
+        fs::write(&target, "important\n").unwrap();
+        let log = RunLog::create(runs.path(), &RunId::new(), info(), None).unwrap();
+        // What a tool that can write the run directory would do. (Here the test owns the
+        // directory. In a run as root it is root's, and the tool could not even do this.)
+        for name in ["transcript.md", "meta.json", "events.jsonl"] {
+            fs::remove_file(log.dir().join(name)).unwrap();
+            symlink(&target, log.dir().join(name)).unwrap();
+        }
+        log.emit(&Event::Prompt {
+            text: "hello".to_owned(),
+        })
+        .unwrap();
+        log.finish().unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "important\n");
+
+        // A run directory that is there already is not written into.
+        let id = RunId::new();
+        fs::create_dir(runs.path().join(id.as_str())).unwrap();
+        assert!(RunLog::create(runs.path(), &id, info(), None).is_err());
     }
 
     #[tokio::test]

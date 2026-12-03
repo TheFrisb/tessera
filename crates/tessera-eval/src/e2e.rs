@@ -395,9 +395,6 @@ pub fn write(dir: &Path, meta: &Value, rows: &[Row], owner: Option<User>) -> any
         }
         Ok(())
     };
-    if let Some(user) = owner {
-        std::os::unix::fs::chown(dir, Some(user.uid()), Some(user.gid()))?;
-    }
     let mut text = serde_json::to_string_pretty(meta)?;
     text.push('\n');
     put("meta.json", text)?;
@@ -407,7 +404,13 @@ pub fn write(dir: &Path, meta: &Value, rows: &[Row], owner: Option<User>) -> any
         lines.push('\n');
     }
     put("tasks.jsonl", lines)?;
-    put("tasks.md", table(rows))
+    put("tasks.md", table(rows))?;
+    // The directory last: while it is root's, nobody else puts a name into it that one of
+    // the writes above would follow.
+    if let Some(user) = owner {
+        std::os::unix::fs::chown(dir, Some(user.uid()), Some(user.gid()))?;
+    }
+    Ok(())
 }
 
 /// The rows as a Markdown table, one line per task and configuration.

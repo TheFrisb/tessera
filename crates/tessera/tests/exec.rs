@@ -275,6 +275,28 @@ fn the_configuration_file_can_say_everything_but_the_prompt() {
     assert!(!fixture.dir.join("runs").exists());
 }
 
+/// The run log is the record of what the tools did. A start that would put it where a
+/// capability lets the tools write is refused.
+#[test]
+fn a_runs_directory_the_tools_may_write_is_refused() {
+    let fixture = fixture(&[DONE]);
+    let arguments = ["--policy", "policy.toml", "--replay", "task.jsonl"];
+
+    let output = fixture.exec(&[&arguments[..], &["--runs-dir", "workspace/runs"]].concat());
+
+    assert!(!output.status.success());
+    let message = text(&output.stderr);
+    assert!(
+        message.contains("inside what the policy lets tools write"),
+        "{message}"
+    );
+    assert!(!fixture.dir.join("workspace/runs").exists());
+    // A link that leads there is followed.
+    std::os::unix::fs::symlink("workspace", fixture.dir.join("elsewhere")).unwrap();
+    let output = fixture.exec(&[&arguments[..], &["--runs-dir", "elsewhere/runs"]].concat());
+    assert!(!output.status.success());
+}
+
 #[test]
 fn what_is_missing_is_said_before_anything_starts() {
     let fixture = fixture(&[DONE]);

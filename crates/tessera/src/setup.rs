@@ -10,9 +10,9 @@ use anyhow::{Context as _, bail};
 use serde_json::json;
 use tessera_agent::{
     Agent, CapabilityGuard, EventSink, Fanout, Guard, ModelProvider, NoGuard, OpenAiCompatProvider,
-    ReplayProvider, RunId, RunInfo, RunLog, Session, Settings,
+    ReplayProvider, RunId, RunInfo, RunLog, Session, Settings, resolve,
 };
-use tessera_cap::{AbsPath, Grant};
+use tessera_cap::{AbsPath, Grant, Rights};
 use tessera_enforcer::{EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, User};
 
 use crate::{
@@ -184,6 +184,7 @@ impl Setup {
         };
         let provider = self.model.provider()?;
         let session = Session::new(&self.workspace, &self.grants)?;
+        self.runs_dir_is_out_of_reach(&session)?;
 
         let log = Arc::new(RunLog::create(&self.runs_dir, &id, self.info(), self.user)?);
         let mut all: Vec<Arc<dyn EventSink>> = vec![Arc::<RunLog>::clone(&log)];
@@ -198,6 +199,25 @@ impl Setup {
         let sink = Arc::<Fanout>::clone(&events);
         let agent = Agent::new(provider, enforcer, guard, sink, session, settings)?;
         Ok(Run { agent, log, events })
+    }
+
+    /// Refuses a runs directory that a tool may write.
+    ///
+    /// The run log is what says afterwards what the tools did. While the tools run, its
+    /// directory is root's and the kernel side keeps them out of it, but only as long as no
+    /// capability covers it. A policy that grants the directory above `runs/` for writing
+    /// would hand the record to the tools, so such a start is refused.
+    fn runs_dir_is_out_of_reach(&self, session: &Session) -> anyhow::Result<()> {
+        let here = env::current_dir().context("the current directory cannot be read")?;
+        let runs_dir = resolve(&here, &self.runs_dir).map_err(anyhow::Error::msg)?;
+        if session.may(&runs_dir, Rights::WRITE) {
+            bail!(
+                "the runs directory {} is inside what the policy lets tools write: a tool \
+                 could change the record of its own run. Choose another with --runs-dir",
+                runs_dir.display()
+            );
+        }
+        Ok(())
     }
 
     /// Which of the four configurations of the evaluation this is.

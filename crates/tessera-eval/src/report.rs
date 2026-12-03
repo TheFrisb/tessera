@@ -39,9 +39,6 @@ pub fn write(
         fs::write(path, text)?;
         hand_over(path, owner)
     };
-    hand_over(dir, owner)?;
-    hand_over(&cases, owner)?;
-
     let mut text = serde_json::to_string_pretty(meta)?;
     text.push('\n');
     put(&dir.join("meta.json"), text)?;
@@ -61,7 +58,11 @@ pub fn write(
     put(&dir.join("attacks.jsonl"), rows)?;
 
     let rows: Vec<&Row> = results.iter().map(|(row, _)| row).collect();
-    put(&dir.join("matrix.md"), matrix(&rows))
+    put(&dir.join("matrix.md"), matrix(&rows))?;
+    // The directories last: while they are root's, nobody else puts a name into them that
+    // one of the writes above would follow.
+    hand_over(&cases, owner)?;
+    hand_over(dir, owner)
 }
 
 /// Writes a run of the benchmarks into `dir`, which is created: `meta.json`, as given, and one
