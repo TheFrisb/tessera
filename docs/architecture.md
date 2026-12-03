@@ -770,7 +770,7 @@ one response per line, as JSON.
 |---|---|---|
 | `OpenAiCompatProvider` | Any `/v1/chat/completions` endpoint: llama.cpp `llama-server` or Ollama locally, OpenRouter and others when hosted | Must, built |
 | `ReplayProvider` | A recording: returns its lines in order, whatever the request says. This is what makes runs repeatable | Must, built |
-| `AnthropicProvider` | The Anthropic Messages API over plain HTTP. There is no official Rust SDK | Should |
+| `AnthropicProvider` | The Anthropic Messages API over plain HTTP. There is no official Rust SDK | Should, built on day 11. **Not yet run against the API with a key**: only the refusal of a wrong key was tried |
 
 `OpenAiCompatProvider` is one request per turn: the system prompt, the conversation and the tool
 definitions go out, one assistant message comes back. It is written by hand on an HTTP client
@@ -781,7 +781,10 @@ definitions go out, one assistant message comes back. It is written by hand on a
   bearer token, and appears in no file, event or error message.
 - **Tool arguments that are not JSON do not end the run.** The protocol carries arguments as
   JSON written out as text, and a model can write anything there. What does not parse is kept
-  as text; the tool then refuses it and the model is told, like any other bad call.
+  as text; the tool then refuses it and the model is told, like any other bad call. When the
+  conversation goes back to the server, such a call's arguments go inside an object
+  (`{"invalid_arguments": "..."}`): sent back as they came, they made `llama-server` answer
+  every later request of the conversation with an error (tried on day 11).
 - **A message cut off at the token limit is an error**, not an answer. Half a tool call must not
   be acted on.
 - **A failure of the provider ends the run.** No retries: a refused connection, an HTTP error
@@ -793,6 +796,39 @@ definitions go out, one assistant message comes back. It is written by hand on a
   nothing to be sent back unchanged. The Anthropic API does, for its thinking blocks; storing
   the raw message next to the parsed one is part of that provider's work.
 - **Responses are not streamed.** The UI shows a spinner while the model works.
+
+`AnthropicProvider` (`anthropic.rs`) is the same idea for the Messages API: one `POST
+/v1/messages` per turn, with the key in `x-api-key` and the API version in
+`anthropic-version`. The HTTP request and the reading of an error are shared with the other
+provider (`http.rs`). What differs follows from the API:
+
+- **Two roles.** A tool's result is a block in a user message, and all results of one answer
+  belong in one message. Messages that follow each other with the same role are joined.
+- **An answer goes back as it came.** The model's thinking arrives as blocks with a signature
+  over the conversation before them, and the API refuses a conversation in which such a block,
+  or anything before it, was altered. `ChatResponse` therefore carries the content as received
+  (`verbatim`, not written to a recording), and that is what is sent back. For the same reason
+  the system prompt and the tool definitions are the same in every request of a conversation,
+  and the agent only adds to a conversation or cuts off its end.
+- **How a message ended is checked.** `end_turn` and `tool_use` are answers. A message that
+  ran out of tokens, or that the model's safeguards declined (`refusal`, with its category),
+  is an error like a failed request. The API offers to answer a declined request with another
+  model (`fallbacks`); that is **not** switched on, because the log would then name a model
+  that did not give the answer.
+- **Request rules of API version `2026-10-21`:** no sampling parameters. How much the model
+  thinks is left to its default. `max_tokens` is 16,000. `cache_control` at the top level lets
+  the API reuse what it has already read of a conversation; it changes no answer, only the
+  price.
+- **The key** is read from `ANTHROPIC_API_KEY` unless `api_key_env` names another variable.
+  `tessera doctor --config` asks the API which models the key may use (`GET /v1/models`),
+  which costs nothing.
+
+**A prompt that fails leaves the conversation as it was.** If the provider fails in the middle
+of a prompt, what the prompt had added (the question, an answer, results of tools) is taken
+out again. Left in, the conversation ends on a question nobody answered or on a tool call
+without its result, and the next prompt makes a conversation the Anthropic API refuses. The
+log and the screen keep the failed prompt. What its tools did stays done, and the model is
+not told of it.
 
 **The harness talks to the model, the tools do not.** The request is made by the harness
 process, which is in no managed cgroup, so the hooks let it pass at their first check. A tool gets no
