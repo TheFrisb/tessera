@@ -35,6 +35,7 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
     ensure!(cpu < cpus, "there is no CPU {cpu}: this machine has {cpus}");
     let id = RunId::new();
     let parts = match arguments.only {
+        None if arguments.kernel_stats => vec![Part::Micro],
         None => Part::ALL.to_vec(),
         Some(cli::Part::Micro) => vec![Part::Micro],
         Some(cli::Part::Revocation) => vec![Part::Revocation],
@@ -53,6 +54,7 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
             Counts::FULL
         },
         parts,
+        kernel_stats: arguments.kernel_stats,
     };
     if !options.root {
         writeln!(
@@ -62,6 +64,16 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
     }
     if arguments.quick {
         writeln!(out, "note      quick: too few repetitions for results")?;
+    }
+    if arguments.kernel_stats {
+        ensure!(
+            options.root,
+            "--kernel-stats needs root: the kernel's count is switched on and read"
+        );
+        writeln!(
+            out,
+            "note      the kernel counts the programs' run time: a cross-check, not a result"
+        )?;
     }
 
     let stop = watch_for_interrupt();
@@ -90,6 +102,8 @@ pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::
         "root": options.root,
         "tool_user": user.map(|user| json!({"uid": user.uid(), "gid": user.gid()})),
         "quick": arguments.quick,
+        "kernel_stats": arguments.kernel_stats,
+        "seed": results.seed,
         "counts": options.counts,
         "machine": results.machine,
         "environment": tessera_eval::environment(),

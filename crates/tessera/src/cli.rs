@@ -92,6 +92,11 @@ pub(crate) struct BenchArguments {
     #[arg(long)]
     pub(crate) quick: bool,
 
+    /// Have the kernel count how often and how long each BPF program runs, and run only the
+    /// micro-benchmarks. The counting itself costs time: a cross-check, not a result.
+    #[arg(long, conflicts_with = "only")]
+    pub(crate) kernel_stats: bool,
+
     /// Where the run directory is created.
     #[arg(long, value_name = "DIR", default_value = "runs")]
     pub(crate) runs_dir: PathBuf,
@@ -176,11 +181,12 @@ pub(crate) struct DoctorArguments {
 /// A part of the benchmarks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Part {
-    /// Opening, connecting and starting programs, with and without enforcement.
+    /// Opening, connecting, sending and starting programs, with and without enforcement.
     Micro,
     /// How long a revocation and a grant take to reach a running process.
     Revocation,
-    /// Opening a file with more and more capabilities held.
+    /// More capabilities and longer paths: an open, the harness's work on a call, and
+    /// whether a change reaches only what it should.
     Scaling,
     /// Whole programs, and the setting up of a tool call.
     Macro,

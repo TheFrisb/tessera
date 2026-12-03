@@ -64,9 +64,10 @@ pub fn write(
     put(&dir.join("matrix.md"), matrix(&rows))
 }
 
-/// Writes a run of the benchmarks into `dir`, which is created: `meta.json`, as given;
-/// `micro.jsonl`, one line per timed run; `revocation.jsonl`, one line per measurement of a
-/// revocation. A file with nothing to say is not written. Everything is handed to `owner`.
+/// Writes a run of the benchmarks into `dir`, which is created: `meta.json`, as given, and one
+/// file of lines per kind of measurement (`micro.jsonl`, `revocation.jsonl`, `scaling.jsonl`,
+/// `calls.jsonl`, `churn.jsonl`, `macro.jsonl`, `setup.jsonl`, `kernel-stats.jsonl`). A file
+/// with nothing to say is not written. Everything is handed to `owner`.
 ///
 /// # Errors
 ///
@@ -129,6 +130,24 @@ pub fn write_bench(
     let setups = lines(results.setups.iter().map(serde_json::to_string).collect())?;
     if !setups.is_empty() {
         put("setup.jsonl", setups)?;
+    }
+    let calls = lines(results.calls.iter().map(serde_json::to_string).collect())?;
+    if !calls.is_empty() {
+        put("calls.jsonl", calls)?;
+    }
+    let churn = lines(results.churn.iter().map(serde_json::to_string).collect())?;
+    if !churn.is_empty() {
+        put("churn.jsonl", churn)?;
+    }
+    let counted = lines(
+        results
+            .kernel_stats
+            .iter()
+            .map(serde_json::to_string)
+            .collect(),
+    )?;
+    if !counted.is_empty() {
+        put("kernel-stats.jsonl", counted)?;
     }
     Ok(())
 }
