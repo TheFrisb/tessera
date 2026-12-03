@@ -387,6 +387,66 @@ async fn a_model_that_gives_no_answer_ends_the_prompt_and_not_the_session() {
     assert_eq!(sent, [1, 1]);
 }
 
+#[tokio::test]
+async fn a_grant_for_a_time_is_taken_back_when_the_time_is_up() {
+    let mut fixture = fixture(vec![shell("sleep 1"), say("Done.")]);
+    let sink = Arc::<MemorySink>::clone(&fixture.sink);
+    let (commands, receiver) = mpsc::channel(8);
+    let hostname = Resource::exact(AbsPath::new("/etc/hostname").unwrap());
+    let os_release = Resource::exact(AbsPath::new("/etc/os-release").unwrap());
+    let revoked = |sink: &MemorySink, resource: &'static str| {
+        let events = sink.events();
+        let gone = |event: &&Event| {
+            matches!(event, Event::CapabilityRevoked(record)
+                if record.resource == resource && record.holder == "session")
+        };
+        events.iter().filter(gone).count()
+    };
+
+    let user = async move {
+        // With nothing in work: the harness waits for the time itself.
+        let short = Command::GrantFor {
+            resource: os_release,
+            rights: Rights::READ,
+            lifetime: Duration::from_millis(100),
+        };
+        commands.send(short).await.unwrap();
+        for _ in 0..500 {
+            if revoked(&sink, "/etc/os-release") == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(revoked(&sink, "/etc/os-release"), 1);
+
+        // And while a tool runs: its sandbox is brought up to date twice, for the grant and
+        // for its end.
+        commands
+            .send(Command::Prompt("Wait.".to_owned()))
+            .await
+            .unwrap();
+        counted(&sink, "tool_call_started", 1).await;
+        let during = Command::GrantFor {
+            resource: hostname,
+            rights: Rights::READ,
+            lifetime: Duration::from_millis(300),
+        };
+        commands.send(during).await.unwrap();
+        counted(&sink, "finished", 1).await;
+        assert_eq!(revoked(&sink, "/etc/hostname"), 1);
+    };
+    let (served, ()) = tokio::join!(fixture.agent.serve(receiver), user);
+
+    served.unwrap();
+    let updates = fixture.enforcer.updates.lock().unwrap().clone();
+    let holds = |update: &Vec<String>| update.iter().any(|held| held.contains("/etc/hostname"));
+    let held: Vec<bool> = updates.iter().map(holds).collect();
+    assert_eq!(held, [true, false], "{updates:?}");
+    // Nothing is left of either, and the model is told at the next prompt what changed.
+    let left = |capability: &Capability| capability.resource.to_string().starts_with("/etc/");
+    assert!(!fixture.agent.session().capabilities().any(left));
+}
+
 /// A model that never answers the first time it is asked, and follows a script after that.
 struct StuckOnce {
     stuck: Mutex<bool>,

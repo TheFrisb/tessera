@@ -195,14 +195,18 @@ impl App<'_> {
             }
             Ok(Line::Revoke(id)) => self.send(Command::Revoke(id)).await,
             Ok(Line::RevokeAndStop(id)) => self.send(Command::RevokeAndStop(id)).await,
-            Ok(Line::Grant { target, rights }) => self.grant(target, rights).await,
+            Ok(Line::Grant {
+                target,
+                rights,
+                lifetime,
+            }) => self.grant(target, rights, lifetime).await,
             Ok(Line::Allow) => {
                 // Taken, not read: what was offered is granted once.
                 let offer = self.sink.state().offer.take();
                 match offer.map(|offer| (offer.rights.parse::<Rights>(), offer.target)) {
                     Some((Ok(rights), target)) => {
                         self.note(format!("/grant {target} {rights}"));
-                        self.grant(target, rights).await
+                        self.grant(target, rights, None).await
                     }
                     Some((Err(_), _)) | None => {
                         self.note("The kernel has refused nothing that /allow could grant.");
@@ -218,11 +222,18 @@ impl App<'_> {
     }
 
     /// Carries out a `/grant`.
-    async fn grant(&self, target: String, rights: Rights) -> Flow {
+    async fn grant(&self, target: String, rights: Rights, lifetime: Option<Duration>) -> Flow {
         match self.resources(target, rights).await {
             Ok(resources) => {
                 for resource in resources {
-                    let grant = Command::Grant { resource, rights };
+                    let grant = match lifetime {
+                        None => Command::Grant { resource, rights },
+                        Some(lifetime) => Command::GrantFor {
+                            resource,
+                            rights,
+                            lifetime,
+                        },
+                    };
                     if self.send(grant).await == Flow::Quit {
                         return Flow::Quit;
                     }

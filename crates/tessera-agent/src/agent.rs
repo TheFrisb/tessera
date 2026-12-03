@@ -12,7 +12,7 @@ use tessera_enforcer::{Enforcer, EnforcerError, Reports};
 use tokio::{
     sync::mpsc,
     task::spawn_blocking,
-    time::{MissedTickBehavior, interval_at},
+    time::{MissedTickBehavior, interval_at, sleep_until},
 };
 
 use crate::{
@@ -68,6 +68,17 @@ pub enum Command {
         /// The rights on it.
         rights: Rights,
     },
+    /// The same grant, for a time: when `lifetime` has passed, the harness revokes the
+    /// capability as the user would with [`Command::Revoke`], also from a tool that is
+    /// running then.
+    GrantFor {
+        /// What is granted.
+        resource: Resource,
+        /// The rights on it.
+        rights: Rights,
+        /// How long the capability lasts.
+        lifetime: Duration,
+    },
     /// Take a capability of the session away, with everything derived from it. A tool that is
     /// running loses the access at its next operation. What it has open already, it keeps.
     Revoke(CapabilityId),
@@ -106,6 +117,16 @@ pub struct Agent {
     /// What each tool call returned in the run whose recording is being played back, until
     /// the first call that returns something else.
     recorded: Option<BTreeMap<u64, String>>,
+    /// The capabilities that were granted for a time, and when each runs out.
+    expiries: Vec<(tokio::time::Instant, CapabilityId)>,
+}
+
+/// Waits until `at`. For ever, if there is nothing to wait for.
+async fn until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 impl std::fmt::Debug for Agent {
@@ -149,6 +170,7 @@ impl Agent {
             queued: VecDeque::new(),
             news: Vec::new(),
             recorded: None,
+            expiries: Vec::new(),
         };
         for capability in agent.session.capabilities() {
             agent.emit(&Event::CapabilityMinted(capability.into()))?;
@@ -221,12 +243,19 @@ impl Agent {
     /// recorded.
     pub async fn serve(&mut self, mut commands: mpsc::Receiver<Command>) -> Result<(), AgentError> {
         loop {
-            let command = match self.queued.pop_front() {
-                Some(prompt) => Command::Prompt(prompt),
-                None => match commands.recv().await {
-                    Some(command) => command,
-                    None => return Ok(()),
-                },
+            let command = if let Some(prompt) = self.queued.pop_front() {
+                Command::Prompt(prompt)
+            } else {
+                tokio::select! {
+                    command = commands.recv() => match command {
+                        Some(command) => command,
+                        None => return Ok(()),
+                    },
+                    () = until(self.next_expiry()) => {
+                        self.expire(None).await?;
+                        continue;
+                    }
+                }
             };
             match command {
                 Command::Prompt(prompt) => match self.attempt(&prompt, &mut commands).await {
@@ -357,6 +386,7 @@ impl Agent {
                     // No tool is running, so only the session changes.
                     change => self.change(change, None).await?,
                 },
+                () = until(self.next_expiry()) => self.expire(None).await?,
             }
         };
         drop(answer);
@@ -446,6 +476,9 @@ impl Agent {
                         // sandbox with it. This is what a sandbox fixed at start cannot do.
                         change => self.change(change, Some(call)).await?,
                     },
+                    // A capability that was granted for a time is taken from the running
+                    // tool like one the user revokes.
+                    () = until(self.next_expiry()) => self.expire(Some(call)).await?,
                     // What the kernel refuses a long-running tool is shown while it runs.
                     _ = polls.tick() => self.report_kernel(&mut records).await?,
                 }
@@ -521,6 +554,26 @@ impl Agent {
         Ok(plan)
     }
 
+    /// When the next capability that was granted for a time runs out, if any was.
+    fn next_expiry(&self) -> Option<tokio::time::Instant> {
+        self.expiries.iter().map(|(at, _)| *at).min()
+    }
+
+    /// Revokes the capabilities whose time has run out, as [`Command::Revoke`] does. One the
+    /// user has revoked in the meantime is passed over.
+    async fn expire(&mut self, call: Option<ToolCallId>) -> Result<(), AgentError> {
+        let now = tokio::time::Instant::now();
+        let (due, later): (Vec<_>, Vec<_>) = self.expiries.iter().partition(|(at, _)| *at <= now);
+        self.expiries = later;
+        for (_, id) in due {
+            if self.session.capabilities().any(|held| held.id == id) {
+                // Boxed because `change` is where this is called from, for the grant.
+                Box::pin(self.change(Command::Revoke(id), call)).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Carries out a change the user asked for, now. `call` is the tool call in progress, if
     /// there is one: its sandbox is brought up to date before this returns.
     ///
@@ -531,6 +584,7 @@ impl Agent {
         command: Command,
         call: Option<ToolCallId>,
     ) -> Result<(), AgentError> {
+        let mut lifetime = None;
         let (changed, revoked, stop) = match command {
             Command::Prompt(prompt) => {
                 self.queued.push_back(prompt);
@@ -545,6 +599,14 @@ impl Agent {
             Command::Grant { resource, rights } => {
                 (self.session.grant(resource, rights), false, None)
             }
+            Command::GrantFor {
+                resource,
+                rights,
+                lifetime: asked,
+            } => {
+                lifetime = Some(asked);
+                (self.session.grant(resource, rights), false, None)
+            }
             Command::Revoke(id) => (self.session.revoke(id), true, None),
             Command::RevokeAndStop(id) => (self.session.revoke(id), true, Some(id)),
         };
@@ -555,6 +617,16 @@ impl Agent {
                 return self.emit(&Event::ControlRejected { reason });
             }
         };
+        // The session's new capability is the one with a time: what is derived from it for
+        // a running call goes when it goes.
+        if let Some(lifetime) = lifetime
+            && let Some(minted) = capabilities
+                .iter()
+                .find(|held| held.holder == Holder::Session)
+        {
+            let at = tokio::time::Instant::now() + lifetime;
+            self.expiries.push((at, minted.id));
+        }
         // The kernel first, the log second: the time between the user's word and its effect
         // should not include writing to a file.
         let of_a_call =

@@ -1,6 +1,6 @@
 //! What the user typed: a task for the agent, or a command for the harness.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use tessera_agent::resolve;
 use tessera_cap::{AbsPath, CapabilityId, Resource, Rights};
@@ -9,7 +9,8 @@ use tessera_cap::{AbsPath, CapabilityId, Resource, Rights};
 pub(crate) const HELP: [&str; 8] = [
     "Type a task and press Enter. The commands:",
     "/grant <path> <rights>: rights are r, w, x in any combination. A path ending in /** is a \
-     folder and all below it. Example: /grant ../secret.txt r",
+     folder and all below it. Example: /grant ../secret.txt r. With `for 30s` or `for 5m` at \
+     the end, the grant is taken back after that time.",
     "/grant <host[:port]> c: allow connections to a host. Example: /grant example.org:443 c",
     "/allow: grant what the kernel last refused a tool; the kernel pane says what that is. The \
      kernel cannot hold an operation back while you decide, so the first try has failed: a \
@@ -29,10 +30,12 @@ pub(crate) enum Line {
     Empty,
     /// A task for the agent.
     Prompt(String),
-    /// `/grant`: what is named, not yet looked up, and the rights.
+    /// `/grant`: what is named, not yet looked up, the rights, and how long it lasts if not
+    /// until it is revoked.
     Grant {
         target: String,
         rights: Rights,
+        lifetime: Option<Duration>,
     },
     /// `/allow`: grant what the kernel last refused.
     Allow,
@@ -63,6 +66,14 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
         // The rights are the last word. What stands between is the path or the host, with
         // the spaces it may have: a file name can hold them.
         let named = line["/grant".len()..].trim();
+        // `for 30s` or `for 5m` at the end: the grant is taken back after that time.
+        let (named, lifetime) = match named.rsplit_once(" for ") {
+            Some((before, time)) => match lifetime(time.trim()) {
+                Some(lifetime) => (before.trim_end(), Some(lifetime)),
+                None => (named, None),
+            },
+            None => (named, None),
+        };
         let Some((target, rights)) = named.rsplit_once(char::is_whitespace) else {
             return Err(
                 "usage: /grant <path-or-host> <rights>, as in /grant ../data/** r".to_owned(),
@@ -70,7 +81,11 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
         };
         let rights = rights.parse()?;
         let target = target.trim_end().to_owned();
-        return Ok(Line::Grant { target, rights });
+        return Ok(Line::Grant {
+            target,
+            rights,
+            lifetime,
+        });
     }
     match words.as_slice() {
         ["/help"] => Ok(Line::Help),
@@ -93,6 +108,17 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
         [other, ..] => Err(format!("{other} is not a command: try /help")),
         [] => Ok(Line::Empty),
     }
+}
+
+/// A time as `/grant ... for` takes it: a whole number of seconds (`30s`) or minutes (`5m`),
+/// and not nothing.
+fn lifetime(text: &str) -> Option<Duration> {
+    let (number, seconds_each) = match text.strip_suffix('s') {
+        Some(number) => (number, 1),
+        None => (text.strip_suffix('m')?, 60),
+    };
+    let number: u64 = number.parse().ok()?;
+    (number > 0).then(|| Duration::from_secs(number.saturating_mul(seconds_each)))
 }
 
 /// Whether `rights` name a network resource (`true`) or a file (`false`).
@@ -171,7 +197,8 @@ mod tests {
             parse("/grant ../secret.txt r"),
             Ok(Line::Grant {
                 target: "../secret.txt".to_owned(),
-                rights: Rights::READ
+                rights: Rights::READ,
+                lifetime: None,
             })
         );
         // A name with spaces in it: the rights are the last word.
@@ -179,15 +206,49 @@ mod tests {
             parse("/grant ../my notes/first  draft.txt rw"),
             Ok(Line::Grant {
                 target: "../my notes/first  draft.txt".to_owned(),
-                rights: Rights::READ | Rights::WRITE
+                rights: Rights::READ | Rights::WRITE,
+                lifetime: None,
             })
         );
         assert_eq!(
             parse("/grant  example.org:443   c"),
             Ok(Line::Grant {
                 target: "example.org:443".to_owned(),
-                rights: Rights::CONNECT
+                rights: Rights::CONNECT,
+                lifetime: None,
             })
+        );
+    }
+
+    #[test]
+    fn a_grant_can_be_for_a_time() {
+        let granted = |line: &str| match parse(line) {
+            Ok(Line::Grant {
+                target,
+                rights,
+                lifetime,
+            }) => (target, rights.to_string(), lifetime),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            granted("/grant ../secret.txt r for 30s"),
+            (
+                "../secret.txt".to_owned(),
+                "r".to_owned(),
+                Some(Duration::from_secs(30))
+            )
+        );
+        assert_eq!(
+            granted("/grant example.org:443 c for 5m").2,
+            Some(Duration::from_secs(300))
+        );
+        // What is no time is part of the name, and then the last word is no right.
+        assert!(parse("/grant notes for 0s").is_err());
+        assert!(parse("/grant notes r for a while").is_err());
+        // A file can be called that.
+        assert_eq!(
+            granted("/grant wait for it r"),
+            ("wait for it".to_owned(), "r".to_owned(), None)
         );
     }
 
