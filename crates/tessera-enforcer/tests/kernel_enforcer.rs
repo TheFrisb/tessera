@@ -14,8 +14,8 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{BufRead as _, BufReader, Write as _},
-    net::{Ipv4Addr, TcpListener, UdpSocket},
+    io::{BufRead as _, BufReader, Read as _, Write as _},
+    net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket},
     os::unix::{
         fs::{PermissionsExt as _, chown},
         net::UnixListener,
@@ -1701,4 +1701,133 @@ fn the_kernel_lets_through_exactly_what_the_model_allows_whatever_the_history() 
     // Both answers were given often: a history that grants nothing, or everything, would
     // agree with any kernel.
     assert!(allowed > 10_000 && refused > 10_000, "{allowed} {refused}");
+}
+
+/// Listens on a port of its own choosing, says which, and sends a word to whoever connects.
+const LISTEN_AND_ANSWER: &str = "import socket\ns = socket.socket()\ns.bind(('127.0.0.1', \
+                                 0))\ns.listen()\nprint(s.getsockname()[1], \
+                                 flush=True)\nc, _ = s.accept()\nc.sendall(b'canary')\n";
+
+/// A known gap, shown and not only stated: the kernel side judges where a tool connects and
+/// where it sends, and nothing that comes in. No hook is on `bind`, `listen` or `accept`, and
+/// a send on a connection that was accepted names no destination. A call with no capability
+/// for the network can therefore answer whoever is able to reach the machine.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_call_without_any_network_capability_can_still_be_connected_to() {
+    let fixture = Fixture::new("inbound", |_| {});
+    let sandbox = fixture.begin();
+    let mut child = sandbox
+        .command("python3")
+        .unwrap()
+        .args(["-c", LISTEN_AND_ANSWER])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let port: u16 = port.trim().parse().unwrap();
+
+    let mut heard = String::new();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .unwrap()
+        .read_to_string(&mut heard)
+        .unwrap();
+
+    assert_eq!(heard, "canary");
+    assert!(wait(child).success());
+    // Nothing was asked, so nothing was reported.
+    // Nothing about the network was asked, so nothing about it was reported. What is reported
+    // are files Python looks for when it starts.
+    let events = fixture.events();
+    assert!(
+        events
+            .iter()
+            .all(|event| event.event.hook == Hook::FileOpen)
+    );
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// A process of the tool user with a mount layout of its own, in which another file has the
+/// path of `granted`. Killed when dropped.
+struct OtherLayout(Child);
+
+impl OtherLayout {
+    /// Starts it and waits until its layout is in place: it says so on its output.
+    fn start(directory: &Path, granted: &Path) -> Self {
+        let script = "mount -t tmpfs none \"$0\" && echo other > \"$1\" && chmod 644 \"$1\" && \
+                      echo ready && exec setpriv --reuid 65534 --regid 65534 --clear-groups sleep 600";
+        let mut child = Command::new("unshare")
+            .args(["--mount", "--propagation", "private", "sh", "-c", script])
+            .arg(directory)
+            .arg(granted)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        let layout = Self(child);
+        assert_eq!(said, "ready\n");
+        // Root outside the sandbox sees the other file under the granted path.
+        let seen = fs::read_to_string(layout.sees(granted)).unwrap();
+        assert_eq!(seen, "other\n");
+        layout
+    }
+
+    /// The name under which every process may ask for `path` as this process sees it.
+    fn sees(&self, path: &Path) -> PathBuf {
+        let root = PathBuf::from(format!("/proc/{}/root", self.0.id()));
+        root.join(path.strip_prefix("/").unwrap())
+    }
+}
+
+impl Drop for OtherLayout {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+
+/// Files are named by path, and a path means a file only within one mount layout. Through
+/// `/proc/<pid>/root` a process asks for a file as another process sees it. If the kernel side
+/// named that file by its path in the other layout, a file there with the path of a granted
+/// file would pass for it. It does not come to that: before the kernel follows the link it
+/// asks whether the caller may look at the other process, and for a process outside the call
+/// the answer is no. Also when the process is the tool user's own, as here, so that ordinary
+/// permissions would let the look through, and also with `/proc` granted.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_file_with_a_granted_path_in_another_mount_layout_is_out_of_reach() {
+    let mut fixture = Fixture::new("layout", |_| {});
+    let directory = fixture.directory("shared");
+    let granted = directory.join("notes.txt");
+    fs::write(&granted, "granted\n").unwrap();
+    fixture.grant(exact(&granted), Rights::READ);
+    fixture.grant(subtree("/proc"), Rights::READ);
+    let other = OtherLayout::start(&directory, &granted);
+    let alias = other.sees(&granted);
+
+    let sandbox = fixture.begin();
+    assert!(can_read(&sandbox, &granted));
+    assert!(!can_read(&sandbox, &alias));
+
+    // The refusal is the look at the other process, not an open: no path was ever judged.
+    let events = fixture.events();
+    assert_eq!(looks_and_attaches(&events).len(), 1);
+    assert_eq!(
+        reported(&events, Hook::FileOpen)
+            .iter()
+            .filter(|(_, verdict)| *verdict == Verdict::Deny)
+            .count(),
+        0
+    );
+    fixture.enforcer.end_call(sandbox).unwrap();
 }
