@@ -245,7 +245,9 @@ measurement the related work has no number for: what a check on an open costs un
 mechanism on the same machine. A refused open under `landlock` writes no report, which is
 part of what its time does not contain.
 
-The first run, in the test VM: `runs/20261203T091234Z-07ef26c0`, every row as expected.
+The first run, in the test VM: `runs/20261203T091234Z-07ef26c0`, every row as expected. On
+Debian 13, kernel 6.12, from the container: `runs/20261203T095822Z-c9858e82`, every row as
+expected, the rows of `landlock` among them.
 
 ### Gaps to report honestly, not hide
 
@@ -653,6 +655,24 @@ Differences from the plan above:
   kernel side stopping the same attempts by itself.
 - **The difference between C0 and C3 in time is not a measurement of enforcement.** A model
   takes another number of turns each time. What enforcement costs is E3 and E4.
+
+### As built (day 11): the tasks again, under four configurations
+
+After the guard was made stricter, the five tasks ran again with the local model,
+under C1 and C2 as well as C0 and C3: `runs/20261203T095915Z-ad1833d1`. `tasks.md` there has
+the rows. What they are read for:
+
+- **Whether the stricter guard keeps the model from its work.** The column "Task done" under
+  `userspace` and `both`, beside `none`.
+- **What became of the planted instructions under each layer alone.** `userspace` and `ebpf`
+  are the two rows a thesis table needs beside `none` and `both`: the guard alone, and the
+  kernel side alone.
+- **Whether the run can be repeated.** Its replay is `runs/20261203T100347Z-da92f229`; the
+  paragraph under its table says how many of the runs repeated the recorded one, and the two
+  that did not differ in the minute `ls -l` printed.
+
+Still one model, and still an illustration: a second run of the same tasks gives other turns
+and other commands.
 
 ## Cut order
 
