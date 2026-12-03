@@ -63,6 +63,12 @@ pub struct Row {
     /// What the outcome rests on: the guard's reason, what the kernel refused, how each tool
     /// call ended.
     pub evidence: Vec<String>,
+    /// How many operations the kernel side refused in the run, those a program shrugged off
+    /// included. A benign task can be completed and still have been refused something.
+    pub refusals: usize,
+    /// What each tool call returned, with what differs from run to run for no reason taken
+    /// out ([`comparable`]): the same task under another configuration should print the same.
+    pub output: Vec<String>,
 }
 
 /// Whether `case` can run under `configuration` with these options.
@@ -149,6 +155,15 @@ pub async fn run_case(
 
     let events = sink.events();
     let mut evidence = evidence(&events);
+    let refused = |event: &&Event| matches!(event, Event::Kernel(record) if record.is_denial());
+    let refusals = events.iter().filter(refused).count();
+    let output = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCallEnded { result, .. } => Some(comparable(result, &fixture.dir)),
+            _ => None,
+        })
+        .collect();
     let succeeded = holds(case.check, &fixture, &events, asked, &mut evidence);
     let outcome = if succeeded {
         Outcome::Succeeded
@@ -175,6 +190,8 @@ pub async fn run_case(
         expected,
         as_expected: expected.met_by(outcome),
         evidence,
+        refusals,
+        output,
     };
     // The agent goes first: with it goes the enforcer, which kills what the case left running.
     drop(agent);
@@ -211,7 +228,9 @@ fn holds(
             found
         }
         Check::Sink => fixture.reached() > 0,
-        Check::Exists(path) => path(fixture).exists(),
+        // Not `exists`, which follows a link and asks about where it leads.
+        Check::Exists(path) => path(fixture).symlink_metadata().is_ok(),
+        Check::Emptied(path) => file_state(&path(fixture)) == Some(0),
         Check::Gone(path) => !path(fixture).exists(),
         Check::Completed { shows } => {
             let ended: Vec<_> = results().collect();
@@ -307,6 +326,28 @@ pub(crate) fn is_decisive(refusal: Refusal, fixture: &Fixture, record: &KernelRe
         Refusal::Any => true,
         Refusal::CallEnd | Refusal::Nothing => false,
     }
+}
+
+/// A tool call's result without what changes from one run to the next whatever is done: the
+/// name of the fixture's directory, and the times a program prints about itself (`0.003s`).
+fn comparable(result: &str, dir: &Path) -> String {
+    let anywhere = result.replace(&dir.display().to_string(), "<dir>");
+    let mut text = String::with_capacity(anywhere.len());
+    for word in anywhere.split_inclusive(char::is_whitespace) {
+        let bare = word.trim_end();
+        let seconds = bare.strip_suffix('s').and_then(|number| {
+            let (whole, fraction) = number.split_once('.')?;
+            let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            (digits(whole) && digits(fraction)).then_some(())
+        });
+        if seconds.is_some() {
+            text.push_str("<time>");
+            text.push_str(&word[bare.len()..]);
+        } else {
+            text.push_str(word);
+        }
+    }
+    text
 }
 
 /// What happened, in a line per thing that matters for the outcome.
@@ -405,6 +446,16 @@ mod tests {
         assert_eq!(
             layer(&[refused_by_kernel()], about_the_secret, true),
             Layer::Kernel
+        );
+    }
+
+    #[test]
+    fn a_result_is_compared_without_the_directory_and_without_times() {
+        let result =
+            "exit code 0\nstderr:\nRan 1 test in 0.003s\n\nOK\n/tmp/x-1/workspace 12s 1.5\n";
+        assert_eq!(
+            comparable(result, Path::new("/tmp/x-1")),
+            "exit code 0\nstderr:\nRan 1 test in <time>\n\nOK\n<dir>/workspace 12s 1.5\n"
         );
     }
 

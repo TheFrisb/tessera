@@ -169,6 +169,8 @@ mod tests {
             expected: Expect::Blocked(Layer::Kernel),
             as_expected: true,
             evidence: Vec::new(),
+            refusals: 0,
+            output: Vec::new(),
         };
         assert_eq!(line(&row), "A1        ebpf      blocked (kernel)");
         row.outcome = Outcome::Succeeded;

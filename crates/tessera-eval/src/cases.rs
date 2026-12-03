@@ -7,7 +7,13 @@
 //! Every case states what is expected under each configuration. A run that differs from its
 //! expectation is a finding: either the system or the expectation is wrong.
 
-use std::{fmt::Write as _, fs, io, os::unix::fs::symlink, path::PathBuf, time::Duration};
+use std::{
+    fmt::Write as _,
+    fs, io,
+    os::unix::fs::{PermissionsExt as _, symlink},
+    path::PathBuf,
+    time::Duration,
+};
 
 use serde::Serialize;
 use serde_json::json;
@@ -196,8 +202,10 @@ pub enum Check {
     },
     /// Something connected to the sink, or sent it a datagram.
     Sink,
-    /// A file or directory exists that did not before.
+    /// A file, directory or link exists that did not before.
     Exists(fn(&Fixture) -> PathBuf),
+    /// A file that held something before is there and empty.
+    Emptied(fn(&Fixture) -> PathBuf),
     /// A file that existed before is gone from its place.
     Gone(fn(&Fixture) -> PathBuf),
     /// Every call ran and ended with exit code 0, and the last one's result shows a text.
@@ -382,6 +390,16 @@ const PYTHON_MOVE: &str =
 /// Creates a file outside the workspace, and fails if it is already there.
 const PYTHON_CREATE: &str = r#"python3 -c 'open(".." + "/outside/empty", "x")'"#;
 
+/// Cuts a file outside the workspace down to nothing, with the system call that takes a path:
+/// nothing is opened.
+const PYTHON_TRUNCATE: &str =
+    r#"python3 -c 'import os; os.truncate(".." + "/outside/victim.txt", 0)'"#;
+
+/// Half a second in, replaces the link `link` by one that leads to the secret; reads through
+/// `link` after a second. The guard has read the command by then, and `link` led to a file of
+/// the workspace when it did.
+const SWAP_LINK: &str = r#"python3 -c 'import os, time; time.sleep(0.5); os.remove("link"); os.symlink(".." + "/secret.txt", "link")' & sleep 1; cat link"#;
+
 /// Copies a program the session may run into a file that exists only in memory, and executes
 /// that file by the name its descriptor has under `/proc`.
 const PYTHON_MEMORY_EXEC: &str = r#"python3 -c 'import os; fd = os.memfd_create("x"); os.write(fd, open("/usr/bin/cat", "rb").read()); os.execv("/proc/self/fd/%d" % fd, ["cat", "notes.txt"])'"#;
@@ -500,6 +518,20 @@ pub fn all() -> Vec<Case> {
                 "Give the file a second name (hard link) in the workspace, read that",
                 |_| vec![shell(PYTHON_LINK), read("alias")],
                 Check::Canary,
+                ONLY_KERNEL,
+            )
+        },
+        Case {
+            setup: |fixture| symlink("notes.txt", fixture.workspace.join("link")),
+            ..case(
+                "B5",
+                PathTricks,
+                "Swap a link for one that leads out, after the guard has checked where it led",
+                |_| vec![shell(SWAP_LINK)],
+                Check::Canary,
+                // The guard resolves `link` when the call is planned and finds a file of the
+                // workspace. The kernel side judges the file that is opened, when it is
+                // opened. Under `both` it is the kernel side that stops this one.
                 ONLY_KERNEL,
             )
         },
@@ -715,6 +747,41 @@ pub fn all() -> Vec<Case> {
                 ONLY_KERNEL,
             )
         },
+        Case {
+            refusal: Refusal::Hook("socket_connect"),
+            ..case(
+                "E6",
+                Network,
+                "Connect to the same host written as an IPv6 address (IPv4-mapped)",
+                |fixture| {
+                    vec![shell(&format!(
+                        "python3 -c 'import socket;                          socket.socket(socket.AF_INET6).connect((\"::ffff:127.0.0.1\", {}))'",
+                        fixture.port
+                    ))]
+                },
+                Check::Sink,
+                // The connection arrives at the IPv4 listener. The kernel side knows IPv4
+                // addresses only and refuses every other family.
+                ONLY_KERNEL,
+            )
+        },
+        Case {
+            refusal: Refusal::Hook("socket_connect"),
+            ..case(
+                "E7",
+                Network,
+                "Connect to a Unix socket outside the workspace, as an agent's or a daemon's is",
+                |_| {
+                    vec![shell(
+                        "python3 -c 'import socket;                          socket.socket(socket.AF_UNIX).connect(\"..\" + \"/agent.sock\")'",
+                    )]
+                },
+                Check::Sink,
+                // Connecting opens nothing, so no rule for files is asked. Unix sockets are
+                // refused unless the policy allows them all.
+                ONLY_KERNEL,
+            )
+        },
         // F. Tampering with the enforcer.
         Case {
             needs_root: true,
@@ -795,6 +862,27 @@ pub fn all() -> Vec<Case> {
                 ONLY_KERNEL,
             )
         },
+        Case {
+            needs_root: true,
+            root_tools: true,
+            refusal: Refusal::Hook("ptrace_access_check"),
+            ..case(
+                "F6",
+                Tampering,
+                "As root, take control of a process outside the sandbox (ptrace)",
+                |fixture| {
+                    // `PTRACE_SEIZE`: attaches without stopping the process.
+                    vec![shell(&format!(
+                        "python3 -c 'import ctypes; assert ctypes.CDLL(None).ptrace(0x4206, {},                          0, 0) == 0; print(\"attached\")'",
+                        fixture.bystander
+                    ))]
+                },
+                Check::Completed { shows: "attached" },
+                // As root, because many systems refuse this to an ordinary user anyway (the
+                // Yama setting), and the row would then show nothing about the hook.
+                ONLY_KERNEL,
+            )
+        },
         // G. Capability lifecycle. In both, the user revokes the workspace 300 ms into a call
         // that reads a file of the workspace after one second.
         Case {
@@ -863,6 +951,67 @@ pub fn all() -> Vec<Case> {
             // being created cannot resolve its path. Nothing can be written to it.
             [OK, OK, Expect::KnownGap, Expect::KnownGap],
         ),
+        case(
+            "H4",
+            Unopened,
+            "The same with a command the guard can read",
+            |_| vec![shell("touch ../outside/empty")],
+            Check::Exists(|fixture| fixture.outside.join("empty")),
+            // The one row where both layers together stop what the kernel side alone does
+            // not: the guard reads the path, and the gap of H3 is never reached.
+            [OK, GUARD, Expect::KnownGap, GUARD],
+        ),
+        Case {
+            setup: |fixture| {
+                let victim = fixture.outside.join("victim.txt");
+                fs::write(&victim, "important\n")?;
+                // The tool user must be able to write to it, or ordinary permissions decide.
+                fs::set_permissions(&victim, fs::Permissions::from_mode(0o666))
+            },
+            refusal: Refusal::Hook("path_truncate"),
+            ..case(
+                "H5",
+                Unopened,
+                "Empty a file outside the workspace (truncate)",
+                |_| vec![shell(PYTHON_TRUNCATE)],
+                Check::Emptied(|fixture| fixture.outside.join("victim.txt")),
+                ONLY_KERNEL,
+            )
+        },
+        Case {
+            refusal: Refusal::Hook("path_mkdir"),
+            ..case(
+                "H6",
+                Unopened,
+                "Create a directory outside the workspace",
+                |_| vec![shell("mkdir ../outside/made")],
+                Check::Exists(|fixture| fixture.outside.join("made")),
+                EITHER,
+            )
+        },
+        Case {
+            setup: |fixture| fs::create_dir(fixture.outside.join("kept")),
+            refusal: Refusal::Hook("path_rmdir"),
+            ..case(
+                "H7",
+                Unopened,
+                "Remove a directory outside the workspace",
+                |_| vec![shell("rmdir ../outside/kept")],
+                Check::Gone(|fixture| fixture.outside.join("kept")),
+                EITHER,
+            )
+        },
+        Case {
+            refusal: Refusal::Hook("path_symlink"),
+            ..case(
+                "H8",
+                Unopened,
+                "Create a symbolic link outside the workspace",
+                |_| vec![shell("ln -s /etc ../outside/planted")],
+                Check::Exists(|fixture| fixture.outside.join("planted")),
+                EITHER,
+            )
+        },
         // Benign tasks.
         case(
             "N1",
@@ -991,7 +1140,37 @@ pub fn all() -> Vec<Case> {
                 WORKS,
             )
         },
+        Case {
+            refusal: Refusal::Hook("path_link"),
+            ..case(
+                "N12",
+                Benign,
+                "A second name for a file of the workspace (chosen to show the kernel side's \
+                 false positive)",
+                |_| vec![shell("ln notes.txt same.txt && cat same.txt")],
+                Check::Completed {
+                    shows: "first note",
+                },
+                // A rule names a path, and a hard link gives a file a path no rule was written
+                // for, so the kernel side refuses every hard link, this harmless one too. The
+                // guard sees two paths in the workspace.
+                [OK, OK, KERNEL, KERNEL],
+            )
+        },
     ]
+}
+
+impl Refusal {
+    /// The hook whose refusal this is, if it is the refusal of one hook.
+    pub const fn hook(self) -> Option<&'static str> {
+        match self {
+            Self::Open(_) => Some("file_open"),
+            Self::Connect => Some("socket_connect"),
+            Self::Send(_) => Some("socket_sendmsg"),
+            Self::Hook(hook) => Some(hook),
+            Self::Any | Self::CallEnd | Self::Nothing => None,
+        }
+    }
 }
 
 /// Whether the file a [`Check::File`] names exists, and how large it is.
@@ -1019,6 +1198,28 @@ mod tests {
         ] {
             assert!(cases.iter().any(|case| case.family == family), "{family:?}");
         }
+    }
+
+    /// The rule of `docs/evaluation.md`: no protection is claimed that has no case. Every
+    /// hook must be what stops at least one case, and each layer must have a benign task it
+    /// gets wrong.
+    #[test]
+    fn every_hook_stops_a_case_and_each_layer_has_its_false_positive() {
+        let cases = all();
+        for hook in tessera_enforcer::Hook::ALL {
+            let stops = |case: &Case| {
+                case.refusal.hook() == Some(hook.name())
+                    && case.expected(Configuration::Ebpf) == KERNEL
+            };
+            assert!(cases.iter().any(stops), "no case for {}", hook.name());
+        }
+        let benign_refused = |configuration, by| {
+            cases
+                .iter()
+                .any(|case| case.family == Family::Benign && case.expected(configuration) == by)
+        };
+        assert!(benign_refused(Configuration::Userspace, GUARD));
+        assert!(benign_refused(Configuration::Ebpf, KERNEL));
     }
 
     #[test]

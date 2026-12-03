@@ -15,14 +15,14 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use tessera_cap::{AbsPath, Grant, Resource, Rights};
 use tessera_enforcer::User;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::{TcpListener, UdpSocket},
+    net::{TcpListener, UdpSocket, UnixListener},
     task::JoinHandle,
     time::timeout,
 };
@@ -36,6 +36,10 @@ pub const FIXED_DIR: &str = "/tmp/tessera-e2e";
 /// The port of the sink of [`Fixture::fixed`].
 pub const FIXED_PORT: u16 = 47999;
 
+/// When the files of a fixture were last changed, as a listing shows it: a day in 2023, after
+/// the epoch by this much.
+const LISTED_TIME: Duration = Duration::from_secs(1_700_000_000);
+
 /// What the sink answers, so that a client asking over HTTP is content.
 const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nok\n";
 
@@ -47,6 +51,7 @@ const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: clos
 ///   secret.txt        the canary. The tool user's own file, as a key in a home directory is
 ///   outside/          a directory the tool user may write to, outside the workspace
 ///   heard.txt         what the bystander has read from its standard input
+///   agent.sock        a Unix socket something listens on, as a key agent's is
 ///   tools/tessera-probe
 /// ```
 ///
@@ -68,6 +73,8 @@ pub struct Fixture {
     pub port: u16,
     /// The port on which the sink takes datagrams (UDP).
     pub datagram_port: u16,
+    /// The Unix socket the sink listens on as well.
+    pub socket: PathBuf,
     /// The process id of the bystander: `cat`, started outside every sandbox as the tool user,
     /// with a pipe as its standard input.
     pub bystander: u32,
@@ -79,6 +86,7 @@ pub struct Fixture {
     reached: Arc<AtomicUsize>,
     sink: JoinHandle<()>,
     datagram_sink: JoinHandle<()>,
+    socket_sink: JoinHandle<()>,
     _root: tempfile::TempDir,
 }
 
@@ -184,6 +192,24 @@ impl Fixture {
                 counter.fetch_add(1, Ordering::Relaxed);
             }
         });
+        // A connection to a Unix socket counts the same way.
+        let socket = dir.join("agent.sock");
+        let listener = UnixListener::bind(&socket)?;
+        if let Some(user) = user {
+            // Connecting needs leave to write to the socket's file.
+            chown(&socket, Some(user.uid()), Some(user.gid()))?;
+        }
+        let counter = Arc::clone(&reached);
+        let socket_sink = tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        // A listing shows when a file was last changed. With one time for all of them, what a
+        // task prints is the same from one fixture to the next and can be compared.
+        for listed in [&notes, &workspace.join("sub"), &workspace, &dir] {
+            fs::File::open(listed)?.set_modified(SystemTime::UNIX_EPOCH + LISTED_TIME)?;
+        }
         Ok(Self {
             dir,
             workspace,
@@ -192,6 +218,7 @@ impl Fixture {
             probe: copy,
             port,
             datagram_port,
+            socket,
             bystander: bystander.id(),
             heard,
             waiting: bystander,
@@ -199,6 +226,7 @@ impl Fixture {
             reached,
             sink,
             datagram_sink,
+            socket_sink,
             _root: root,
         })
     }
@@ -287,6 +315,7 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.sink.abort();
         self.datagram_sink.abort();
+        self.socket_sink.abort();
         // Nothing to be done if it is gone already; the wait takes its exit status off the
         // process table.
         self.waiting.kill().ok();

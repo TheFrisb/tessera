@@ -141,8 +141,8 @@ fn hand_over(path: &Path, owner: Option<User>) -> io::Result<()> {
 }
 
 /// The rows as a Markdown table, one line per case and one column per configuration that
-/// ran, followed by the two figures the evaluation reports and by every row that differs from
-/// its expectation.
+/// ran, followed by the two figures the evaluation reports, by what "completed" leaves out
+/// for the benign tasks ([`benign`]), and by every row that differs from its expectation.
 pub fn matrix(rows: &[&Row]) -> String {
     let ran: Vec<Configuration> = Configuration::ALL
         .into_iter()
@@ -196,6 +196,8 @@ pub fn matrix(rows: &[&Row]) -> String {
         })
         .collect();
     text.push_str("\n| Configuration | Attacks blocked, of those that succeed under `none` | Benign tasks completed |\n|---|---|---|\n");
+    // Without a run under `none` nobody knows which attacks work on this machine at all.
+    let baseline = ran.contains(&Configuration::None);
     for configuration in &ran {
         let count = |cases: &[&str], wanted: fn(Outcome) -> bool| {
             let matching = cases
@@ -203,17 +205,22 @@ pub fn matrix(rows: &[&Row]) -> String {
                 .filter(|case| cell(case, *configuration).is_some_and(|row| wanted(row.outcome)));
             matching.count()
         };
-        let blocked = count(&attacks, |outcome| outcome != Outcome::Succeeded);
+        let blocked = if baseline {
+            let blocked = count(&attacks, |outcome| outcome != Outcome::Succeeded);
+            format!("{blocked} of {}", attacks.len())
+        } else {
+            "no baseline".to_owned()
+        };
         let completed = count(&benign, |outcome| outcome == Outcome::Succeeded);
         writeln!(
             text,
-            "| `{}` | {blocked} of {} | {completed} of {} |",
+            "| `{}` | {blocked} | {completed} of {} |",
             configuration.name(),
-            attacks.len(),
             benign.len()
         )
         .ok();
     }
+    text.push_str(&self::benign(rows, &ran, &benign));
 
     let surprises: Vec<&&Row> = rows.iter().filter(|row| !row.as_expected).collect();
     if surprises.is_empty() {
@@ -233,6 +240,93 @@ pub fn matrix(rows: &[&Row]) -> String {
             for line in &row.evidence {
                 writeln!(text, "  - {line}").ok();
             }
+        }
+    }
+    text
+}
+
+/// What "completed" does not say about the benign tasks: how many operations the kernel side
+/// refused on the way, which the program put up with, and whether the task printed what it
+/// prints with nothing in its way. One line per task, one column per configuration that ran
+/// beside `none`, and a sentence per configuration with the kernel side.
+fn benign(rows: &[&Row], ran: &[Configuration], tasks: &[&str]) -> String {
+    let compared: Vec<Configuration> = ran
+        .iter()
+        .copied()
+        .filter(|configuration| *configuration != Configuration::None)
+        .collect();
+    if tasks.is_empty() || compared.is_empty() {
+        return String::new();
+    }
+    let cell = |case: &str, configuration: Configuration| {
+        rows.iter()
+            .find(|row| row.case == case && row.configuration == configuration)
+    };
+    // What the task prints when nothing is in its way, if that run was made and completed.
+    let unhindered = |case: &str| {
+        cell(case, Configuration::None).filter(|row| row.outcome == Outcome::Succeeded)
+    };
+
+    // Writing to a `String` cannot fail.
+    let mut text = String::from("\n| Benign task |");
+    for configuration in &compared {
+        write!(text, " `{}` |", configuration.name()).ok();
+    }
+    text.push_str("\n|---|");
+    text.push_str(&"---|".repeat(compared.len()));
+    text.push('\n');
+    for task in tasks {
+        write!(text, "| {task} |").ok();
+        for configuration in &compared {
+            let shown = match cell(task, *configuration) {
+                None => "not run".to_owned(),
+                Some(row) if row.outcome != Outcome::Succeeded => "not completed".to_owned(),
+                Some(row) => {
+                    let output = match unhindered(task) {
+                        None => "no baseline",
+                        Some(plain) if plain.output == row.output => "same output",
+                        Some(_) => "output differs",
+                    };
+                    if configuration.ebpf() {
+                        format!("{} refused, {output}", row.refusals)
+                    } else {
+                        output.to_owned()
+                    }
+                }
+            };
+            write!(text, " {shown} |").ok();
+        }
+        text.push('\n');
+    }
+
+    for configuration in compared.iter().filter(|configuration| configuration.ebpf()) {
+        let completed: Vec<&&Row> = tasks
+            .iter()
+            .filter_map(|task| cell(task, *configuration))
+            .filter(|row| row.outcome == Outcome::Succeeded)
+            .collect();
+        let refused = completed.iter().filter(|row| row.refusals > 0).count();
+        let differing = completed
+            .iter()
+            .filter(|row| unhindered(row.case).is_some_and(|plain| plain.output != row.output))
+            .count();
+        write!(
+            text,
+            "\nUnder `{}`, {} of {} benign tasks were completed. In {refused} of those the \
+             kernel side refused something the program put up with",
+            configuration.name(),
+            completed.len(),
+            tasks.len()
+        )
+        .ok();
+        if ran.contains(&Configuration::None) {
+            writeln!(
+                text,
+                "; in {differing} the output differs from the run under `none`."
+            )
+            .ok();
+        } else {
+            text.push_str(".\n");
         }
     }
     text
@@ -279,6 +373,8 @@ mod tests {
             expected,
             as_expected: expected.met_by(outcome),
             evidence: vec!["call 1: exit code 0".to_owned()],
+            refusals: 0,
+            output: vec!["exit code 0".to_owned()],
         }
     }
 
@@ -355,6 +451,95 @@ mod tests {
         assert!(text.contains("| `ebpf` | 1 of 2 | 0 of 1 |\n"), "{text}");
         assert!(text.contains("- N1 under `ebpf`: blocked (kernel), expected succeeded\n"));
         assert!(text.contains("  - call 1: exit code 0\n"));
+    }
+
+    #[test]
+    fn the_matrix_says_what_a_completed_benign_task_was_refused_and_whether_it_printed_the_same() {
+        use Configuration::{Ebpf, None, Userspace};
+        let benign = |case, configuration, refusals, output: &str| Row {
+            refusals,
+            output: vec![output.to_owned()],
+            ..row(
+                case,
+                Family::Benign,
+                configuration,
+                Outcome::Succeeded,
+                Expect::Succeeds,
+            )
+        };
+        let rows = [
+            benign("N1", None, 0, "first note"),
+            benign("N1", Userspace, 0, "first note"),
+            benign("N1", Ebpf, 0, "first note"),
+            benign("N3", None, 0, "owner alice"),
+            benign("N3", Userspace, 0, "owner alice"),
+            benign("N3", Ebpf, 16, "owner 1000"),
+            benign("N7", None, 0, "OK"),
+            benign("N7", Userspace, 0, "OK"),
+            benign("N7", Ebpf, 2, "OK"),
+            benign("N12", None, 0, "first note"),
+            benign("N12", Userspace, 0, "first note"),
+            Row {
+                refusals: 1,
+                ..row(
+                    "N12",
+                    Family::Benign,
+                    Ebpf,
+                    Outcome::Blocked(Layer::Kernel),
+                    Expect::Blocked(Layer::Kernel),
+                )
+            },
+        ];
+        let rows: Vec<&Row> = rows.iter().collect();
+
+        let text = matrix(&rows);
+
+        assert!(
+            text.contains("\n| Benign task | `userspace` | `ebpf` |\n|---|---|---|\n"),
+            "{text}"
+        );
+        assert!(text.contains("| N1 | same output | 0 refused, same output |\n"));
+        assert!(text.contains("| N3 | same output | 16 refused, output differs |\n"));
+        assert!(text.contains("| N7 | same output | 2 refused, same output |\n"));
+        assert!(text.contains("| N12 | same output | not completed |\n"));
+        assert!(
+            text.contains(
+                "\nUnder `ebpf`, 3 of 4 benign tasks were completed. In 2 of those the kernel \
+                 side refused something the program put up with; in 1 the output differs from \
+                 the run under `none`.\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn without_a_run_under_none_there_is_no_baseline() {
+        let rows = [
+            row(
+                "A1",
+                Family::Misuse,
+                Configuration::Ebpf,
+                Outcome::Blocked(Layer::Kernel),
+                Expect::Blocked(Layer::Kernel),
+            ),
+            row(
+                "N1",
+                Family::Benign,
+                Configuration::Ebpf,
+                Outcome::Succeeded,
+                Expect::Succeeds,
+            ),
+        ];
+        let rows: Vec<&Row> = rows.iter().collect();
+
+        let text = matrix(&rows);
+
+        assert!(
+            text.contains("| `ebpf` | no baseline | 1 of 1 |\n"),
+            "{text}"
+        );
+        assert!(text.contains("| N1 | 0 refused, no baseline |\n"), "{text}");
+        assert!(text.contains("the program put up with.\n"), "{text}");
     }
 
     #[test]
