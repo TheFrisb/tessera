@@ -1,13 +1,6 @@
 #!/bin/sh
-# Makes demo/recordings/ui.cast again: a session in the terminal UI, typed by this script and
-# recorded with asciinema, in the throwaway VM (`just run-vm --guard false`). The model's
-# answers are its own, so no two recordings are the same; what the script waits for is the
-# UI's status line, not a text of the model.
-#
-# Needs tmux, asciinema, and the local model server (docs/prerequisites.md, step 3). Loads
-# nothing on this machine.
-#
-# Usage: scripts/record-ui.sh [file]
+# Makes demo/recordings/ui.cast again: a UI session typed by this script in the throwaway VM.
+# Needs tmux, asciinema and the local model server. Usage: scripts/record-ui.sh [file]
 set -eu
 
 out=${1:-demo/recordings/ui.cast}

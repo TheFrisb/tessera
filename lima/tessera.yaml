@@ -1,12 +1,5 @@
-# A Debian 13 virtual machine with Docker, for a machine whose own kernel does not qualify
-# (docs/architecture.md, section 10). Debian 13 ships kernel 6.12, the oldest kernel Tessera
-# supports, with BPF LSM active.
-#
-#   just vm-up          creates and starts it; only this repository is shared with it
-#   just vm attack      builds the container image in it and runs a command of `tessera`
-#   just vm-down        stops it
-#
-# Which image "Debian 13" is, with its checksum, comes from the Lima release in use.
+# A Debian 13 virtual machine with Docker (`just vm-up`): kernel 6.12, the oldest Tessera
+# supports, with BPF LSM active. Which image "Debian 13" is comes from the Lima release in use.
 minimumLimaVersion: 2.0.0
 base:
 - template:_images/debian-13

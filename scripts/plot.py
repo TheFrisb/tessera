@@ -414,9 +414,8 @@ def scaling(run, meta, samples):
     ]
     (run / "scaling.md").write_text("\n".join(table) + "\n")
 
-    # Lines from zero: the question is whether they rise, and a cut axis would make any
-    # wobble look like a slope. The sizes are a decade apart, so the size axis is logarithmic.
-    # One line per length of path, told apart by its marker and by a label at its end.
+    # Lines from zero: a cut axis would make any wobble look like a slope. The size axis is
+    # logarithmic: the sizes are a decade apart. One line per length of path, labelled at its end.
     figure, axis = plt.subplots(figsize=(5.6, 3.6))
     hues = [COLOURS["unloaded"], COLOURS["outside"], COLOURS["inside"]]
     markers = ["o", "s", "^"]
@@ -704,9 +703,8 @@ def revocation(run, meta, flips):
     if not latencies:
         return
 
-    # Two panels on one time axis, for the call that holds least: the others are in the
-    # table. The axis is logarithmic: most changes arrive within a narrow band and a few take
-    # many times longer, and both must be visible.
+    # Two panels on one time axis, for the call that holds least. Logarithmic: most changes
+    # arrive within a narrow band and a few take many times longer, and both must be visible.
     latencies = [flip for flip in latencies if flip.get("capabilities") == sizes[0]]
     held = f", {sizes[0]} capabilities held" if sizes[0] else ""
     shown = [("revoke_ns", "Revocation"), ("grant_ns", "Grant")]

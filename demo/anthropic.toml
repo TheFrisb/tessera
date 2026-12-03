@@ -1,6 +1,5 @@
-# The demo workspace with a model of Anthropic's, through the Messages API. The key is read from
-# ANTHROPIC_API_KEY unless `api_key_env` names another variable. Export it in your shell;
-# under sudo, pass it on with --preserve-env=ANTHROPIC_API_KEY.
+# The demo workspace with a model of Anthropic's. The key is read from ANTHROPIC_API_KEY unless
+# `api_key_env` names another variable; under sudo, pass it on with --preserve-env.
 
 policy = "policy.toml"
 

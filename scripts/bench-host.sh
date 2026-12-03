@@ -1,8 +1,6 @@
 #!/bin/sh
-# Runs a command with the processor held steady: every CPU on the `performance` governor and,
-# on Intel, turbo off. Both are put back when the command ends, however it ends.
-#
-# Must run as root: `sudo scripts/bench-host.sh <command> [arguments]`. `just bench` does that.
+# Runs a command with every CPU on the `performance` governor and, on Intel, turbo off; both are
+# put back however it ends. Must run as root: `sudo scripts/bench-host.sh <command> [arguments]`.
 set -eu
 
 if [ "$(id -u)" -ne 0 ]; then

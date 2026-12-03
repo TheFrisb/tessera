@@ -1,14 +1,6 @@
 #!/bin/sh
 # Checks that the tools this repository is built, tested and evaluated with are installed.
-#
-#   scripts/doctor.sh
-#
-# `just doctor` runs this first and `tessera doctor` after it. The two halves are separate
-# because `tessera doctor` checks the machine (kernel, security module, cgroups) and has to be
-# built before it can say anything; this half says why it cannot be built.
-#
-# A tool without which nothing builds or `just check` fails is FAILED when missing. A tool
-# only some recipes need is a warning, with the recipes named.
+# Separate from `tessera doctor`, which has to be built first: this half says why it cannot be.
 set -u
 
 failed=0

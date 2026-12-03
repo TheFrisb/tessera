@@ -1,17 +1,5 @@
-# Tessera in containers. Two images come out of this file: the one that runs, and the toolchain.
-#
-#   just image              the image that runs: the harness built from this tree, and the
-#                           programs its tools run
-#   just container attack   runs a command of `tessera` from it, on this machine's kernel
-#   just vm attack          the same inside a Debian 13 virtual machine (lima/tessera.yaml)
-#   just toolchain          the toolchain image: every tool a build and the checks need, at
-#                           pinned versions
-#   just check-container    `just check` in it, on the working tree
-#
-# A container has no kernel of its own. Started with `--privileged --pid=host --cgroupns=host`
-# (scripts/container.sh), the image that runs loads the eBPF programs into the kernel of the
-# machine it is on, which must have BPF LSM active (docs/architecture.md, section 10). The
-# toolchain image needs no privileges: it builds and checks, and loads nothing.
+# Two images: the one that runs (`just image`) and the toolchain (`just toolchain`).
+# The one that runs loads the eBPF programs into the host's kernel (scripts/container.sh).
 
 # The compilers: the pinned stable, the pinned nightly for the eBPF crate, the eBPF linker.
 FROM rust:1.100.1-slim-trixie AS compilers
@@ -42,7 +30,6 @@ RUN apt-get update \
         git procps python3 python3-matplotlib python3-numpy util-linux \
     && rm -rf /var/lib/apt/lists/*
 
-# Formatting and linting, for the stable and for the nightly.
 RUN rustup component add rustfmt clippy \
     && rustup component add rustfmt clippy \
         --toolchain "$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/tessera-ebpf/rust-toolchain.toml)"
@@ -55,7 +42,6 @@ RUN curl -fsSL https://github.com/cargo-bins/cargo-binstall/releases/download/v1
 
 CMD ["just", "check"]
 
-# The build: a release binary from this tree.
 FROM compilers AS build
 
 COPY . .
@@ -64,9 +50,8 @@ COPY . .
 ARG TESSERA_COMMIT=unknown
 RUN TESSERA_COMMIT="$TESSERA_COMMIT" cargo build --release --locked
 
-# What runs: the two binaries, and the programs a tool call may start. The demo's policy and
-# the attack suite grant `/usr/**`, so this list is what an agent in the container has to
-# work with. `bpftool` and `unshare` are there because attack cases try them.
+# What runs: the binaries and the programs a tool call may start (the policies grant `/usr/**`).
+# `bpftool` and `unshare` are there because attack cases try them.
 FROM debian:trixie-slim
 
 RUN apt-get update \

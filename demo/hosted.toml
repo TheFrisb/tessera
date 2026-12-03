@@ -1,6 +1,5 @@
-# The demo workspace with a hosted model, here through OpenRouter. The only differences from
-# local.toml are the address, the model's name and the variable the API key is read from.
-# Export the key in your shell; under sudo, pass it on with --preserve-env=OPENROUTER_API_KEY.
+# The demo workspace with a hosted model, here through OpenRouter. Export the key in your shell;
+# under sudo, pass it on with --preserve-env=OPENROUTER_API_KEY.
 
 policy = "policy.toml"
 

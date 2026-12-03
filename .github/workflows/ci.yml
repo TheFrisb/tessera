@@ -1,7 +1,5 @@
-# Runs `just check`: formatting, clippy, unprivileged tests, doc tests, spelling.
-#
-# Not yet exercised: this file was written before the repository had a remote. The kernel tests
-# (`just test-kernel`) are not part of CI; they need root and a BPF LSM kernel.
+# Runs `just check`. Not yet exercised: written before the repository had a remote.
+# The kernel tests (`just test-kernel`) are not part of CI: they need root and a BPF LSM kernel.
 name: CI
 
 on:
