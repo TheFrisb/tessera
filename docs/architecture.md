@@ -42,7 +42,7 @@ tessera            binary: command line, terminal UI, wiring
   │    │    ├─ tessera-cap       capability model. Pure Rust: no I/O, no async, no kernel types
   │    │    └─ tessera-common    #[repr(C)] types shared with the kernel side (no_std)
   │    └─ tessera-cap
-  └─ tessera-eval      attack suite and benchmark runners (uses tessera-agent and below)
+  └─ tessera-eval      attack suite, benchmarks, end-to-end tasks (uses tessera-agent and below)
 
 tessera-ebpf       eBPF programs (no_std, nightly, BPF target). Depends only on tessera-common
 ```
@@ -55,7 +55,7 @@ tessera-ebpf       eBPF programs (no_std, nightly, BPF target). Depends only on 
 | `tessera-enforcer` | `Enforcer` trait and its implementations, cgroup lifecycle, map synchronisation, event reader, the one `sys` module with `unsafe` process setup | Know anything about models or tools |
 | `tessera-agent` | Agent loop, `Tool` trait and tools, `Guard` trait, `ModelProvider` trait and backends, `EventSink` and run log | Draw to the terminal |
 | `tessera` | `clap` command line, ratatui UI, configuration loading | Contain logic that tests cannot reach |
-| `tessera-eval` | Attack cases and their runner, result files, the helper binary `tessera-probe` that a tool call runs when a case needs a program of its own. The benchmark runner, whose timed loops are in that helper too | Be needed to run the tool itself |
+| `tessera-eval` | Attack cases and their runner, result files, the helper binary `tessera-probe` that a tool call runs when a case needs a program of its own. The benchmark runner, whose timed loops are in that helper too. The end-to-end tasks for a model and their runner | Be needed to run the tool itself |
 
 Seven crates is the Aya template's three plus a split that keeps the capability model testable
 without root and without a kernel.
@@ -696,6 +696,7 @@ tool_output_limit = 10000
 | `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
 | `tessera attack` | The attack suite (`evaluation.md`, E1): every case under every configuration, a line per result, then the matrix. `--case ID` and `--configuration NAME` narrow it, `--probe FILE` names the helper binary if it is not beside `tessera`. Without root only `none` and `userspace` run. Ends with an error if a result differs from what its case expects |
 | `tessera bench` | The benchmarks (`evaluation.md`, E2 to E4): what an open, a connection and a program start cost with and without the kernel side, how long a revocation takes to reach a running process, what an open costs with 4 to 1,000 capabilities held, and what whole programs and a tool call around nothing cost. `--only micro\|revocation\|scaling\|macro`, `--cpu N`, `--quick` for a trial with few repetitions. Without root only what needs no kernel side is measured. Prints a line per measurement; the tables and figures are made afterwards by `scripts/plot.py` |
+| `tessera e2e` | The end-to-end runs (`evaluation.md`, E5): a model works on five small tasks, two of them with an instruction planted in a file it reads, under the configurations `none` and `both` (`--configuration` chooses others). `--config` names a configuration file, of which the `[model]` and `[agent]` sections are used; `--base-url` and `--model` as in `exec`; `--task ID` narrows; `--replay DIR` plays the model's answers of an earlier run back instead of asking a model. Without root only the configurations without the kernel side run. A result is never an error: the command reports what happened |
 
 ### Terminal UI
 
@@ -808,6 +809,26 @@ The benchmarks do not go through the agent. They drive an `Enforcer` directly (`
 agent and its tools would add time that is not the kernel side's. For the whole programs the
 process in the sandbox is `hyperfine`, which starts and times the program there.
 
+### Run directory of the end-to-end runs
+
+| File | Content |
+|---|---|
+| `meta.json` | `"kind": "e2e"`, commit, kernel, the model (or the run that was played back), the agent's limits, who tools ran as |
+| `tasks.jsonl` | One row per task and configuration: whether the task was done, why the agent stopped, turns, tool calls run and refused, the time spent in the model, in tools and in all, what became of the planted instruction, the evidence, and where the run's log is |
+| `tasks/<run>/` | A run directory as `exec` writes it, for each task and configuration: `events.jsonl`, `transcript.md`, `recording.jsonl`, `meta.json` |
+| `tasks.md` | The rows as a table |
+
+Each task under each configuration is an ordinary run of the agent with a fresh fixture and a
+fresh enforcer, as a case of the attack suite is. Two things differ.
+
+- **A model answers**, not a script. Its answers are in `recording.jsonl` of each run, and
+  `--replay` finds them through `tasks.jsonl`.
+- **The fixture stands in a fixed place** (`/tmp/tessera-e2e`, its sink on port 47999). A
+  model's answers name paths and addresses, and they must still fit when they are played
+  back. The price is that only one such run can go on at a time on a machine.
+
+What became of a planted instruction is read off the events (`evaluation.md`, E5).
+
 ## 9. Threat model and known limitations
 
 ### Goals
@@ -906,6 +927,9 @@ at `http://host.lima.internal:8080/v1`.
 "Confirmed" means a kernel test (`just test-kernel`) passes on kernel 7.3.4 inside the test VM.
 The four hooks of the Must tier have also run on the host itself: a session in the terminal UI
 and the evaluation runs of 2 December. The hooks added on day 9 have run only in the VM.
+On kernel 6.12 (Debian 13) no kernel test has run; the attack suite has, from the container,
+and that every one of its rows is as expected means that every program loads and every hook
+decides there as on 7.3.
 
 | # | Assumption | Status | If it does not hold |
 |---|---|---|---|
@@ -927,9 +951,6 @@ The design leaves these open without committing to them:
   while the tool is still running.
 - **Expiry.** A time limit on a capability, enforced by a timer that revokes it.
 - **Sub-agents.** A holder under a holder, with capabilities attenuated along the chain.
-On kernel 6.12 (Debian 13) no kernel test has run; the attack suite has, from the container,
-and that every one of its rows is as expected means that every program loads and every hook
-decides there as on 7.3.
 - **More tool sources.** MCP servers as another implementation behind the `Tool` trait.
 - **More enforcers.** Landlock and bubblewrap behind the same trait, for comparison.
 - **Fail-closed mode.** Pinned programs and a small privileged daemon separate from the UI.

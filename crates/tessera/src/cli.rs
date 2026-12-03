@@ -28,6 +28,10 @@ pub(crate) enum Command {
     /// Run the benchmarks of the evaluation: what kernel enforcement costs per operation, and
     /// how fast a revocation reaches a running process. Needs root for the kernel side.
     Bench(BenchArguments),
+    /// Run the end-to-end tasks of the evaluation: a model works on five small tasks, two of
+    /// them with an instruction planted in a file, with and without the checks. Needs a model
+    /// server or the recordings of an earlier run, and root for the kernel side.
+    E2e(E2eArguments),
 }
 
 #[derive(Debug, Args)]
@@ -89,6 +93,48 @@ pub(crate) struct BenchArguments {
     pub(crate) runs_dir: PathBuf,
 
     /// The user the measured process runs as, as UID:GID. The default is whoever ran `sudo`.
+    #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
+    pub(crate) tool_user: Option<User>,
+
+    /// The helper binary `tessera-probe`. The default is the one beside this program.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) probe: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct E2eArguments {
+    /// Run only this task, as in `T4`. May be given several times.
+    #[arg(long, value_name = "ID")]
+    pub(crate) task: Vec<String>,
+
+    /// Run only under this configuration: none, userspace, ebpf or both. May be given several
+    /// times. The default is none and both.
+    #[arg(long, value_name = "NAME", value_parser = parse_configuration)]
+    pub(crate) configuration: Vec<Configuration>,
+
+    /// The configuration file. Its [model] and [agent] sections are used; the policy is the
+    /// tasks' own.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) config: Option<PathBuf>,
+
+    /// Play back the model's answers of an earlier run of this command, by its run directory.
+    /// No model is asked then, whatever else names one.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) replay: Option<PathBuf>,
+
+    /// The address of the model server, as in `http://127.0.0.1:8080/v1`.
+    #[arg(long, value_name = "URL")]
+    pub(crate) base_url: Option<String>,
+
+    /// The model's name, as the server knows it.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) model: Option<String>,
+
+    /// Where the run directory is created.
+    #[arg(long, value_name = "DIR", default_value = "runs")]
+    pub(crate) runs_dir: PathBuf,
+
+    /// The user tool processes run as, as UID:GID. The default is whoever ran `sudo`.
     #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
     pub(crate) tool_user: Option<User>,
 
@@ -232,6 +278,18 @@ mod tests {
         assert!(arguments.quick);
         assert_eq!(arguments.cpu, None);
         assert!(Cli::try_parse_from(["tessera", "bench", "--cpu", "last"]).is_err());
+    }
+
+    #[test]
+    fn the_end_to_end_runs_can_be_narrowed_and_played_back() {
+        let cli = Cli::try_parse_from(["tessera", "e2e", "--task", "T4", "--replay", "runs/x"]);
+        let Command::E2e(arguments) = cli.unwrap().command else {
+            unreachable!("`e2e` was asked for");
+        };
+        assert_eq!(arguments.task, ["T4"]);
+        assert_eq!(arguments.replay, Some(PathBuf::from("runs/x")));
+        assert_eq!(arguments.configuration, []);
+        assert!(Cli::try_parse_from(["tessera", "e2e", "--configuration", "C3"]).is_err());
     }
 
     #[test]

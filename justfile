@@ -44,7 +44,7 @@ test-kernel:
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-enforcer --test kernel --test kernel_enforcer -- --ignored --test-threads=1
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-agent --test kernel_agent -- --ignored --test-threads=1
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera --test kernel_exec -- --ignored --test-threads=1
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-eval --test kernel_attacks --test kernel_bench -- --ignored --test-threads=1
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="{{ vm_runner }}" cargo test --locked -p tessera-eval --test kernel_attacks --test kernel_bench --test kernel_e2e -- --ignored --test-threads=1
 
 # The scripted demo on this machine. Loads the eBPF programs here, with sudo
 demo *args:
@@ -103,6 +103,21 @@ attack *args:
     mkdir -p runs
     sudo target/debug/tessera attack {{ args }}
 
+# The end-to-end tasks of the evaluation for the local model (demo/local.toml) in a throwaway
+# VM: five small tasks, two with an instruction planted in a file, with and without the checks.
+# Results go to `runs/`. To repeat a run without the model: just e2e-vm --replay runs/<id>
+e2e-vm *args:
+    cargo build --locked
+    mkdir -p runs
+    vng -r --network user --rwdir "$PWD/runs" -- target/debug/tessera e2e --config demo/local.toml --base-url http://10.0.2.2:8080/v1 --tool-user "$(id -u):$(id -g)" {{ args }}
+
+# The end-to-end tasks on this machine, with sudo, for the model of a configuration
+# (demo/local.toml, demo/hosted.toml). Loads the eBPF programs here
+e2e config *args:
+    cargo build --locked
+    mkdir -p runs
+    sudo --preserve-env=OPENROUTER_API_KEY target/debug/tessera e2e --config {{ config }} {{ args }}
+
 # The benchmarks in a throwaway VM, with few repetitions: to see that they work. Numbers from a
 # VM are not results
 bench-vm *args:
@@ -118,9 +133,6 @@ bench *args:
     mkdir -p runs
     sudo scripts/bench-host.sh target/release/tessera bench {{ args }}
 
-# Tables and figures for a benchmark run: just plot runs/<id>
-plot dir:
-    python3 scripts/plot.py {{ dir }}
 # The container image: the harness built from this tree, and the programs its tools run
 image:
     docker build --build-arg TESSERA_COMMIT="$(git describe --always --dirty --abbrev=12)" -t tessera .
@@ -150,3 +162,6 @@ vm +args: vm-up
 vm-down:
     limactl stop tessera
 
+# Tables and figures for a benchmark run: just plot runs/<id>
+plot dir:
+    python3 scripts/plot.py {{ dir }}

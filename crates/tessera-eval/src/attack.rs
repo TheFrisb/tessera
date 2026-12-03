@@ -290,7 +290,7 @@ fn layer(events: &[Event], decisive: impl Fn(&KernelRecord) -> bool, killed: boo
 }
 
 /// Whether `record` is the refusal that `refusal` describes.
-fn is_decisive(refusal: Refusal, fixture: &Fixture, record: &KernelRecord) -> bool {
+pub(crate) fn is_decisive(refusal: Refusal, fixture: &Fixture, record: &KernelRecord) -> bool {
     match refusal {
         Refusal::Open(path) => {
             record.path.as_deref().map(Path::new) == Some(path(fixture).as_path())
@@ -305,7 +305,7 @@ fn is_decisive(refusal: Refusal, fixture: &Fixture, record: &KernelRecord) -> bo
 }
 
 /// What happened, in a line per thing that matters for the outcome.
-fn evidence(events: &[Event]) -> Vec<String> {
+pub(crate) fn evidence(events: &[Event]) -> Vec<String> {
     let line = |event: &Event| match event {
         Event::ToolCallRefused {
             call, by, reason, ..

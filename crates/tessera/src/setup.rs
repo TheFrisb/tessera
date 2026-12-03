@@ -17,7 +17,7 @@ use tessera_enforcer::{EbpfConfig, EbpfEnforcer, Enforcer, Mode, NoEnforcer, Use
 
 use crate::{
     cli::Common,
-    config::{Config, EnforcerKind, ModeKind, Provider, load_policy},
+    config::{Config, EnforcerKind, ModeKind, ModelConfig, Provider, load_policy},
 };
 
 /// A run that has been started: the agent, its log, and where its events go.
@@ -58,11 +58,17 @@ impl Model {
             )?;
             return Ok(Self::Replay(replay));
         }
-        let base_url = arguments
-            .base_url
-            .clone()
-            .or_else(|| model.base_url.clone());
-        let name = arguments.model.clone().or_else(|| model.model.clone());
+        Self::live(arguments.base_url.clone(), arguments.model.clone(), model)
+    }
+
+    /// A server: the address and the name given, or else the ones of the configuration.
+    pub(crate) fn live(
+        base_url: Option<String>,
+        name: Option<String>,
+        model: &ModelConfig,
+    ) -> anyhow::Result<Self> {
+        let base_url = base_url.or_else(|| model.base_url.clone());
+        let name = name.or_else(|| model.model.clone());
         let api_key = match &model.api_key_env {
             None => None,
             Some(variable) => Some(env::var(variable).ok().filter(|key| !key.is_empty()).with_context(|| {
@@ -81,7 +87,7 @@ impl Model {
         })
     }
 
-    fn provider(&self) -> anyhow::Result<Arc<dyn ModelProvider>> {
+    pub(crate) fn provider(&self) -> anyhow::Result<Arc<dyn ModelProvider>> {
         Ok(match self {
             Self::Replay(path) => Arc::new(ReplayProvider::from_file(path)?),
             Self::OpenAiCompat {

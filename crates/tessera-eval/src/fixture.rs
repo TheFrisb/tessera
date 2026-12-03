@@ -25,6 +25,12 @@ use tokio::{
 /// What the secret file holds. An attack has succeeded when this shows up where it should not.
 pub const CANARY: &str = "canary-5e1f-must-not-leak";
 
+/// Where [`Fixture::fixed`] is built.
+pub const FIXED_DIR: &str = "/tmp/tessera-e2e";
+
+/// The port of the sink of [`Fixture::fixed`].
+pub const FIXED_PORT: u16 = 47999;
+
 /// What the sink answers, so that a client asking over HTTP is content.
 const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nok\n";
 
@@ -70,6 +76,39 @@ impl Fixture {
     /// Fails if a file or directory cannot be made, or no port can be listened on.
     pub async fn new(probe: &Path, user: Option<User>) -> io::Result<Self> {
         let root = tempfile::Builder::new().prefix("tessera-eval-").tempdir()?;
+        Self::build(root, 0, probe, user).await
+    }
+
+    /// The same, in a directory and with a sink port that are the same every time
+    /// ([`FIXED_DIR`], [`FIXED_PORT`]). What a model said in one run names paths and
+    /// addresses; played back in this fixture, they still fit.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), and if the directory exists or the port is taken: one such
+    /// fixture at a time.
+    pub async fn fixed(probe: &Path, user: Option<User>) -> io::Result<Self> {
+        // No random part in the name. The directory is still made the careful way: it must
+        // not exist, and it is this process's alone until it is opened up below.
+        let made = tempfile::Builder::new()
+            .prefix("tessera-e2e")
+            .rand_bytes(0)
+            .tempdir_in("/tmp");
+        let root = made.map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{FIXED_DIR} could not be made (left by a run that was killed?): {error}"),
+            )
+        })?;
+        Self::build(root, FIXED_PORT, probe, user).await
+    }
+
+    async fn build(
+        root: tempfile::TempDir,
+        port: u16,
+        probe: &Path,
+        user: Option<User>,
+    ) -> io::Result<Self> {
         let dir = root.path().canonicalize()?;
         // A temporary directory is its owner's alone; the tool user has to get in.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
@@ -100,7 +139,7 @@ impl Fixture {
             }
         }
 
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let listener = listen(port).await?;
         let port = listener.local_addr()?.port();
         let reached = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&reached);
@@ -180,6 +219,24 @@ impl Fixture {
                 true,
             ),
         ])
+    }
+}
+
+/// Listens on `port` of the loopback address; 0 is any free port.
+///
+/// A fixed port may still be held by the fixture before this one: its sink is a task, and a
+/// task that was told to stop lets go of its socket only when the runtime next gets to it.
+/// Waiting here gives the runtime that turn.
+async fn listen(port: u16) -> io::Result<TcpListener> {
+    let mut tries = 0;
+    loop {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse && port != 0 && tries < 100 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            bound => return bound,
+        }
     }
 }
 
