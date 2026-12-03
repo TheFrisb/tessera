@@ -20,7 +20,7 @@ use tessera_agent::{
     ModelProvider, NoGuard, ReplayProvider, Session, Settings, ToolRequest,
 };
 use tessera_cap::{AbsPath, Capability, CapabilityId, Grant, Resource, Rights, ToolCallId};
-use tessera_enforcer::{CallEvent, Enforcer, EnforcerError, NoEnforcer, Sandbox};
+use tessera_enforcer::{Enforcer, EnforcerError, NoEnforcer, Reports, Sandbox};
 use tokio::sync::mpsc;
 
 /// The baseline enforcer, which also remembers every set of capabilities a running call was
@@ -56,8 +56,8 @@ impl Enforcer for Watched {
         NoEnforcer::new(None).end_call(sandbox)
     }
 
-    fn take_events(&self) -> Result<Vec<CallEvent>, EnforcerError> {
-        Ok(Vec::new())
+    fn take_events(&self) -> Result<Reports, EnforcerError> {
+        Ok(Reports::default())
     }
 }
 

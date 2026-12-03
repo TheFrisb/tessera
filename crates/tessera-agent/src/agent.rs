@@ -8,7 +8,7 @@ use std::{
 };
 
 use tessera_cap::{CapabilityId, Holder, Resource, Rights, ToolCallId};
-use tessera_enforcer::Enforcer;
+use tessera_enforcer::{Enforcer, Reports};
 use tokio::{
     sync::mpsc,
     task::spawn_blocking,
@@ -392,10 +392,7 @@ impl Agent {
         for capability in self.session.end_call(call) {
             self.emit(&Event::CapabilityRevoked((&capability).into()))?;
         }
-        for record in reported.iter().map(KernelRecord::from) {
-            self.emit(&Event::Kernel(record.clone()))?;
-            records.push(record);
-        }
+        self.log_kernel(&reported, &mut records)?;
         // A program that succeeds has coped with whatever it was refused: programs probe for
         // things at startup that they can do without (every `sh` tries to open the terminal).
         // The model is told about refusals only when the call failed, so that it does not go
@@ -495,9 +492,24 @@ impl Agent {
     async fn report_kernel(&mut self, records: &mut Vec<KernelRecord>) -> Result<(), AgentError> {
         let enforcer = Arc::clone(&self.enforcer);
         let reported = spawn_blocking(move || enforcer.take_events()).await??;
-        for record in reported.iter().map(KernelRecord::from) {
+        self.log_kernel(&reported, records)
+    }
+
+    /// Logs what the kernel side reported and adds it to `records`. A hole in its reports is
+    /// logged as one: the record must not look complete when it is not.
+    fn log_kernel(
+        &self,
+        reported: &Reports,
+        records: &mut Vec<KernelRecord>,
+    ) -> Result<(), AgentError> {
+        for record in reported.events.iter().map(KernelRecord::from) {
             self.emit(&Event::Kernel(record.clone()))?;
             records.push(record);
+        }
+        if reported.lost > 0 {
+            self.emit(&Event::KernelReportsLost {
+                count: reported.lost,
+            })?;
         }
         Ok(())
     }

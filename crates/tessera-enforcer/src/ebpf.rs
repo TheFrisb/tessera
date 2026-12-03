@@ -15,8 +15,8 @@ use std::{
 use tessera_cap::{Capability, CapabilityId, PathEntry, ToolCallId, net_entries, path_entries};
 
 use crate::{
-    CallEvent, Cgroup, Enforcer, EnforcerError, KernelOffsets, LoadedPrograms, Mode, Sandbox, User,
-    prerequisites::lsm_modules,
+    CallEvent, Cgroup, Enforcer, EnforcerError, KernelOffsets, LoadedPrograms, Mode, Reports,
+    Sandbox, User, prerequisites::lsm_modules,
 };
 
 /// Where the kernel lists the active security modules.
@@ -76,6 +76,9 @@ struct State {
     calls: BTreeMap<ToolCallId, Call>,
     /// Events read from the kernel and not yet taken by the harness.
     pending: Vec<CallEvent>,
+    /// How many lost reports the harness has been told of. The kernel side counts from the
+    /// moment the programs were loaded.
+    lost_told: u64,
 }
 
 /// One tool call: its cgroup, and exactly what the kernel maps hold for that cgroup.
@@ -114,6 +117,7 @@ impl EbpfEnforcer {
                 run: Some(run),
                 calls: BTreeMap::new(),
                 pending: Vec::new(),
+                lost_told: 0,
             }),
         })
     }
@@ -199,10 +203,16 @@ impl Enforcer for EbpfEnforcer {
         Ok(())
     }
 
-    fn take_events(&self) -> Result<Vec<CallEvent>, EnforcerError> {
+    fn take_events(&self) -> Result<Reports, EnforcerError> {
         let mut state = self.state();
         state.read_events()?;
-        Ok(mem::take(&mut state.pending))
+        let lost_in_all = state.programs.lost_reports()?;
+        let lost = lost_in_all.wrapping_sub(state.lost_told);
+        state.lost_told = lost_in_all;
+        Ok(Reports {
+            events: mem::take(&mut state.pending),
+            lost,
+        })
     }
 }
 

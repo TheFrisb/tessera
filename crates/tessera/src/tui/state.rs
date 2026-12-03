@@ -195,6 +195,10 @@ impl State {
                 }
                 self.kernel.push_back(record.clone());
             }
+            Event::KernelReportsLost { count } => self.note(format!(
+                "the kernel refused or allowed {count} more operations than the events show: \
+                 its buffer was full"
+            )),
             Event::Finished { stop, turns, .. } => {
                 self.busy = Busy::Idle;
                 // The model's last words are in the transcript already.

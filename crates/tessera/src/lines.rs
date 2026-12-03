@@ -107,6 +107,13 @@ fn line(event: &Event) -> Option<(String, String)> {
                 ),
             )
         }
+        Event::KernelReportsLost { count } => (
+            "kernel".to_owned(),
+            format!(
+                "{} lost: the event buffer was full",
+                counted(*count, "report")
+            ),
+        ),
         Event::ToolCallEnded {
             call,
             duration_ms,

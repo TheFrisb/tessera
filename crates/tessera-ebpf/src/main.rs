@@ -1,9 +1,9 @@
 //! The kernel side of Tessera: eBPF programs attached to Linux Security Module hooks.
 //!
-//! One file per hook, except the `path_*` hooks, which differ in little but their names and
-//! share `paths`. This file holds the maps and the values the loader fills in before the
-//! programs are verified; `shared` holds the code every hook uses, and `lookup` the judging of
-//! an operation by the path of its object.
+//! One file per hook, except where hooks differ in little: the `path_*` hooks share `paths`,
+//! and the two socket hooks share `sockets`. This file holds the maps and the values the loader
+//! fills in before the programs are verified; `shared` holds the code every hook uses, and `lookup`
+//! the judging of an operation by the path of its object.
 //!
 //! Rules every hook follows:
 //!
@@ -22,13 +22,13 @@ mod lookup;
 mod paths;
 mod ptrace_access_check;
 mod shared;
-mod socket_connect;
+mod sockets;
 mod userns_create;
 
 use aya_ebpf::{
     Global,
     macros::map,
-    maps::{Array, HashMap, LpmTrie, RingBuf},
+    maps::{Array, HashMap, LpmTrie, PerCpuArray, RingBuf},
 };
 use tessera_common::{
     CapEntry, Event, MAX_MANAGED_CGROUPS, MAX_NET_CAPS, MAX_PATH_CAPS, NetKey, PATH_CAP_KEY_LEN,
@@ -112,6 +112,17 @@ static BLANK_SCRATCH: Array<Scratch> = Array::with_max_entries(1, 0);
 #[map]
 static EVENTS: RingBuf = RingBuf::with_byte_size(EVENTS_BYTES, 0);
 
+/// How many reports found no room in [`EVENTS`]. Only ever added to; the harness reads the sum.
+///
+/// The decision of a hook never depends on its report, so a full buffer loses a line of the
+/// record and nothing else. This count is what lets the harness say that a line is missing.
+///
+/// One count per CPU, because Rust has no atomic addition for the BPF target and two CPUs
+/// adding to one number could lose an addition. Even so the sum is a lower bound: the kernel
+/// may take the CPU away from a hook between reading its count and writing it back.
+#[map]
+static LOST: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
+
 /// Byte offset of `f_path` inside the kernel's `struct file`.
 ///
 /// Rust cannot emit CO-RE relocations, so the harness reads this offset from the running kernel's
@@ -136,6 +147,41 @@ static MOUNT_MNT_OFFSET: Global<u64> = Global::new(0);
 /// Byte offset of `mnt_ns` inside the kernel's `struct mount`. See [`FILE_F_PATH_OFFSET`].
 #[unsafe(no_mangle)]
 static MOUNT_MNT_NS_OFFSET: Global<u64> = Global::new(0);
+
+/// Byte offset of `mnt_sb` inside the kernel's `struct vfsmount`. See [`FILE_F_PATH_OFFSET`].
+#[unsafe(no_mangle)]
+static VFSMOUNT_MNT_SB_OFFSET: Global<u64> = Global::new(0);
+
+/// Byte offset of `s_flags` inside the kernel's `struct super_block`. See
+/// [`FILE_F_PATH_OFFSET`].
+#[unsafe(no_mangle)]
+static SUPER_BLOCK_S_FLAGS_OFFSET: Global<u64> = Global::new(0);
+
+/// Byte offset of `msg_name` inside the kernel's `struct msghdr`. See [`FILE_F_PATH_OFFSET`].
+#[unsafe(no_mangle)]
+static MSGHDR_MSG_NAME_OFFSET: Global<u64> = Global::new(0);
+
+/// Byte offset of `msg_namelen` inside the kernel's `struct msghdr`. See
+/// [`FILE_F_PATH_OFFSET`].
+#[unsafe(no_mangle)]
+static MSGHDR_MSG_NAMELEN_OFFSET: Global<u64> = Global::new(0);
+
+/// Byte offset of `cgroups` inside the kernel's `struct task_struct`. See
+/// [`FILE_F_PATH_OFFSET`].
+#[unsafe(no_mangle)]
+static TASK_STRUCT_CGROUPS_OFFSET: Global<u64> = Global::new(0);
+
+/// Byte offset of `dfl_cgrp` inside the kernel's `struct css_set`. See [`FILE_F_PATH_OFFSET`].
+#[unsafe(no_mangle)]
+static CSS_SET_DFL_CGRP_OFFSET: Global<u64> = Global::new(0);
+
+/// Byte offset of `kn` inside the kernel's `struct cgroup`. See [`FILE_F_PATH_OFFSET`].
+#[unsafe(no_mangle)]
+static CGROUP_KN_OFFSET: Global<u64> = Global::new(0);
+
+/// Byte offset of `id` inside the kernel's `struct kernfs_node`. See [`FILE_F_PATH_OFFSET`].
+#[unsafe(no_mangle)]
+static KERNFS_NODE_ID_OFFSET: Global<u64> = Global::new(0);
 
 #[cfg(not(test))]
 #[panic_handler]

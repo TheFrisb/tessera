@@ -6,7 +6,7 @@ use aya_ebpf::helpers::{
 };
 use tessera_common::{Event, Hook, Verdict, refuse, settings};
 
-use crate::{EVENTS, MANAGED, SETTINGS};
+use crate::{EVENTS, LOST, MANAGED, SETTINGS};
 
 /// Return value that lets the operation proceed.
 pub(crate) const ALLOW: i32 = 0;
@@ -107,22 +107,36 @@ impl Report {
     /// must return.
     ///
     /// The event is built directly in ring-buffer memory, which needs no working memory. A full
-    /// buffer loses the report, never the decision.
+    /// buffer loses the report, never the decision, and the loss is counted.
     pub(crate) fn finish(&self, subject: &Subject) -> i32 {
-        if self.is_wanted(subject)
-            && let Some(mut entry) = EVENTS.reserve::<Event>(0)
-        {
-            let event = entry.as_mut_ptr();
-            // SAFETY: `event` points at reserved ring-buffer memory of the size of an `Event`.
-            // Every field but `path` is written before the record is submitted; `path` keeps
-            // whatever the memory held, and `path_len` says that none of it is valid.
-            unsafe {
-                self.write_to(&mut *event, subject);
-                (*event).path_len = 0;
+        if self.is_wanted(subject) {
+            match EVENTS.reserve::<Event>(0) {
+                Some(mut entry) => {
+                    let event = entry.as_mut_ptr();
+                    // SAFETY: `event` points at reserved ring-buffer memory of the size of an
+                    // `Event`. Every field but `path` is written before the record is
+                    // submitted; `path` keeps whatever the memory held, and `path_len` says
+                    // that none of it is valid.
+                    unsafe {
+                        self.write_to(&mut *event, subject);
+                        (*event).path_len = 0;
+                    }
+                    entry.submit(0);
+                }
+                None => count_lost(),
             }
-            entry.submit(0);
         }
         return_value(self.verdict)
+    }
+}
+
+/// Counts a report that found no room in the event buffer (see `LOST`).
+pub(crate) fn count_lost() {
+    if let Some(lost) = LOST.get_ptr_mut(0) {
+        // SAFETY: the pointer comes from a successful map lookup, so it is valid and aligned.
+        // It points at this CPU's own count, which no other CPU touches.
+        let lost = unsafe { &mut *lost };
+        *lost = lost.wrapping_add(1);
     }
 }
 

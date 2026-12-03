@@ -13,7 +13,7 @@
 
 use std::{
     fs,
-    net::{Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, TcpListener, UdpSocket},
     os::unix::{
         fs::{PermissionsExt as _, chown},
         net::UnixListener,
@@ -114,7 +114,7 @@ impl Fixture {
     }
 
     fn events(&self) -> Vec<CallEvent> {
-        let events = self.enforcer.take_events().unwrap();
+        let events = self.enforcer.take_events().unwrap().events;
         for event in &events {
             assert_eq!(
                 event.event.error, None,
@@ -193,6 +193,93 @@ const TRUNCATE: &str = "import os, sys; os.truncate(sys.argv[1], 0)";
 /// `ptrace(PTRACE_ATTACH, pid)`: ask for control over another process, as a debugger does.
 const ATTACH: &str = "import ctypes, sys; libc = ctypes.CDLL(None); \
                       sys.exit(0 if libc.ptrace(16, int(sys.argv[1]), 0, 0) == 0 else 1)";
+
+/// One datagram (UDP) to the port given, from a socket that was never connected.
+const SEND_DATAGRAM: &str = "import socket, sys; socket.socket(socket.AF_INET, \
+                             socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', int(sys.argv[1])))";
+
+/// The same from an IPv6 socket, to the IPv4 address written as an IPv6 one.
+const SEND_DATAGRAM_V6: &str = "import socket, sys; socket.socket(socket.AF_INET6, \
+                                socket.SOCK_DGRAM).sendto(b'x', ('::ffff:127.0.0.1', \
+                                int(sys.argv[1])))";
+
+/// The same datagram as [`SEND_DATAGRAM`], with an address that claims no family
+/// (`AF_UNSPEC`). UDP takes such an address for an IPv4 one. Python's own `sendto` cannot
+/// write it, so this calls the C library.
+const SEND_DATAGRAM_NO_FAMILY: &str = "import ctypes, socket, struct, sys\ns = \
+                                       socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\naddress \
+                                       = struct.pack('=H', 0) + struct.pack('!H', \
+                                       int(sys.argv[1])) + socket.inet_aton('127.0.0.1') + \
+                                       bytes(8)\nsent = ctypes.CDLL(None).sendto(s.fileno(), \
+                                       b'x', 1, 0, address, 16)\nsys.exit(0 if sent == 1 else 1)";
+
+/// A send on a TCP socket that was never connected, with the flag that makes the kernel
+/// connect it on the way (TCP Fast Open).
+const SEND_FAST_OPEN: &str = "import socket, sys; socket.socket().sendto(b'x', \
+                              socket.MSG_FASTOPEN, ('127.0.0.1', int(sys.argv[1])))";
+
+/// The ordinary way: connect, then send.
+const CONNECT_AND_SEND: &str = "import socket, sys; s = socket.socket(); s.connect(('127.0.0.1', \
+                                int(sys.argv[1]))); s.send(b'x')";
+
+/// A UDP socket on the loopback address, and its port as an argument for [`python`].
+fn datagram_socket() -> (UdpSocket, PathBuf) {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, PathBuf::from(port.to_string()))
+}
+
+/// A TCP listener on the loopback address, and its port as an argument for [`python`].
+fn listener() -> (TcpListener, PathBuf) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, PathBuf::from(port.to_string()))
+}
+
+/// How many datagrams have arrived at `socket`. On the loopback address a datagram is there
+/// by the time its sender has exited.
+fn datagrams(socket: &UdpSocket) -> usize {
+    let mut datagram = [0; 16];
+    std::iter::from_fn(|| socket.recv_from(&mut datagram).ok()).count()
+}
+
+/// Whether a connection is waiting at `listener`.
+fn connected(listener: &TcpListener) -> bool {
+    listener.accept().is_ok()
+}
+
+/// The capability to connect to `port` of the loopback address, where `port` is what
+/// [`datagram_socket`] and [`listener`] return.
+fn endpoint(port: &Path) -> Resource {
+    Resource::Net {
+        addr: Ipv4Addr::LOCALHOST,
+        port: Some(port.to_str().unwrap().parse().unwrap()),
+    }
+}
+
+/// The events of `socket_sendmsg`: the verdict, and the family and port of the destination.
+fn sends(events: &[CallEvent]) -> Vec<(Verdict, u16, u16)> {
+    events
+        .iter()
+        .filter(|event| event.event.hook == Hook::SocketSendmsg)
+        .map(|event| {
+            let peer = event.event.peer.unwrap();
+            (event.event.verdict, peer.family, peer.port)
+        })
+        .collect()
+}
+
+/// The events of `ptrace_access_check`, as the rights each reports: none for a request for
+/// control, read for a look.
+fn looks_and_attaches(events: &[CallEvent]) -> Vec<u8> {
+    events
+        .iter()
+        .filter(|event| event.event.hook == Hook::PtraceAccessCheck)
+        .map(|event| event.event.rights)
+        .collect()
+}
 
 /// The events of one hook, as the directory or file each is about and its verdict.
 fn reported(events: &[CallEvent], hook: Hook) -> Vec<(&Path, Verdict)> {
@@ -434,6 +521,61 @@ fn connecting_needs_a_capability_for_the_endpoint() {
     fixture.enforcer.end_call(sandbox).unwrap();
 }
 
+/// A destination can be reached without `connect`: the send names it. Such a send is judged
+/// like a connection.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_send_that_names_its_destination_needs_a_capability_for_it() {
+    let mut fixture = Fixture::new("send", |_| {});
+    let (granted, granted_port) = datagram_socket();
+    let (other, other_port) = datagram_socket();
+    let (granted_listener, granted_tcp) = listener();
+    let (other_listener, other_tcp) = listener();
+    fixture.grant(endpoint(&granted_port), Rights::CONNECT);
+    fixture.grant(endpoint(&granted_tcp), Rights::CONNECT);
+    let sandbox = fixture.begin();
+
+    // A datagram, and a TCP socket that the kernel connects inside the send.
+    assert!(python(&sandbox, SEND_DATAGRAM, &[&granted_port]).success());
+    assert!(!python(&sandbox, SEND_DATAGRAM, &[&other_port]).success());
+    assert!(python(&sandbox, SEND_FAST_OPEN, &[&granted_tcp]).success());
+    assert!(!python(&sandbox, SEND_FAST_OPEN, &[&other_tcp]).success());
+    // Neither another family nor none gets around it, whatever the port.
+    assert!(!python(&sandbox, SEND_DATAGRAM_V6, &[&granted_port]).success());
+    assert!(!python(&sandbox, SEND_DATAGRAM_NO_FAMILY, &[&granted_port]).success());
+
+    assert_eq!((datagrams(&granted), datagrams(&other)), (1, 0));
+    assert!(connected(&granted_listener));
+    assert!(!connected(&other_listener));
+
+    let port = |port: &Path| port.to_str().unwrap().parse::<u16>().unwrap();
+    let refused = [
+        (Verdict::Deny, 2, port(&other_port)),
+        (Verdict::Deny, 2, port(&other_tcp)),
+        (Verdict::Deny, 10, 0),
+        (Verdict::Deny, 0, 0),
+    ];
+    assert_eq!(sends(&fixture.events()), refused);
+
+    // A send on a connected socket names no destination and is not judged again: with
+    // allowed operations reported too, the connection shows up and the send does not.
+    fixture.enforcer.end_call(sandbox).unwrap();
+    drop(fixture);
+    let mut fixture = Fixture::new("send-connected", |config| config.report_allows = true);
+    fixture.grant(endpoint(&granted_tcp), Rights::CONNECT);
+    let sandbox = fixture.begin();
+    assert!(python(&sandbox, CONNECT_AND_SEND, &[&granted_tcp]).success());
+    let events = fixture.events();
+    let hooks: Vec<Hook> = events
+        .iter()
+        .map(|event| event.event.hook)
+        .filter(|hook| hook.has_peer())
+        .collect();
+    assert_eq!(hooks, [Hook::SocketConnect]);
+
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
 fn unix_sockets_are_refused_unless_the_run_allows_them() {
@@ -493,14 +635,31 @@ fn audit_mode_reports_what_the_new_hooks_would_refuse() {
     );
 
     let bystander = Bystander::start();
+    let exe = Path::new("/proc").join(bystander.pid()).join("exe");
     assert!(python(&sandbox, ATTACH, &[&bystander.pid()]).success());
+    assert!(run(&sandbox, "readlink", &[&exe]).success());
+
+    // Two sends that name a destination. The second shows what the hook's rule for an
+    // address without a family rests on: the datagram arrives.
+    let (socket, port) = datagram_socket();
+    assert!(python(&sandbox, SEND_DATAGRAM, &[&port]).success());
+    assert!(python(&sandbox, SEND_DATAGRAM_NO_FAMILY, &[&port]).success());
+    assert_eq!(datagrams(&socket), 2);
 
     let events = fixture.events();
+    let port: u16 = port.to_str().unwrap().parse().unwrap();
+    assert_eq!(
+        sends(&events),
+        [(Verdict::WouldDeny, 2, port), (Verdict::WouldDeny, 0, 0)]
+    );
+    // The request for control, then the look.
+    assert_eq!(looks_and_attaches(&events), [0, Rights::READ.bits()]);
     for hook in [
         Hook::SocketConnect,
         Hook::Bpf,
         Hook::UsernsCreate,
         Hook::PtraceAccessCheck,
+        Hook::SocketSendmsg,
     ] {
         let reported = events.iter().find(|event| event.event.hook == hook);
         let reported = reported.unwrap_or_else(|| panic!("no event for {hook:?}: {events:#?}"));
@@ -700,7 +859,7 @@ fn a_hard_link_is_refused_wherever_it_would_go() {
 /// What stays forbidden even for root, and whatever capabilities the call holds.
 #[test]
 #[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
-fn bpf_user_namespaces_and_control_of_a_process_are_refused_even_to_root() {
+fn bpf_user_namespaces_and_reaching_another_process_are_refused_even_to_root() {
     let fixture = Fixture::new("never", |config| config.user = None);
     let bpftool = [Path::new("map"), Path::new("list")];
     let unshare = [Path::new("--user"), Path::new("true")];
@@ -723,14 +882,22 @@ fn bpf_user_namespaces_and_control_of_a_process_are_refused_even_to_root() {
     assert!(!run(&sandbox, "bpftool", &bpftool).success());
     assert!(!run(&sandbox, "unshare", &unshare).success());
 
-    // Control over a process outside the sandbox would be a way out of it. Looking at the
-    // process is not control, and stays possible.
+    // Control over a process outside the sandbox would be a way out of it. So would a look:
+    // what lets a process read `/proc/<pid>/exe` lets it open `/proc/<pid>/fd/<n>`, which
+    // is a file the other process has open.
     let bystander = Bystander::start();
     let exe = Path::new("/proc").join(bystander.pid()).join("exe");
     assert!(!python(&sandbox, ATTACH, &[&bystander.pid()]).success());
-    assert!(run(&sandbox, "readlink", &[&exe]).success());
+    assert!(!run(&sandbox, "readlink", &[&exe]).success());
+    // The processes of one call may look at each other: `$!` is the shell's own child.
+    let sibling = [
+        Path::new("-c"),
+        Path::new("sleep 5 & readlink /proc/$!/exe"),
+    ];
+    assert!(run(&sandbox, "sh", &sibling).success());
 
     let events = fixture.events();
+    assert_eq!(looks_and_attaches(&events), [0, Rights::READ.bits()]);
     for hook in [Hook::Bpf, Hook::UsernsCreate, Hook::PtraceAccessCheck] {
         let refused = events.iter().find(|event| event.event.hook == hook);
         let refused = refused.unwrap_or_else(|| panic!("no event for {hook:?}: {events:#?}"));
@@ -769,4 +936,103 @@ fn ending_a_call_kills_its_processes_and_removes_its_cgroup() {
     drop(again);
     drop(fixture);
     assert!(!run_cgroup.exists());
+}
+
+/// Opens the file named by the first argument 6,000 times and expects to be refused each time.
+const FLOOD: &str = "import sys\nrefused = 0\nfor _ in range(6000):\n    try:\n        \
+                     open(sys.argv[1])\n    except PermissionError:\n        refused += 1\n\
+                     sys.exit(0 if refused == 6000 else 1)";
+
+/// The event buffer holds a little over 3,000 reports. A process that is refused more often
+/// than that while nobody reads loses reports, never decisions, and the loss is counted.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn reports_that_find_the_buffer_full_are_counted() {
+    let fixture = Fixture::new("lost", |_| {});
+    let secret = fixture.file("secret.txt", "s\n");
+    let sandbox = fixture.begin();
+
+    // Every open was refused, also those whose report found no room.
+    assert!(python(&sandbox, FLOOD, &[&secret]).success());
+
+    let reports = fixture.enforcer.take_events().unwrap();
+    let about_the_secret = |event: &&CallEvent| event.event.path == secret;
+    let recorded = reports.events.iter().filter(about_the_secret).count();
+    assert!(reports.lost > 0, "{recorded} reports, none lost");
+    // Recorded or counted, nothing in between. What Python was refused on its way up came
+    // first, when the buffer still had room.
+    assert_eq!(recorded as u64 + reports.lost, 6000);
+    // A loss is told once.
+    assert_eq!(fixture.enforcer.take_events().unwrap().lost, 0);
+
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// Copies the program named by the first argument into a file that exists only in memory and
+/// executes that file: by the name its descriptor has under `/proc`, or, with a second
+/// argument, by the descriptor itself (`execveat` with an empty path). Exits with 13 if the
+/// kernel says "operation not permitted".
+const EXECUTE_FROM_MEMORY: &str = "import os, sys\nfd = os.memfd_create('smuggled')\n\
+                                   os.write(fd, open(sys.argv[1], 'rb').read())\ntry:\n    \
+                                   os.execve(fd if len(sys.argv) > 2 else '/proc/self/fd/%d' % \
+                                   fd, ['true'], {})\nexcept PermissionError:\n    sys.exit(13)";
+
+/// A memory file has no path, and a process can fill one with any program. Without a check it
+/// would run what it likes, whatever the `EXEC` right says.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_program_in_a_memory_file_is_not_executed() {
+    let fixture = Fixture::new("memfd", |_| {});
+    let sandbox = fixture.begin();
+    let program = Path::new("/usr/bin/true");
+
+    let by_name = python(&sandbox, EXECUTE_FROM_MEMORY, &[program]);
+    let by_descriptor = python(&sandbox, EXECUTE_FROM_MEMORY, &[program, Path::new("fd")]);
+
+    assert_eq!((by_name.code(), by_descriptor.code()), (Some(13), Some(13)));
+    let events = fixture.events();
+    let smuggled: Vec<_> = events
+        .iter()
+        .filter(|event| event.event.path.to_string_lossy().contains("smuggled"))
+        .map(|event| {
+            let event = &event.event;
+            (
+                event.hook,
+                event.verdict,
+                event.rights,
+                event.path.as_path(),
+            )
+        })
+        .collect();
+    let refusal = (
+        Hook::FileOpen,
+        Verdict::Deny,
+        Rights::EXEC.bits(),
+        Path::new("/memfd:smuggled (deleted)"),
+    );
+    assert_eq!(smuggled, [refusal, refusal]);
+
+    fixture.enforcer.end_call(sandbox).unwrap();
+}
+
+/// The other side of the same rule: a pipe is on a mount of the kernel's own too, and a shell
+/// reopens its own pipes by name for `<(...)`. Only executing is refused there.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn a_process_still_reopens_its_own_pipe_by_name() {
+    let fixture = Fixture::new("pipe", |_| {});
+    let sandbox = fixture.begin();
+
+    let output = sandbox
+        .command("bash")
+        .unwrap()
+        .args(["-c", "cat <(echo through-a-pipe)"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"through-a-pipe\n");
+    fixture.enforcer.end_call(sandbox).unwrap();
 }

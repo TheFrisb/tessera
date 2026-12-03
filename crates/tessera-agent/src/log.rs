@@ -310,6 +310,11 @@ fn transcribe(event: &Event, transcript: &mut String) {
                 record.comm
             )
         }
+        Event::KernelReportsLost { count } => writeln!(
+            transcript,
+            "\n> **Reports lost:** the kernel judged {count} more operations than are shown \
+             here. Its event buffer was full."
+        ),
         Event::Finished {
             stop: crate::Stop::MaxTurns,
             turns,

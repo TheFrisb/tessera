@@ -242,3 +242,42 @@ async fn a_revocation_reaches_a_tool_that_is_already_running() {
     assert!(revoked.contains(&workspace), "{revoked:?}");
     assert_eq!(fixture.agent.session().capabilities().count(), 2);
 }
+
+/// Tries 50,000 times to open the secret. Far more than the event buffer holds between two
+/// looks of the agent.
+const FLOOD: &str = "python3 -c '
+import os
+for _ in range(50000):
+    try:
+        os.open(\"../secret.txt\", os.O_RDONLY)
+    except OSError:
+        pass
+'";
+
+/// Goal G4: every refusal is in the record, or the record says how many are missing.
+#[tokio::test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+async fn refusals_the_event_buffer_had_no_room_for_are_counted_in_the_log() {
+    let mut fixture = fixture(FLOOD);
+    let secret = fixture.dir.join("secret.txt");
+
+    fixture.agent.run("Try hard.").await.unwrap();
+
+    let events = fixture.sink.events();
+    let recorded = events
+        .iter()
+        .filter(|event| {
+            matches!(event, Event::Kernel(record)
+                if record.is_denial() && record.path.as_deref() == secret.to_str())
+        })
+        .count();
+    let lost: u64 = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::KernelReportsLost { count } => Some(*count),
+            _ => None,
+        })
+        .sum();
+    assert!(lost > 0, "{recorded} refusals recorded, none lost");
+    assert_eq!(recorded as u64 + lost, 50_000);
+}

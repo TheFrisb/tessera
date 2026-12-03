@@ -28,6 +28,23 @@ pub struct KernelOffsets {
     pub mount_mnt: u64,
     /// Offset of `mnt_ns` in `struct mount`: the mount namespace the mount belongs to, if any.
     pub mount_mnt_ns: u64,
+    /// Offset of `mnt_sb` in `struct vfsmount`: the superblock of the file system mounted.
+    pub vfsmount_mnt_sb: u64,
+    /// Offset of `s_flags` in `struct super_block`: how the file system was mounted.
+    pub super_block_s_flags: u64,
+    /// Offset of `msg_name` in `struct msghdr`: the destination a send names, if it names one.
+    pub msghdr_msg_name: u64,
+    /// Offset of `msg_namelen` in `struct msghdr`: the length of that destination.
+    pub msghdr_msg_namelen: u64,
+    /// Offset of `cgroups` in `struct task_struct`: the set of cgroups a process is in.
+    pub task_struct_cgroups: u64,
+    /// Offset of `dfl_cgrp` in `struct css_set`: of those, the one in the unified hierarchy.
+    pub css_set_dfl_cgrp: u64,
+    /// Offset of `kn` in `struct cgroup`: the cgroup's directory in the cgroup file system.
+    pub cgroup_kn: u64,
+    /// Offset of `id` in `struct kernfs_node`: the number of that directory, which is the
+    /// cgroup id.
+    pub kernfs_node_id: u64,
 }
 
 impl KernelOffsets {
@@ -64,6 +81,14 @@ impl KernelOffsets {
             path_mnt: offset("path", "mnt")?,
             mount_mnt: offset("mount", "mnt")?,
             mount_mnt_ns: offset("mount", "mnt_ns")?,
+            vfsmount_mnt_sb: offset("vfsmount", "mnt_sb")?,
+            super_block_s_flags: offset("super_block", "s_flags")?,
+            msghdr_msg_name: offset("msghdr", "msg_name")?,
+            msghdr_msg_namelen: offset("msghdr", "msg_namelen")?,
+            task_struct_cgroups: offset("task_struct", "cgroups")?,
+            css_set_dfl_cgrp: offset("css_set", "dfl_cgrp")?,
+            cgroup_kn: offset("cgroup", "kn")?,
+            kernfs_node_id: offset("kernfs_node", "id")?,
         })
     }
 }
@@ -154,13 +179,22 @@ mod tests {
         let offsets = KernelOffsets::from_running_kernel().unwrap();
         assert_ne!(offsets.file_f_path, offsets.file_f_flags);
         assert_ne!(offsets.mount_mnt, offsets.mount_mnt_ns);
-        // `f_flags` is a 4-byte integer; every other field is or starts with a pointer.
+        // `f_flags` and `msg_namelen` are 4-byte integers; every other field is or starts with
+        // a pointer.
         assert_eq!(offsets.file_f_flags % 4, 0);
+        assert_eq!(offsets.msghdr_msg_namelen % 4, 0);
         for pointer_aligned in [
             offsets.file_f_path,
             offsets.path_mnt,
             offsets.mount_mnt,
             offsets.mount_mnt_ns,
+            offsets.vfsmount_mnt_sb,
+            offsets.super_block_s_flags,
+            offsets.msghdr_msg_name,
+            offsets.task_struct_cgroups,
+            offsets.css_set_dfl_cgrp,
+            offsets.cgroup_kn,
+            offsets.kernfs_node_id,
         ] {
             assert_eq!(pointer_aligned % 8, 0);
         }

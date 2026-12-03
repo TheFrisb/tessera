@@ -499,6 +499,7 @@ impl Bench<'_> {
             // with: that is no measurement of the same thing, and the run stops here.
             let mut refused: Vec<String> = enforcer
                 .take_events()?
+                .events
                 .iter()
                 .filter(|reported| reported.event.verdict == Verdict::Deny)
                 .map(|reported| {
@@ -602,7 +603,7 @@ impl Bench<'_> {
             if !inside {
                 return Ok(None);
             }
-            let events = enforcer.take_events()?;
+            let events = enforcer.take_events()?.events;
             let refusals = events
                 .iter()
                 .filter(|reported| reported.event.verdict == Verdict::Deny);

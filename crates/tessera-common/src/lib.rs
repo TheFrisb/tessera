@@ -97,11 +97,14 @@ pub enum Hook {
     PathLink = 11,
     /// `ptrace_access_check`: a process asks for control over another process.
     PtraceAccessCheck = 12,
+    /// `socket_sendmsg`: something is being sent on a socket. What matters is a send that
+    /// names its destination, because that one has not been through `socket_connect`.
+    SocketSendmsg = 13,
 }
 
 impl Hook {
     /// Every hook the kernel side has a program for.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::FileOpen,
         Self::SocketConnect,
         Self::Bpf,
@@ -114,6 +117,7 @@ impl Hook {
         Self::PathTruncate,
         Self::PathLink,
         Self::PtraceAccessCheck,
+        Self::SocketSendmsg,
     ];
 
     /// The kernel's name for the hook. The eBPF program for a hook has the same name, and so
@@ -132,6 +136,7 @@ impl Hook {
             Self::PathTruncate => "path_truncate",
             Self::PathLink => "path_link",
             Self::PtraceAccessCheck => "ptrace_access_check",
+            Self::SocketSendmsg => "socket_sendmsg",
         }
     }
 
@@ -150,6 +155,7 @@ impl Hook {
             10 => Some(Self::PathTruncate),
             11 => Some(Self::PathLink),
             12 => Some(Self::PtraceAccessCheck),
+            13 => Some(Self::SocketSendmsg),
             _ => None,
         }
     }
@@ -167,6 +173,12 @@ impl Hook {
                 | Self::PathSymlink
                 | Self::PathTruncate
         )
+    }
+
+    /// Whether an event of this hook carries a destination: the address family, and for IPv4
+    /// the address and the port.
+    pub const fn has_peer(self) -> bool {
+        matches!(self, Self::SocketConnect | Self::SocketSendmsg)
     }
 }
 
@@ -337,11 +349,12 @@ pub struct Event {
     pub path_len: u32,
     /// Zero, or the negative errno of the kernel helper that failed while building this event.
     pub error: i32,
-    /// For [`Hook::SocketConnect`] to an IPv4 address: the address. Otherwise zero.
+    /// For the socket hooks ([`Hook::has_peer`]) and an IPv4 destination: the address.
+    /// Otherwise zero.
     pub addr: [u8; 4],
-    /// For [`Hook::SocketConnect`]: the address [`family`] asked for. Otherwise zero.
+    /// For the socket hooks: the address [`family`] of the destination. Otherwise zero.
     pub family: u16,
-    /// For [`Hook::SocketConnect`] to an IPv4 address: the port. Otherwise zero.
+    /// For the socket hooks and an IPv4 destination: the port. Otherwise zero.
     pub port: u16,
     /// Which hook fired, as a [`Hook`] discriminant.
     pub hook: u8,
@@ -490,7 +503,7 @@ mod tests {
             assert_eq!(Hook::from_raw(hook as u8), Some(hook));
         }
         assert_eq!(Hook::from_raw(0), None);
-        assert_eq!(Hook::from_raw(13), None);
+        assert_eq!(Hook::from_raw(14), None);
     }
 
     #[test]
@@ -510,6 +523,19 @@ mod tests {
         assert!(Hook::PathTruncate.has_path());
         assert!(!Hook::PathLink.has_path());
         assert!(!Hook::SocketConnect.has_path());
+    }
+
+    #[test]
+    fn the_two_socket_hooks_report_a_destination() {
+        let with_peer: [Hook; 2] = [Hook::SocketConnect, Hook::SocketSendmsg];
+        for hook in Hook::ALL {
+            assert_eq!(
+                hook.has_peer(),
+                with_peer.contains(&hook),
+                "{}",
+                hook.name()
+            );
+        }
     }
 
     #[test]

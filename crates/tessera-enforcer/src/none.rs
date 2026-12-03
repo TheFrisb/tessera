@@ -2,7 +2,7 @@
 
 use tessera_cap::{Capability, ToolCallId};
 
-use crate::{CallEvent, Enforcer, EnforcerError, Sandbox, User};
+use crate::{Enforcer, EnforcerError, Reports, Sandbox, User};
 
 /// An [`Enforcer`] that confines nothing.
 ///
@@ -44,7 +44,7 @@ impl Enforcer for NoEnforcer {
         Ok(())
     }
 
-    fn take_events(&self) -> Result<Vec<CallEvent>, EnforcerError> {
-        Ok(Vec::new())
+    fn take_events(&self) -> Result<Reports, EnforcerError> {
+        Ok(Reports::default())
     }
 }

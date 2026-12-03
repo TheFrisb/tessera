@@ -26,7 +26,7 @@ pub use tessera_common::{Hook, Verdict, rights};
 pub use crate::{
     cgroup::{Cgroup, CgroupId},
     ebpf::{EbpfConfig, EbpfEnforcer},
-    enforcer::{CallEvent, Enforcer},
+    enforcer::{CallEvent, Enforcer, Reports},
     error::EnforcerError,
     event::{KernelEvent, Peer},
     loader::{LoadedPrograms, Mode},

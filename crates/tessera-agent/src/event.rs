@@ -100,6 +100,13 @@ pub enum Event {
     },
     /// The kernel side judged an operation of a tool process.
     Kernel(KernelRecord),
+    /// The kernel side judged operations that have no [`Event::Kernel`] in this record: the
+    /// buffer its reports go through was full. Every one of those decisions was carried out;
+    /// what is missing is the line that says so.
+    KernelReportsLost {
+        /// How many reports were lost since the last such event.
+        count: u64,
+    },
     /// The agent stopped working on the prompt.
     Finished {
         /// Why it stopped.
@@ -187,7 +194,7 @@ pub struct KernelRecord {
     /// `file_open` and `path_truncate`, the directory whose entries were to change for the
     /// other `path_*` hooks.
     pub path: Option<String>,
-    /// The destination, for `socket_connect`.
+    /// The destination, for `socket_connect` and `socket_sendmsg`.
     pub peer: Option<String>,
     /// The process id.
     pub pid: u32,
@@ -212,6 +219,7 @@ impl KernelRecord {
         match self.hook {
             "file_open" => format!("open {path} ({})", self.rights),
             "socket_connect" => format!("connect to {peer}"),
+            "socket_sendmsg" => format!("send to {peer}"),
             "bpf" => "use the bpf system call".to_owned(),
             "userns_create" => "create a user namespace".to_owned(),
             "path_unlink" => format!("delete a file in {path}"),
@@ -221,6 +229,10 @@ impl KernelRecord {
             "path_rename" => format!("move an entry out of or into {path}"),
             "path_truncate" => format!("truncate {path}"),
             "path_link" => "create a hard link".to_owned(),
+            // A look is reported as a read, a request for control with no right at all.
+            "ptrace_access_check" if self.rights == "r" => {
+                "look into a process outside the sandbox".to_owned()
+            }
             "ptrace_access_check" => "take control of another process".to_owned(),
             other => other.to_owned(),
         }

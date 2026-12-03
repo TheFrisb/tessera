@@ -35,14 +35,15 @@ pub struct KernelEvent {
     pub path: PathBuf,
     /// `true` if the real path was longer than an event can carry and `path` is only its start.
     pub path_truncated: bool,
-    /// For [`Hook::SocketConnect`]: where the connection was to go. `None` for other hooks.
+    /// For the socket hooks ([`Hook::has_peer`]): where the connection or the send was to go.
+    /// `None` for other hooks.
     pub peer: Option<Peer>,
     /// The negative errno of the kernel helper that failed while the event was built, if any. An
     /// event with an error has an empty `path`.
     pub error: Option<i32>,
 }
 
-/// The destination of a `connect`.
+/// The destination of a `connect`, or of a send that names one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer {
     /// The address family asked for, as the kernel numbers them (`AF_INET` is 2).
@@ -87,7 +88,7 @@ impl KernelEvent {
         };
 
         let error = i32::from_ne_bytes(array_at(record, offset_of!(Event, error)));
-        let peer = (hook == Hook::SocketConnect).then(|| Peer {
+        let peer = hook.has_peer().then(|| Peer {
             family: u16::from_ne_bytes(array_at(record, offset_of!(Event, family))),
             addr: Ipv4Addr::from(array_at::<4>(record, offset_of!(Event, addr))),
             port: u16::from_ne_bytes(array_at(record, offset_of!(Event, port))),

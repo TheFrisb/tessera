@@ -11,7 +11,7 @@ use tessera_common::{EVENT_PATH_LEN, PATH_CAP_KEY_LEN, Verdict, decide, path_key
 
 use crate::{
     BLANK_SCRATCH, EVENTS, PATH_BUF_LEN, PATH_CAPS, SCRATCH, Scratch,
-    shared::{Report, Subject, return_value},
+    shared::{Report, Subject, count_lost, return_value},
 };
 
 /// Reported when working memory that should exist cannot be found (`-ENOMEM`).
@@ -106,8 +106,10 @@ fn judge_with(
                 EVENT_PATH_LEN,
             );
         }
-        // A full ring buffer loses the report, never the decision.
-        let _ = EVENTS.output(event, 0);
+        // A full ring buffer loses the report, never the decision, and the loss is counted.
+        if EVENTS.output(event, 0).is_err() {
+            count_lost();
+        }
     }
 
     return_value(report.verdict)

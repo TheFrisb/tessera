@@ -3,7 +3,7 @@
 use std::{os::unix::process::ExitStatusExt as _, process::Stdio};
 
 use tessera_cap::ToolCallId;
-use tessera_enforcer::{Enforcer, NoEnforcer};
+use tessera_enforcer::{Enforcer, NoEnforcer, Reports};
 
 #[test]
 fn a_command_runs_and_can_no_longer_gain_privileges() {
@@ -44,7 +44,7 @@ fn nothing_is_confined_and_nothing_is_reported() {
 
     assert!(status.unwrap().success());
     enforcer.update_call(ToolCallId::new(1), &[]).unwrap();
-    assert_eq!(enforcer.take_events().unwrap(), Vec::new());
+    assert_eq!(enforcer.take_events().unwrap(), Reports::default());
     enforcer.end_call(sandbox).unwrap();
 }
 

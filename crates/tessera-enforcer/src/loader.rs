@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 
 use aya::{
     Btf, Ebpf, EbpfLoader,
-    maps::{Array, HashMap, MapData, RingBuf, lpm_trie},
+    maps::{Array, HashMap, MapData, PerCpuArray, RingBuf, lpm_trie},
     programs::Lsm,
 };
 use tessera_common::{
@@ -49,6 +49,7 @@ pub struct LoadedPrograms {
     net_caps: HashMap<MapData, NetKeyBytes, CapEntryBytes>,
     settings: Array<MapData, u32>,
     events: RingBuf<MapData>,
+    lost: PerCpuArray<MapData, u64>,
 }
 
 impl LoadedPrograms {
@@ -63,13 +64,27 @@ impl LoadedPrograms {
     /// LSM support, or if the verifier rejects a program. In the last case the error carries the
     /// verifier's log.
     pub fn load(offsets: &KernelOffsets) -> Result<Self, EnforcerError> {
-        let mut ebpf = EbpfLoader::new()
-            .override_global("FILE_F_PATH_OFFSET", &offsets.file_f_path, true)
-            .override_global("FILE_F_FLAGS_OFFSET", &offsets.file_f_flags, true)
-            .override_global("PATH_MNT_OFFSET", &offsets.path_mnt, true)
-            .override_global("MOUNT_MNT_OFFSET", &offsets.mount_mnt, true)
-            .override_global("MOUNT_MNT_NS_OFFSET", &offsets.mount_mnt_ns, true)
-            .load(EBPF_OBJECT)?;
+        // Each offset goes into the global of the programs that is named after its field.
+        let globals = [
+            ("FILE_F_PATH_OFFSET", &offsets.file_f_path),
+            ("FILE_F_FLAGS_OFFSET", &offsets.file_f_flags),
+            ("PATH_MNT_OFFSET", &offsets.path_mnt),
+            ("MOUNT_MNT_OFFSET", &offsets.mount_mnt),
+            ("MOUNT_MNT_NS_OFFSET", &offsets.mount_mnt_ns),
+            ("VFSMOUNT_MNT_SB_OFFSET", &offsets.vfsmount_mnt_sb),
+            ("SUPER_BLOCK_S_FLAGS_OFFSET", &offsets.super_block_s_flags),
+            ("MSGHDR_MSG_NAME_OFFSET", &offsets.msghdr_msg_name),
+            ("MSGHDR_MSG_NAMELEN_OFFSET", &offsets.msghdr_msg_namelen),
+            ("TASK_STRUCT_CGROUPS_OFFSET", &offsets.task_struct_cgroups),
+            ("CSS_SET_DFL_CGRP_OFFSET", &offsets.css_set_dfl_cgrp),
+            ("CGROUP_KN_OFFSET", &offsets.cgroup_kn),
+            ("KERNFS_NODE_ID_OFFSET", &offsets.kernfs_node_id),
+        ];
+        let mut loader = EbpfLoader::new();
+        for (name, offset) in globals {
+            loader.override_global(name, offset, true);
+        }
+        let mut ebpf = loader.load(EBPF_OBJECT)?;
 
         let btf = Btf::from_sys_fs()?;
         // The object has one program per hook, named after it.
@@ -90,6 +105,7 @@ impl LoadedPrograms {
         let net_caps = HashMap::try_from(take("NET_CAPS")?)?;
         let settings = Array::try_from(take("SETTINGS")?)?;
         let events = RingBuf::try_from(take("EVENTS")?)?;
+        let lost = PerCpuArray::try_from(take("LOST")?)?;
         Ok(Self {
             _ebpf: ebpf,
             managed,
@@ -97,6 +113,7 @@ impl LoadedPrograms {
             net_caps,
             settings,
             events,
+            lost,
         })
     }
 
@@ -239,6 +256,22 @@ impl LoadedPrograms {
             .next()
             .map(|record| KernelEvent::decode(&record))
             .transpose()
+    }
+}
+
+impl LoadedPrograms {
+    /// How many reports the programs could not put into the event buffer since they were
+    /// loaded, because it was full. Each of those decisions was carried out; only its record
+    /// is missing.
+    ///
+    /// A lower bound that is almost always exact: the programs count per CPU without a lock.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the count cannot be read.
+    pub fn lost_reports(&self) -> Result<u64, EnforcerError> {
+        let per_cpu = self.lost.get(&0, 0)?;
+        Ok(per_cpu.iter().fold(0, |sum, lost| sum.wrapping_add(*lost)))
     }
 }
 

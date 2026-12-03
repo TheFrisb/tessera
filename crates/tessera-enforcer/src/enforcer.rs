@@ -51,12 +51,24 @@ pub trait Enforcer: Send + Sync {
     /// Fails if the call has no sandbox or it cannot be removed.
     fn end_call(&self, sandbox: Sandbox) -> Result<(), EnforcerError>;
 
-    /// Takes the decisions reported since the last time, oldest first.
+    /// Takes the decisions reported since the last time, and the number of those that were
+    /// made but could not be reported.
     ///
     /// # Errors
     ///
     /// Fails if a report cannot be read.
-    fn take_events(&self) -> Result<Vec<CallEvent>, EnforcerError>;
+    fn take_events(&self) -> Result<Reports, EnforcerError>;
+}
+
+/// What an [`Enforcer`] has to tell since it was last asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reports {
+    /// The decisions reported, oldest first.
+    pub events: Vec<CallEvent>,
+    /// How many more decisions there were whose report was lost, because the buffer between
+    /// the kernel side and the harness was full. Every one of them was carried out: a refusal
+    /// was a refusal. What is missing is the line in the record.
+    pub lost: u64,
 }
 
 /// A decision the kernel side reported, together with the tool call it concerns.
