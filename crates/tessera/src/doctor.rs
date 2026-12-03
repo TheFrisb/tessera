@@ -25,7 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Fails, after everything is written, if a check failed. A warning is not a failure.
 pub(crate) fn doctor(arguments: &DoctorArguments, mut out: impl Write) -> anyhow::Result<()> {
     let mut checks = prerequisites();
-    let user = tool_user(arguments.tool_user);
+    let user = tool_user(arguments.tool_user, arguments.root_tools);
     checks.push(privileges(&user));
     checks.push(tool_programs(TOOL_PATH));
     if arguments.load {
@@ -284,6 +284,7 @@ mod tests {
             model: None,
             load: false,
             tool_user: None,
+            root_tools: false,
         }
     }
 

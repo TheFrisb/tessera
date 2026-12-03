@@ -143,7 +143,7 @@ impl Setup {
             policy.context("no policy file: pass --policy or set `policy` in the configuration")?;
         let model = Model::new(arguments, &config)?;
         let (workspace, grants) = load_policy(&policy)?;
-        let user = tool_user(arguments.tool_user)?;
+        let user = tool_user(arguments.tool_user, arguments.root_tools)?;
         Ok(Self {
             config,
             policy,
@@ -255,7 +255,13 @@ impl Setup {
 /// told otherwise. It does not guess, because a wrong guess would be root. Without root there
 /// is nobody to change to and tools run as the harness does, which only makes sense without the
 /// kernel side.
-pub(crate) fn tool_user(explicit: Option<User>) -> anyhow::Result<Option<User>> {
+///
+/// Root as the tool user is refused unless `root_tools` asks for it. It is easy to get by
+/// accident (`sudo` from a root shell sets `SUDO_UID=0`), and the kernel side does not confine
+/// root: a root tool may mount, and a bind mount gives a granted path to any file. Only three
+/// things are claimed for a root tool: it cannot load eBPF programs, make a user namespace, or
+/// trace a process outside its call.
+pub(crate) fn tool_user(explicit: Option<User>, root_tools: bool) -> anyhow::Result<Option<User>> {
     if !User::harness_is_root() {
         if explicit.is_some() {
             bail!("--tool-user needs root: only root can start a process as someone else");
@@ -266,5 +272,11 @@ pub(crate) fn tool_user(explicit: Option<User>) -> anyhow::Result<Option<User>> 
     let user = user.context(
         "started as root, but not through sudo: say who tools run as with --tool-user UID:GID",
     )?;
+    if user.uid() == 0 && !root_tools {
+        bail!(
+            "tools would run as root, which the kernel side does not confine: name an ordinary \
+             user with --tool-user UID:GID, or pass --root-tools if root is meant"
+        );
+    }
     Ok(Some(user))
 }

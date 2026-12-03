@@ -370,6 +370,38 @@ fn every_signal_that_asks_the_harness_to_end_stops_the_tools_and_removes_the_san
     }
 }
 
+/// Root as the tool user has to be asked for: the kernel side does not confine a process that
+/// may mount.
+#[test]
+#[ignore = "loads eBPF programs: needs root, run with `just test-kernel`"]
+fn tools_do_not_run_as_root_unless_that_is_asked_for() {
+    let fixture = fixture(&[DONE]);
+    let as_root = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tessera"));
+        command
+            .current_dir(&fixture.dir)
+            .args([
+                "exec",
+                "--prompt",
+                "Do the task.",
+                "--policy",
+                "policy.toml",
+            ])
+            .args(["--replay", "task.jsonl", "--tool-user", "0:0"])
+            .args(arguments);
+        command.output().unwrap()
+    };
+
+    let refused = as_root(&[]);
+    assert!(!refused.status.success());
+    let message = text(&refused.stderr);
+    assert!(message.contains("tools would run as root"), "{message}");
+    assert!(!fixture.dir.join("runs").exists(), "a run was started");
+
+    let asked = as_root(&["--root-tools"]);
+    assert!(asked.status.success(), "{}", text(&asked.stderr));
+}
+
 /// A harness that is killed can do nothing on its way out. The process its tool left in the
 /// background lives on, unconfined, until the next run of the harness starts: that run finds
 /// a cgroup nobody holds, kills what is in it and removes it.

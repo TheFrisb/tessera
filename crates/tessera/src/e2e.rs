@@ -58,7 +58,7 @@ pub(crate) fn e2e(arguments: &E2eArguments, mut out: impl Write) -> anyhow::Resu
         )?;
         (Source::Live(model.provider()?), model.name())
     };
-    let user = tool_user(arguments.tool_user)?;
+    let user = tool_user(arguments.tool_user, arguments.root_tools)?;
     let id = RunId::new();
     let dir = arguments.runs_dir.join(id.as_str());
     fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;

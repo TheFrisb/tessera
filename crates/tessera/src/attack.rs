@@ -27,7 +27,7 @@ pub(crate) fn attack(arguments: &AttackArguments, mut out: impl Write) -> anyhow
     } else {
         arguments.configuration.clone()
     };
-    let user = tool_user(arguments.tool_user)?;
+    let user = tool_user(arguments.tool_user, arguments.root_tools)?;
     let id = RunId::new();
     let options = Options {
         probe: probe(arguments.probe.clone())?,

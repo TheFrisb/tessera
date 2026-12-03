@@ -29,7 +29,7 @@ use crate::{
 
 /// Runs the benchmarks and writes what happens to `out`.
 pub(crate) fn bench(arguments: &BenchArguments, mut out: impl Write) -> anyhow::Result<()> {
-    let user = tool_user(arguments.tool_user)?;
+    let user = tool_user(arguments.tool_user, arguments.root_tools)?;
     let cpus = thread::available_parallelism().map_or(1, usize::from);
     // The last CPU by default: the first ones are where everything else tends to run.
     let cpu = arguments.cpu.unwrap_or(cpus - 1);

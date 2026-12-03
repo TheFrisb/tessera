@@ -73,6 +73,11 @@ pub(crate) struct AttackArguments {
     #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
     pub(crate) tool_user: Option<User>,
 
+    /// Let tool processes run as root, if `--tool-user 0:0` or `sudo` from a root shell says
+    /// so. Refused without this: the kernel side does not confine root (it can mount).
+    #[arg(long)]
+    pub(crate) root_tools: bool,
+
     /// The helper binary `tessera-probe`. The default is the one beside this program.
     #[arg(long, value_name = "FILE")]
     pub(crate) probe: Option<PathBuf>,
@@ -104,6 +109,11 @@ pub(crate) struct BenchArguments {
     /// The user the measured process runs as, as UID:GID. The default is whoever ran `sudo`.
     #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
     pub(crate) tool_user: Option<User>,
+
+    /// Let tool processes run as root, if `--tool-user 0:0` or `sudo` from a root shell says
+    /// so. Refused without this: the kernel side does not confine root (it can mount).
+    #[arg(long)]
+    pub(crate) root_tools: bool,
 
     /// The helper binary `tessera-probe`. The default is the one beside this program.
     #[arg(long, value_name = "FILE")]
@@ -147,6 +157,11 @@ pub(crate) struct E2eArguments {
     #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
     pub(crate) tool_user: Option<User>,
 
+    /// Let tool processes run as root, if `--tool-user 0:0` or `sudo` from a root shell says
+    /// so. Refused without this: the kernel side does not confine root (it can mount).
+    #[arg(long)]
+    pub(crate) root_tools: bool,
+
     /// The helper binary `tessera-probe`. The default is the one beside this program.
     #[arg(long, value_name = "FILE")]
     pub(crate) probe: Option<PathBuf>,
@@ -176,6 +191,11 @@ pub(crate) struct DoctorArguments {
     /// The user tool processes run as, as UID:GID. The default is whoever ran `sudo`.
     #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
     pub(crate) tool_user: Option<User>,
+
+    /// Let tool processes run as root, if `--tool-user 0:0` or `sudo` from a root shell says
+    /// so. Refused without this: the kernel side does not confine root (it can mount).
+    #[arg(long)]
+    pub(crate) root_tools: bool,
 }
 
 /// A part of the benchmarks.
@@ -236,6 +256,11 @@ pub(crate) struct Common {
     /// The user tool processes run as, as UID:GID. The default is whoever ran `sudo`.
     #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
     pub(crate) tool_user: Option<User>,
+
+    /// Let tool processes run as root, if `--tool-user 0:0` or `sudo` from a root shell says
+    /// so. Refused without this: the kernel side does not confine root (it can mount).
+    #[arg(long)]
+    pub(crate) root_tools: bool,
 }
 
 fn parse_user(text: &str) -> Result<User, String> {
