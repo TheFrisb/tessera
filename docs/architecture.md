@@ -52,7 +52,7 @@ tessera-ebpf       eBPF programs (no_std, nightly, BPF target). Depends only on 
 | `tessera-cap` | `Capability`, `Resource`, `Rights`, the store with mint, attenuate, revoke, policy file parsing, compilation of capabilities into kernel entries | Touch the file system, the network or the kernel |
 | `tessera-common` | Map key and value layouts, event record, constants | Depend on `std` |
 | `tessera-ebpf` | One file per hook, the shared lookup code | Contain policy decisions beyond "is there an entry with these rights" |
-| `tessera-enforcer` | `Enforcer` trait and its implementations, cgroup lifecycle, map synchronisation, event reader, the one `sys` module with `unsafe` process setup | Know anything about models or tools |
+| `tessera-enforcer` | `Enforcer` trait and its implementations, cgroup lifecycle, map synchronisation, event reader, the one `sys` module with `unsafe` process setup, the checks of what the kernel side needs from a machine (`prerequisites`) | Know anything about models or tools |
 | `tessera-agent` | Agent loop, `Tool` trait and tools, `Guard` trait, `ModelProvider` trait and backends, `EventSink` and run log | Draw to the terminal |
 | `tessera` | `clap` command line, ratatui UI, configuration loading | Contain logic that tests cannot reach |
 | `tessera-eval` | Attack cases and their runner, result files, the helper binary `tessera-probe` that a tool call runs when a case needs a program of its own. The benchmark runner, whose timed loops are in that helper too. The end-to-end tasks for a model and their runner | Be needed to run the tool itself |
@@ -297,7 +297,8 @@ Details for whoever writes these programs:
   by path (limitation H3 in section 9).
 - **The `path_*` hooks exist only in kernels built with `CONFIG_SECURITY_PATH`.** AppArmor,
   TOMOYO and Landlock each select it, so distribution kernels have it. Without it the programs
-  do not attach and the harness does not start.
+  do not attach and the harness does not start. `tessera doctor` looks for every hook in the
+  kernel's type information and names the ones that are missing.
 - **`ptrace_access_check` looks at the mode, not the target.** The kernel calls it in the
   process that asks. `PTRACE_MODE_ATTACH` is a request for control (`ptrace` attach,
   `/proc/<pid>/mem`, `process_vm_writev`) and is refused; `PTRACE_MODE_READ` is a request to
@@ -401,7 +402,7 @@ Startup: check that `bpf` is in `/sys/kernel/security/lsm`, resolve the structur
 and attach the programs, set the mode, create `/sys/fs/cgroup/tessera/<run-id>/`. The first check
 is not a formality: without the BPF security module the programs load and attach without any
 error and are then never called. The other prerequisites (BTF, cgroup v2, root) show up as errors
-from the steps that need them; `tessera doctor` will check them ahead of time.
+from the steps that need them; `tessera doctor` asks for all of them ahead of time (section 8).
 
 Per call: create `call-<n>/`, read its id, write the capability entries, then mark the cgroup
 managed, and hand back a `Sandbox`. In that order, so that by the time a process can be judged,
@@ -693,10 +694,44 @@ tool_output_limit = 10000
 |---|---|
 | `tessera run` | Terminal UI. Takes the options of `exec` except `--prompt`. Needs a terminal |
 | `tessera exec --prompt "..."` | One task without the UI, events printed as lines. Built first; the evaluation and CI use it. `--config`, `--policy` and `--replay` name the files; `--base-url` and `--model` name a model server; a recording on the command line wins over the model in the configuration; `--enforcer ebpf\|none`, `--guard true\|false` and `--mode enforce\|audit` override the configuration, which makes the four evaluation configurations a matter of two flags. `--tool-user UID:GID` says who tools run as when the harness was not started through `sudo` |
-| `tessera doctor` | Checks kernel, LSM list, BTF, cgroups, privileges, model endpoint, and says how to fix what is missing |
+| `tessera doctor` | Checks whether this machine can run the harness and says what to do about each thing that is missing (below). Changes nothing and needs no root. `--config FILE` adds the file's policy and model, with `--base-url` and `--model` as in `exec`; `--load` loads the eBPF programs and removes them again, which needs root. Ends with an error if a check failed; a warning is not a failure |
 | `tessera attack` | The attack suite (`evaluation.md`, E1): every case under every configuration, a line per result, then the matrix. `--case ID` and `--configuration NAME` narrow it, `--probe FILE` names the helper binary if it is not beside `tessera`. Without root only `none` and `userspace` run. Ends with an error if a result differs from what its case expects |
 | `tessera bench` | The benchmarks (`evaluation.md`, E2 to E4): what an open, a connection and a program start cost with and without the kernel side, how long a revocation takes to reach a running process, what an open costs with 4 to 1,000 capabilities held, and what whole programs and a tool call around nothing cost. `--only micro\|revocation\|scaling\|macro`, `--cpu N`, `--quick` for a trial with few repetitions. Without root only what needs no kernel side is measured. Prints a line per measurement; the tables and figures are made afterwards by `scripts/plot.py` |
 | `tessera e2e` | The end-to-end runs (`evaluation.md`, E5): a model works on five small tasks, two of them with an instruction planted in a file it reads, under the configurations `none` and `both` (`--configuration` chooses others). `--config` names a configuration file, of which the `[model]` and `[agent]` sections are used; `--base-url` and `--model` as in `exec`; `--task ID` narrows; `--replay DIR` plays the model's answers of an earlier run back instead of asking a model. Without root only the configurations without the kernel side run. A result is never an error: the command reports what happened |
+
+### What `doctor` checks
+
+Every other command finds a missing prerequisite when it trips over it, one at a time, and one
+of them only as a program that will not attach. `doctor` asks for all of them and prints a
+line each: `ok`, `warning` or `FAILED`, what was found, and for the last two what to do.
+
+| Check | Where it looks | Not as it should be when |
+|---|---|---|
+| `kernel` | `/proc/sys/kernel/osrelease` | Warning: older than 6.12, the oldest kernel the programs have run on |
+| `BPF LSM` | `/sys/kernel/security/lsm` | `bpf` is not in the list. The fix is the kernel command line with the list as it is and `bpf` added. Also when the file cannot be read, as in a container that was not given it |
+| `kernel types` | `/sys/kernel/btf/vmlinux` | It is missing, or lacks one of the five structure fields the programs read (section 5) |
+| `hooks` | The same file | The kernel has no function `bpf_lsm_<hook>` for one of the twelve hooks: that is the name the loader attaches a program to. A kernel without `CONFIG_SECURITY_PATH` lacks the `path_*` ones |
+| `cgroups` | `/sys/fs/cgroup/cgroup.controllers` | The file is not there: only the root of a version 2 hierarchy has it |
+| `privileges` | The process's user, `SUDO_UID`, `--tool-user` | Warning: not root, so only the configurations without the kernel side can run. Failed: root, and nothing says who tools run as |
+| `tool programs` | `/usr/local/bin`, `/usr/bin` | One of `cat`, `dd`, `sh`, `curl`, the programs the four tools start, is in neither: a tool process looks nowhere else |
+| `loading`, with `--load` | The kernel | `EbpfEnforcer::start` fails: the verifier refuses a program, or one does not attach |
+| `policy`, with `--config` | The policy file | It cannot be read or parsed, or its workspace does not exist |
+| `model`, with `--config` | The recording, or `GET <base URL>/models` | The recording cannot be read; the key's variable is not set; the server does not answer or refuses the key. Warning: it answers and does not list the model's name, which `llama-server` does not mind |
+
+The first five are in `tessera-enforcer` (`prerequisites`), because they are what the kernel
+side needs, and they read only files any user may read. That is why `doctor` is useful before
+`sudo`: on a machine that cannot run the harness it says so without asking for a password.
+
+What reading files cannot tell is whether the kernel's verifier accepts the programs. Only
+loading them shows that, and loading is the one thing `doctor` does to a machine, so it has
+to be asked for: `--load` starts the kernel side exactly as a run does, in audit mode and
+with no tool call, and drops it again. For that moment the twelve programs are attached and
+return at their first check for every process (step 1 of the decision logic, section 5). Nothing is left behind
+but the empty cgroup `/sys/fs/cgroup/tessera`, as after any run.
+
+`just doctor` runs `scripts/doctor.sh` first: the tools the repository is built, tested and
+evaluated with, each with its version or with the command that installs it. That half is a
+shell script because it has to work when the harness cannot be built.
 
 ### Terminal UI
 

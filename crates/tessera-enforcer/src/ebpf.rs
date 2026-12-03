@@ -16,10 +16,11 @@ use tessera_cap::{Capability, CapabilityId, PathEntry, ToolCallId, net_entries, 
 
 use crate::{
     CallEvent, Cgroup, Enforcer, EnforcerError, KernelOffsets, LoadedPrograms, Mode, Sandbox, User,
+    prerequisites::lsm_modules,
 };
 
 /// Where the kernel lists the active security modules.
-const LSM_LIST: &str = "/sys/kernel/security/lsm";
+pub(crate) const LSM_LIST: &str = "/sys/kernel/security/lsm";
 
 /// How long [`Enforcer::end_call`] waits for killed processes to disappear.
 const KILL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -303,14 +304,14 @@ impl LoadedPrograms {
 
 /// Checks that the kernel calls BPF programs on its security hooks.
 fn require_bpf_lsm(list: &Path) -> Result<(), EnforcerError> {
-    let not_active = || EnforcerError::LsmNotActive {
-        path: list.to_owned(),
-    };
-    let modules = fs::read_to_string(list).map_err(|_unreadable| not_active())?;
-    if modules.trim().split(',').any(|module| module == "bpf") {
+    // A list that cannot be read is treated as one without `bpf`: either way the programs
+    // must not be loaded.
+    if lsm_modules(list).is_ok_and(|modules| modules.iter().any(|module| module == "bpf")) {
         Ok(())
     } else {
-        Err(not_active())
+        Err(EnforcerError::LsmNotActive {
+            path: list.to_owned(),
+        })
     }
 }
 

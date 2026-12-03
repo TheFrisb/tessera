@@ -35,6 +35,7 @@ const ERROR_TEXT_LIMIT: usize = 500;
 pub struct OpenAiCompatProvider {
     client: reqwest::Client,
     url: String,
+    models_url: String,
     model: String,
     api_key: Option<String>,
 }
@@ -72,31 +73,50 @@ impl OpenAiCompatProvider {
             .map_err(|error| {
                 AgentError::Model(format!("no HTTP client: {}", with_causes(&error)))
             })?;
+        let base_url = base_url.trim_end_matches('/');
         Ok(Self {
             client,
-            url: format!("{}/chat/completions", base_url.trim_end_matches('/')),
+            url: format!("{base_url}/chat/completions"),
+            models_url: format!("{base_url}/models"),
             model: model.to_owned(),
             api_key,
         })
     }
-}
 
-#[async_trait]
-impl ModelProvider for OpenAiCompatProvider {
-    async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, AgentError> {
-        let body = body(&self.model, request).to_string();
-        let mut post = self
-            .client
-            .post(&self.url)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
-        if let Some(key) = &self.api_key {
-            post = post.bearer_auth(key);
-        }
-        let failed = |what: &str, error: &reqwest::Error| {
-            AgentError::Model(format!("{what} {}: {}", self.url, with_causes(error)))
+    /// Asks the server which models it offers (`GET <base URL>/models`) and returns their
+    /// names. Costs nothing and starts no model, so it serves as the question "is a server
+    /// there, and does it take this key".
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server cannot be reached, refuses the request, or answers with something
+    /// that is not a list of models.
+    pub async fn models(&self) -> Result<Vec<String>, AgentError> {
+        let url = &self.models_url;
+        let text = self.send(self.client.get(url), url).await?;
+        let listed: Models = serde_json::from_str(&text).map_err(|error| {
+            AgentError::Model(format!(
+                "{url} answered, but not with a list of models: {error}"
+            ))
+        })?;
+        Ok(listed.data.into_iter().map(|model| model.id).collect())
+    }
+
+    /// Sends a request, with the key if there is one, and returns the body of a successful
+    /// answer.
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        url: &str,
+    ) -> Result<String, AgentError> {
+        let request = match &self.api_key {
+            Some(key) => request.bearer_auth(key),
+            None => request,
         };
-        let response = post
+        let failed = |what: &str, error: &reqwest::Error| {
+            AgentError::Model(format!("{what} {url}: {}", with_causes(error)))
+        };
+        let response = request
             .send()
             .await
             .map_err(|error| failed("no answer from", &error))?;
@@ -107,11 +127,35 @@ impl ModelProvider for OpenAiCompatProvider {
             .map_err(|error| failed("the answer broke off from", &error))?;
         if !status.is_success() {
             return Err(AgentError::Model(format!(
-                "{} answered {status}: {}",
-                self.url,
+                "{url} answered {status}: {}",
                 error_text(&text)
             )));
         }
+        Ok(text)
+    }
+}
+
+/// The answer to `GET /models`, as far as it is read.
+#[derive(Deserialize)]
+struct Models {
+    data: Vec<ListedModel>,
+}
+
+#[derive(Deserialize)]
+struct ListedModel {
+    id: String,
+}
+
+#[async_trait]
+impl ModelProvider for OpenAiCompatProvider {
+    async fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, AgentError> {
+        let body = body(&self.model, request).to_string();
+        let post = self
+            .client
+            .post(&self.url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        let text = self.send(post, &self.url).await?;
         parse(&text)
             .map_err(|reason| AgentError::Model(format!("{} answered, but {reason}", self.url)))
     }
@@ -553,6 +597,38 @@ mod tests {
             "{shown}"
         );
         assert!(!shown.contains("sk-secret"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn the_models_a_server_offers_are_asked_for_with_the_key() {
+        let answer =
+            r#"{"object": "list", "data": [{"id": "qwen", "owned_by": "me"}, {"id": "other"}]}"#;
+        let (base_url, server) = serve_once("200 OK", answer).await;
+
+        let models = provider(&base_url, Some("sk-test")).models().await.unwrap();
+
+        assert_eq!(models, ["qwen", "other"]);
+        let received = server.await.unwrap().to_lowercase();
+        assert!(
+            received.starts_with("get /v1/models http/1.1\r\n"),
+            "{received}"
+        );
+        assert!(
+            received.contains("\r\nauthorization: bearer sk-test\r\n"),
+            "{received}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_no_list_of_models_is_an_error() {
+        let (base_url, server) = serve_once("200 OK", r#"{"status": "ok"}"#).await;
+        let error = provider(&base_url, None).models().await.unwrap_err();
+        server.await.unwrap();
+        let shown = error.to_string();
+        assert!(
+            shown.contains("/v1/models answered, but not with a list of models"),
+            "{shown}"
+        );
     }
 
     #[tokio::test]

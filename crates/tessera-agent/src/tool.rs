@@ -80,6 +80,10 @@ pub enum Needs {
     },
 }
 
+/// The programs the four tools start, one each: what a machine must have on
+/// [`TOOL_PATH`](crate::TOOL_PATH) for the tools to work.
+pub const TOOL_PROGRAMS: [&str; 4] = ["cat", "dd", "sh", "curl"];
+
 /// The four tools of the prototype.
 pub fn standard_tools() -> Vec<Box<dyn Tool>> {
     vec![
@@ -404,6 +408,24 @@ mod tests {
             plan.args[0],
             OsString::from(format!("of={}", path.display()))
         );
+    }
+
+    #[test]
+    fn the_list_of_programs_names_what_the_tools_start() {
+        let workspace = tempfile::tempdir().unwrap();
+        let workspace = workspace.path().canonicalize().unwrap();
+        let arguments = [
+            json!({"path": "a.txt"}),
+            json!({"path": "a.txt", "content": ""}),
+            json!({"command": "ls"}),
+            json!({"url": "http://192.0.2.7/"}),
+        ];
+        let programs: Vec<&str> = standard_tools()
+            .iter()
+            .zip(&arguments)
+            .map(|(tool, arguments)| tool.plan(arguments, &workspace).unwrap().program)
+            .collect();
+        assert_eq!(programs, TOOL_PROGRAMS);
     }
 
     #[test]

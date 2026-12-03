@@ -162,6 +162,20 @@ vm +args: vm-up
 vm-down:
     limactl stop tessera
 
+# Whether this machine can build and run the harness: the tools (scripts/doctor.sh), then the
+# kernel, the security module, cgroups and privileges (`tessera doctor`). Changes nothing.
+# With a configuration, its policy and model too: just doctor --config demo/local.toml
+doctor *args:
+    scripts/doctor.sh
+    cargo build --locked
+    target/debug/tessera doctor {{ args }}
+
+# `tessera doctor --load` in a throwaway VM: the programs are loaded into its kernel, which is
+# this machine's, and removed again. Shows that the verifier accepts them, and loads nothing here
+doctor-vm *args:
+    cargo build --locked
+    vng -r -- target/debug/tessera doctor --load --tool-user "$(id -u):$(id -g)" {{ args }}
+
 # Tables and figures for a benchmark run: just plot runs/<id>
 plot dir:
     python3 scripts/plot.py {{ dir }}

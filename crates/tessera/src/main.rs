@@ -10,6 +10,7 @@ mod attack;
 mod bench;
 mod cli;
 mod config;
+mod doctor;
 mod e2e;
 mod exec;
 mod lines;
@@ -35,5 +36,6 @@ fn main() -> anyhow::Result<()> {
         Command::Attack(arguments) => attack::attack(&arguments, std::io::stdout()),
         Command::Bench(arguments) => bench::bench(&arguments, std::io::stdout()),
         Command::E2e(arguments) => e2e::e2e(&arguments, std::io::stdout()),
+        Command::Doctor(arguments) => doctor::doctor(&arguments, std::io::stdout()),
     }
 }

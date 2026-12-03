@@ -18,8 +18,8 @@ use tokio::{
 
 use crate::Plan;
 
-/// Where tool processes look for programs.
-pub(crate) const TOOL_PATH: &str = "/usr/local/bin:/usr/bin";
+/// Where tool processes look for programs: the directories of their `PATH`, separated by colons.
+pub const TOOL_PATH: &str = "/usr/local/bin:/usr/bin";
 
 /// How long output is still collected after the tool's own process has exited. A process it
 /// left in the background can hold the output open; it is not waited for.

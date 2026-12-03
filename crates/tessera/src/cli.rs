@@ -32,6 +32,10 @@ pub(crate) enum Command {
     /// them with an instruction planted in a file, with and without the checks. Needs a model
     /// server or the recordings of an earlier run, and root for the kernel side.
     E2e(E2eArguments),
+    /// Check whether this machine can run the harness: the kernel, the BPF security module,
+    /// the hooks, cgroups, privileges, the programs tools start. Changes nothing, needs no
+    /// root, and says what to do about each thing that is missing.
+    Doctor(DoctorArguments),
 }
 
 #[derive(Debug, Args)]
@@ -141,6 +145,32 @@ pub(crate) struct E2eArguments {
     /// The helper binary `tessera-probe`. The default is the one beside this program.
     #[arg(long, value_name = "FILE")]
     pub(crate) probe: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DoctorArguments {
+    /// Also check what this configuration file names: its policy, and its model (a recording
+    /// must be readable, a server must answer and take the key).
+    #[arg(long, value_name = "FILE")]
+    pub(crate) config: Option<PathBuf>,
+
+    /// The address of the model server, in place of the configuration's.
+    #[arg(long, value_name = "URL", requires = "config")]
+    pub(crate) base_url: Option<String>,
+
+    /// The model's name, in place of the configuration's.
+    #[arg(long, value_name = "NAME", requires = "config")]
+    pub(crate) model: Option<String>,
+
+    /// Load the eBPF programs into this machine's kernel, in audit mode and with no tool call
+    /// for them to judge, and remove them again. The one check that shows whether the
+    /// kernel's verifier accepts them. Needs root.
+    #[arg(long)]
+    pub(crate) load: bool,
+
+    /// The user tool processes run as, as UID:GID. The default is whoever ran `sudo`.
+    #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
+    pub(crate) tool_user: Option<User>,
 }
 
 /// A part of the benchmarks.
@@ -290,6 +320,24 @@ mod tests {
         assert_eq!(arguments.replay, Some(PathBuf::from("runs/x")));
         assert_eq!(arguments.configuration, []);
         assert!(Cli::try_parse_from(["tessera", "e2e", "--configuration", "C3"]).is_err());
+    }
+
+    #[test]
+    fn the_doctor_loads_nothing_unless_asked() {
+        let Command::Doctor(arguments) =
+            Cli::try_parse_from(["tessera", "doctor"]).unwrap().command
+        else {
+            unreachable!("`doctor` was asked for");
+        };
+        assert!(!arguments.load);
+        assert_eq!(arguments.config, None);
+        let cli = Cli::try_parse_from(["tessera", "doctor", "--load", "--config", "a.toml"]);
+        let Command::Doctor(arguments) = cli.unwrap().command else {
+            unreachable!("`doctor` was asked for");
+        };
+        assert!(arguments.load);
+        // An address without a configuration would be checked against nothing.
+        assert!(Cli::try_parse_from(["tessera", "doctor", "--base-url", "http://x/v1"]).is_err());
     }
 
     #[test]

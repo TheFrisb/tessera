@@ -71,7 +71,23 @@ tested for this exact date.
 
 ## Step 2. Confirm the kernel prerequisites
 
-These passed today. Run them again after any kernel update:
+```bash
+just doctor
+```
+
+It prints a line per tool of step 1 and then a line per thing the kernel side needs: the
+kernel's version, `bpf` in the list of security modules, the kernel's type information, the
+twelve hooks, cgroup v2, who tools would run as. Each line that is not `ok` comes with what to
+do. It changes nothing and needs no root. Run it again after a kernel update.
+
+Whether the kernel's verifier accepts the programs only shows when they are loaded:
+
+```bash
+just doctor-vm                     # in a throwaway VM with this machine's kernel (step 6)
+sudo target/debug/tessera doctor --load      # on this machine itself
+```
+
+By hand, the same four facts:
 
 ```bash
 grep -o bpf /sys/kernel/security/lsm           # prints: bpf
@@ -79,9 +95,6 @@ test -r /sys/kernel/btf/vmlinux && echo BTF ok
 stat -fc %T /sys/fs/cgroup                     # prints: cgroup2fs
 sudo -v                                        # the harness runs as root
 ```
-
-The harness will have a `tessera doctor` command that performs these checks and explains how to
-fix anything missing.
 
 ## Step 3. A local model (needed around day 5; the download is large, so start it early)
 

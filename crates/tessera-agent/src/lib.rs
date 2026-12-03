@@ -41,8 +41,10 @@ pub use self::{
     openai::OpenAiCompatProvider,
     path::resolve,
     replay::ReplayProvider,
+    run::TOOL_PATH,
     session::Session,
     tool::{
-        HttpFetch, Needs, Plan, ReadFile, RunShell, Tool, WriteFile, addresses_of, standard_tools,
+        HttpFetch, Needs, Plan, ReadFile, RunShell, TOOL_PROGRAMS, Tool, WriteFile, addresses_of,
+        standard_tools,
     },
 };

@@ -8,11 +8,12 @@
 use std::path::Path;
 
 use btf_rs::{Btf, Struct, Type};
+use tessera_common::Hook;
 
 use crate::EnforcerError;
 
 /// Where the running kernel publishes its type information.
-const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
+pub(crate) const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 
 /// Byte offsets of the kernel structure fields the eBPF programs read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,14 +48,14 @@ impl KernelOffsets {
     /// Fails if the file cannot be parsed as BTF or if one of the structures lacks its field.
     pub fn from_btf_file(path: impl AsRef<Path>) -> Result<Self, EnforcerError> {
         let path = path.as_ref();
-        let btf_error = |source| EnforcerError::Btf {
-            path: path.to_path_buf(),
-            source,
-        };
-        let btf = Btf::from_file(path).map_err(btf_error)?;
+        Self::from_btf(&open(path)?, path)
+    }
+
+    /// Reads the offsets from type information that was read from `path`.
+    pub(crate) fn from_btf(btf: &Btf, path: &Path) -> Result<Self, EnforcerError> {
         let offset = |structure, field| {
-            field_offset(&btf, structure, field)
-                .map_err(btf_error)?
+            field_offset(btf, structure, field)
+                .map_err(|source| btf_error(path, source))?
                 .ok_or(EnforcerError::MissingField { structure, field })
         };
         Ok(Self {
@@ -65,6 +66,41 @@ impl KernelOffsets {
             mount_mnt_ns: offset("mount", "mnt_ns")?,
         })
     }
+}
+
+/// Reads a file of type information.
+pub(crate) fn open(path: &Path) -> Result<Btf, EnforcerError> {
+    Btf::from_file(path).map_err(|source| btf_error(path, source))
+}
+
+fn btf_error(path: &Path, source: btf_rs::Error) -> EnforcerError {
+    EnforcerError::Btf {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// The hooks the programs attach to that the kernel described by `btf` does not have.
+///
+/// A kernel offers a hook to BPF programs as a function `bpf_lsm_<hook>`, and that is the name
+/// the loader looks up when it attaches a program. A kernel built without
+/// `CONFIG_SECURITY_PATH` has no `path_*` hooks, and so none of those functions.
+pub(crate) fn missing_hooks(btf: &Btf) -> Result<Vec<Hook>, btf_rs::Error> {
+    let mut missing = Vec::new();
+    for hook in Hook::ALL {
+        if !has_function(btf, &format!("bpf_lsm_{}", hook.name()))? {
+            missing.push(hook);
+        }
+    }
+    Ok(missing)
+}
+
+/// Whether the kernel has a function called `name`.
+fn has_function(btf: &Btf, name: &str) -> Result<bool, btf_rs::Error> {
+    let types = btf.resolve_types_by_name(name)?;
+    Ok(types
+        .iter()
+        .any(|candidate| matches!(candidate, Type::Func(_))))
 }
 
 /// Byte offset of `field` in `struct structure`, or `None` if no such structure has that field.
@@ -138,6 +174,15 @@ mod tests {
             field_offset(&btf, "no_such_struct", "f_path").unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn the_running_kernel_has_every_hook() {
+        let btf = Btf::from_file(VMLINUX_BTF).unwrap();
+        assert_eq!(missing_hooks(&btf).unwrap(), []);
+        // A structure of that name is not a hook, and neither is a name nothing has.
+        assert!(!has_function(&btf, "file").unwrap());
+        assert!(!has_function(&btf, "bpf_lsm_no_such_hook").unwrap());
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod event;
 mod loader;
 mod none;
 mod offsets;
+mod prerequisites;
 mod sandbox;
 mod sys;
 
@@ -31,5 +32,6 @@ pub use crate::{
     loader::{LoadedPrograms, Mode},
     none::NoEnforcer,
     offsets::KernelOffsets,
+    prerequisites::{Check, Status, prerequisites},
     sandbox::{Sandbox, User},
 };
