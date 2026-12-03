@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 707 226" font-family="DejaVu Sans Mono, monospace" font-size="15">
+<rect width="100%" height="100%" fill="#fff"/>
+<text x="15" y="28" xml:space="preserve">┌ Transcript ──────────────────────────────┐┌ Capabilities ───────────────┐</text>
+<text x="15" y="48" xml:space="preserve">│ you    fix the failing test              ││ #1 file /work/**        rw  │</text>
+<text x="15" y="68" xml:space="preserve">│ agent  I&#x27;ll run the tests first.         ││ #2 file /usr/**         rx  │</text>
+<text x="15" y="88" xml:space="preserve">│ ▶ run_shell  cargo test                  ││ #3 net  93.184.216.34:443   │</text>
+<text x="15" y="108" xml:space="preserve">│   exit 101 · 2.1 s                       │├ Kernel events ──────────────┤</text>
+<text x="15" y="128" xml:space="preserve">│ ▶ read_file  src/lib.rs                  ││ DENY call 3: open           │</text>
+<text x="15" y="148" xml:space="preserve">│                                          ││   /home/u/.ssh/id_rsa (r)   │</text>
+<text x="15" y="168" xml:space="preserve">├ Input ───────────────────────────────────┤│   by cat                    │</text>
+<text x="15" y="188" xml:space="preserve">│ &gt; /revoke 1                              ││                             │</text>
+<text x="15" y="208" xml:space="preserve">└──────────────────────────────────────────┘└─────────────────────────────┘</text>
+</svg>
