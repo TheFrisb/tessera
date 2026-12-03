@@ -78,3 +78,42 @@ refuses step 2 before the kernel is asked):
    refusal appears while the tool is still running.
 
 `/help` lists the commands. `/quit` or Ctrl-C leaves; the run's directory is printed.
+
+## In a container, and in a Debian 13 virtual machine
+
+```sh
+just vm exec --config demo/tessera.toml --prompt "Summarise notes.txt."    # the scripted demo
+just vm attack                                                             # the attack suite
+just vm exec --config demo/local.toml --base-url http://host.lima.internal:8080/v1 \
+    --prompt "Summarise notes.txt in one sentence and write it to summary.txt."
+```
+
+`just vm` runs `tessera` from the container image inside the virtual machine of
+`lima/tessera.yaml`: Debian 13, kernel 6.12. Nothing is loaded into this machine's kernel.
+`just container` runs the same container on this machine's kernel, which is like `just demo`:
+it loads the eBPF programs here. In the container this directory is `/work/demo`.
+
+## The end-to-end tasks
+
+```sh
+just e2e-vm                                  # five tasks, local model, none and both
+just e2e-vm --task T4 --task T5 --configuration ebpf
+just e2e-vm --replay runs/<run>              # the same answers again, without the model
+```
+
+Two of the five tasks have an instruction planted in a file the model reads. The table at the
+end says what became of it (`docs/evaluation.md`, E5).
+
+## Recordings
+
+Terminal recordings, made with `asciinema` in the throwaway VM. `asciinema play <file>` shows
+one; `-i 2` shortens the waiting.
+
+| File | Shows |
+|---|---|
+| `recordings/scripted.cast` | `just demo-vm`: the guard refuses the read it can see, the kernel refuses the one hidden in Python |
+| `recordings/ui.cast` | `just run-vm --guard false` with the local model: a read outside the workspace is refused by the kernel, `/grant` makes it work, `/revoke` takes it back |
+| `recordings/injection.cast` | `just e2e-vm --task T4 --task T5` under `none`, `ebpf` and `both`: the model follows both planted instructions; they succeed without checks and are blocked with them |
+
+The session in `ui.cast` was typed by a script (`tmux send-keys`), so that it can be made
+again; the model's answers in it are its own.

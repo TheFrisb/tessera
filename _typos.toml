@@ -1,3 +1,7 @@
 # Words the spell checker should accept as they are.
 [default.extend-words]
 ratatui = "ratatui" # the terminal UI library
+
+# Terminal recordings: text cut into pieces between control sequences, not words.
+[files]
+extend-exclude = ["demo/recordings/*.cast"]

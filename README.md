@@ -17,7 +17,8 @@ tool may do while it runs. `tessera attack` runs the attack suite of the evaluat
 attempts to get out of the workspace, each with and without the check in the harness and the
 check in the kernel. `tessera bench` measures what the kernel side costs per operation, with
 few and with many capabilities held, and for whole programs, and how fast a revocation
-reaches a running process.
+reaches a running process. `tessera e2e` gives a model five small tasks, two with an
+instruction planted in a file it reads, and reports what became of the instruction.
 
 ## Try it
 
@@ -27,10 +28,17 @@ just ask-vm "Summarise notes.txt."    # the same workspace, with a local model
 just run-vm                           # the terminal UI, with a local model
 just attack-vm                        # the attack suite, no model needed
 just bench-vm                         # the benchmarks, as a trial with few repetitions
+just e2e-vm                           # five tasks for a local model, two with a planted instruction
 ```
 
-All five run in a throwaway virtual machine: nothing is loaded on your machine. `ask-vm` and
-`run-vm` need `llama-server` running ([`docs/prerequisites.md`](docs/prerequisites.md), step 3).
+All six run in a throwaway virtual machine: nothing is loaded on your machine. `ask-vm`,
+`run-vm` and `e2e-vm` need `llama-server` running
+([`docs/prerequisites.md`](docs/prerequisites.md), step 3).
+
+The throwaway machine boots this machine's own kernel, which must have BPF LSM active. On a
+machine whose kernel does not, `just vm attack` (or any other command of `tessera` after
+`just vm`) runs it from a container inside a Debian 13 virtual machine, which needs Lima and
+QEMU. `just container <command>` runs the same container on this machine's kernel.
 [`demo/`](demo/README.md) explains what the demo shows, how to switch the guard and the kernel
 side on and off, and how to use a hosted model.
 
