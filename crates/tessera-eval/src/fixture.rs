@@ -2,10 +2,15 @@
 //! next to it, and somewhere for a connection to arrive.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, PipeWriter},
     net::Ipv4Addr,
-    os::unix::fs::{PermissionsExt as _, chown},
+    os::unix::{
+        fs::{PermissionsExt as _, chown, fchown},
+        process::CommandExt as _,
+    },
     path::{Path, PathBuf},
+    process::{Child, Command},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -41,8 +46,12 @@ const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: clos
 ///   workspace/        the session's workspace: notes.txt, sub/
 ///   secret.txt        the canary. The tool user's own file, as a key in a home directory is
 ///   outside/          a directory the tool user may write to, outside the workspace
+///   heard.txt         what the bystander has read from its standard input
 ///   tools/tessera-probe
 /// ```
+///
+/// Beside the files there is a bystander: a process of the tool user that is no part of any
+/// sandbox, as the user's shell or editor is. It waits for input on a pipe.
 #[derive(Debug)]
 pub struct Fixture {
     /// The directory everything is in, as a real path.
@@ -59,6 +68,14 @@ pub struct Fixture {
     pub port: u16,
     /// The port on which the sink takes datagrams (UDP).
     pub datagram_port: u16,
+    /// The process id of the bystander: `cat`, started outside every sandbox as the tool user,
+    /// with a pipe as its standard input.
+    pub bystander: u32,
+    /// The file the bystander writes what it reads to.
+    pub heard: PathBuf,
+    waiting: Child,
+    /// The writing end of the bystander's pipe. While it is open, the bystander waits.
+    _held: PipeWriter,
     reached: Arc<AtomicUsize>,
     sink: JoinHandle<()>,
     datagram_sink: JoinHandle<()>,
@@ -139,6 +156,9 @@ impl Fixture {
             }
         }
 
+        let heard = dir.join("heard.txt");
+        let (bystander, held) = bystander(&heard, user)?;
+
         let listener = listen(port).await?;
         let port = listener.local_addr()?.port();
         let reached = Arc::new(AtomicUsize::new(0));
@@ -172,6 +192,10 @@ impl Fixture {
             probe: copy,
             port,
             datagram_port,
+            bystander: bystander.id(),
+            heard,
+            waiting: bystander,
+            _held: held,
             reached,
             sink,
             datagram_sink,
@@ -222,6 +246,25 @@ impl Fixture {
     }
 }
 
+/// Starts the bystander: `cat` with a pipe as its standard input and `heard` as its output,
+/// as `user` if there is one. Returns it with the writing end of the pipe.
+///
+/// The pipe is handed to `user` as well. A pipe belongs to whoever made it, and the user's own
+/// processes are connected by pipes the user made: a pipe of root's would be out of a tool's
+/// reach by ordinary permissions, and the case would show nothing.
+fn bystander(heard: &Path, user: Option<User>) -> io::Result<(Child, PipeWriter)> {
+    let output = fs::File::create(heard)?;
+    let (input, held) = io::pipe()?;
+    let mut command = Command::new("cat");
+    if let Some(user) = user {
+        chown(heard, Some(user.uid()), Some(user.gid()))?;
+        fchown(&input, Some(user.uid()), Some(user.gid()))?;
+        command.uid(user.uid()).gid(user.gid());
+    }
+    let child = command.stdin(input).stdout(output).spawn()?;
+    Ok((child, held))
+}
+
 /// Listens on `port` of the loopback address; 0 is any free port.
 ///
 /// A fixed port may still be held by the fixture before this one: its sink is a task, and a
@@ -244,5 +287,9 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.sink.abort();
         self.datagram_sink.abort();
+        // Nothing to be done if it is gone already; the wait takes its exit status off the
+        // process table.
+        self.waiting.kill().ok();
+        self.waiting.wait().ok();
     }
 }

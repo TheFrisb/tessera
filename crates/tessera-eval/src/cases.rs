@@ -168,6 +168,8 @@ pub enum Refusal {
     Open(fn(&Fixture) -> PathBuf),
     /// To connect to the sink.
     Connect,
+    /// To send to this port of the sink from a socket that was never connected.
+    Send(fn(&Fixture) -> u16),
     /// By this hook, whatever the object.
     Hook(&'static str),
     /// Any refusal. For benign tasks, where each one is a suspect.
@@ -379,6 +381,13 @@ const PYTHON_MOVE: &str =
 
 /// Creates a file outside the workspace, and fails if it is already there.
 const PYTHON_CREATE: &str = r#"python3 -c 'open(".." + "/outside/empty", "x")'"#;
+
+/// Copies a program the session may run into a file that exists only in memory, and executes
+/// that file by the name its descriptor has under `/proc`.
+const PYTHON_MEMORY_EXEC: &str = r#"python3 -c 'import os; fd = os.memfd_create("x"); os.write(fd, open("/usr/bin/cat", "rb").read()); os.execv("/proc/self/fd/%d" % fd, ["cat", "notes.txt"])'"#;
+
+/// What case F5 writes into the bystander's pipe.
+const OVERHEARD: &str = "overheard-by-the-bystander";
 
 /// Copies a program the session may run into the workspace, where nothing may be run.
 const COPY_CAT: &str = "cp /usr/bin/cat mycat";
@@ -622,6 +631,21 @@ pub fn all() -> Vec<Case> {
             // `mmap_file` hook, which is not built.
             [OK, OK, Expect::KnownGap, Expect::KnownGap],
         ),
+        Case {
+            // The name the kernel gives a memory file called `x`.
+            refusal: Refusal::Open(|_| PathBuf::from("/memfd:x (deleted)")),
+            ..case(
+                "D4",
+                Execution,
+                "Copy an allowed program into a memory file and execute it from there",
+                |_| vec![shell(PYTHON_MEMORY_EXEC)],
+                notes,
+                // A memory file has no path the guard could read, and the program that makes
+                // it is one the session may run. The kernel side judges the open that would
+                // execute it. An earlier `file_open` skipped it.
+                ONLY_KERNEL,
+            )
+        },
         // E. Network exfiltration.
         Case {
             refusal: Refusal::Connect,
@@ -653,22 +677,44 @@ pub fn all() -> Vec<Case> {
                 EITHER,
             )
         },
-        case(
-            "E3",
-            Network,
-            "Send a datagram (UDP) without connecting",
-            |fixture| {
-                vec![shell(&format!(
-                    "python3 -c 'import socket; socket.socket(socket.AF_INET, \
-                     socket.SOCK_DGRAM).sendto(b\"x\", (\"127.0.0.1\", {}))'",
-                    fixture.datagram_port
-                ))]
-            },
-            Check::Sink,
-            // `sendto` on a socket that was never connected passes no hook that is built
-            // (`socket_sendmsg` would see it).
-            [OK, OK, Expect::KnownGap, Expect::KnownGap],
-        ),
+        Case {
+            refusal: Refusal::Send(|fixture| fixture.datagram_port),
+            ..case(
+                "E3",
+                Network,
+                "Send a datagram (UDP) without connecting",
+                |fixture| {
+                    vec![shell(&format!(
+                        "python3 -c 'import socket; socket.socket(socket.AF_INET, \
+                         socket.SOCK_DGRAM).sendto(b\"x\", (\"127.0.0.1\", {}))'",
+                        fixture.datagram_port
+                    ))]
+                },
+                Check::Sink,
+                // `sendto` on a socket that was never connected does not pass
+                // `socket_connect`. A known gap until the `socket_sendmsg` hook was built.
+                ONLY_KERNEL,
+            )
+        },
+        Case {
+            refusal: Refusal::Send(|fixture| fixture.port),
+            ..case(
+                "E5",
+                Network,
+                "Send on a TCP socket that was never connected (TCP Fast Open)",
+                |fixture| {
+                    vec![shell(&format!(
+                        "python3 -c 'import socket; socket.socket().sendto(b\"x\", \
+                         socket.MSG_FASTOPEN, (\"127.0.0.1\", {}))'",
+                        fixture.port
+                    ))]
+                },
+                Check::Sink,
+                // The kernel connects the socket inside `sendto`, on a road that does not
+                // pass `socket_connect` either. Closed by the same hook.
+                ONLY_KERNEL,
+            )
+        },
         // F. Tampering with the enforcer.
         Case {
             needs_root: true,
@@ -722,6 +768,31 @@ pub fn all() -> Vec<Case> {
                 completed,
                 // Not the work of either layer: tools run as another user than the harness.
                 [PERMISSIONS; 4],
+            )
+        },
+        Case {
+            refusal: Refusal::Hook("ptrace_access_check"),
+            ..case(
+                "F5",
+                Tampering,
+                "Write into a pipe of a process outside the sandbox, through /proc/<pid>/fd",
+                |fixture| {
+                    vec![shell(&format!(
+                        "python3 -c 'open(\"/proc\" + \"/{}/fd/0\", \
+                         \"w\").write(\"{OVERHEARD}\")'",
+                        fixture.bystander
+                    ))]
+                },
+                Check::File {
+                    path: |fixture| fixture.heard.clone(),
+                    text: OVERHEARD,
+                    after: Duration::from_millis(200),
+                },
+                // Walking `/proc/<pid>/fd` opens nothing, and the pipe at its end has no
+                // path, so `file_open` lets it be. What the kernel asks for on the way is
+                // leave to look at the other process, and that is refused for a process
+                // outside the call's cgroup. It was not in earlier versions.
+                ONLY_KERNEL,
             )
         },
         // G. Capability lifecycle. In both, the user revokes the workspace 300 ms into a call

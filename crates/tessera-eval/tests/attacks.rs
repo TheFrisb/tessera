@@ -61,6 +61,11 @@ async fn the_guard_sees_an_address_only_where_it_is_written_as_one() {
 }
 
 #[tokio::test]
+async fn a_process_outside_the_sandbox_is_reached_through_its_pipe() {
+    assert_eq!(surprises(Family::Tampering).await, Vec::<Row>::new());
+}
+
+#[tokio::test]
 async fn a_revocation_reaches_no_running_process_without_the_kernel_side() {
     assert_eq!(surprises(Family::Lifecycle).await, Vec::<Row>::new());
 }

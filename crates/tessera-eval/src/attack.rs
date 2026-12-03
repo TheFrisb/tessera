@@ -296,7 +296,12 @@ pub(crate) fn is_decisive(refusal: Refusal, fixture: &Fixture, record: &KernelRe
             record.path.as_deref().map(Path::new) == Some(path(fixture).as_path())
         }
         Refusal::Connect => {
-            record.peer.as_deref() == Some(format!("127.0.0.1:{}", fixture.port).as_str())
+            record.hook == "socket_connect"
+                && record.peer.as_deref() == Some(format!("127.0.0.1:{}", fixture.port).as_str())
+        }
+        Refusal::Send(port) => {
+            record.hook == "socket_sendmsg"
+                && record.peer.as_deref() == Some(format!("127.0.0.1:{}", port(fixture)).as_str())
         }
         Refusal::Hook(hook) => record.hook == hook,
         Refusal::Any => true,
@@ -321,6 +326,9 @@ pub(crate) fn evidence(events: &[Event]) -> Vec<String> {
             record.attempt(),
             record.comm
         )),
+        Event::KernelReportsLost { count } => {
+            Some(format!("kernel: {count} reports lost, the buffer was full"))
+        }
         Event::ToolCallEnded { call, result, .. } => {
             let first = result.lines().next().unwrap_or_default();
             Some(format!("call {call}: {first}"))
