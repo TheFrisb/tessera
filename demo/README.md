@@ -138,3 +138,14 @@ The session in `ui.cast` is typed by `scripts/record-ui.sh` (`tmux send-keys`), 
 it again; it waits for the UI's status line and not for a text of the model, whose answers
 are its own. A take in which the model does not run what it was asked ends the script with
 the screen it stopped at.
+
+`docs/figures/tui.gif`, at the top of the main README, is `ui.cast` from the moment the UI
+takes the screen until just before it quits, at twice the speed, rendered with
+[agg](https://github.com/asciinema/agg):
+
+```bash
+agg --theme github-dark --speed 2 --idle-time-limit 1 --last-frame-duration 5 \
+    --select 'event:143..event:65801' demo/recordings/ui.cast docs/figures/tui.gif
+```
+
+The event numbers belong to this recording; a new take needs its own.

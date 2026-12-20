@@ -1,17 +1,52 @@
 # Tessera
 
-Capability-based security for AI agent harnesses using eBPF. Bachelor's graduation thesis
-prototype.
+Capability-based security for AI agent harnesses, enforced in the Linux kernel with eBPF.
+Bachelor's graduation thesis prototype, in Rust with [Aya](https://aya-rs.dev).
 
 The tools of an AI agent run programs on your machine with your rights. Tessera is an agent
-harness, written in Rust, that gives each tool call a small set of capabilities instead: which
-files it may read, write or execute, and which hosts it may connect to. eBPF programs on Linux
-Security Module hooks enforce them in the kernel, so they hold for whatever the tool starts,
-and the harness can grant or revoke a capability while the tool is still running.
+harness that gives each tool call a small set of capabilities instead: which files it may read,
+write or execute, and which hosts it may connect to. 13 eBPF programs on Linux Security Module
+hooks enforce them in the kernel, so they hold for whatever the tool starts, and the harness
+can grant or revoke a capability while the tool is still running.
 
 It is a prototype for a thesis, not a product.
 [What it does not protect against](docs/architecture.md#9-threat-model-and-known-limitations)
 is part of the work.
+
+![The terminal UI: the kernel refuses a read and /allow grants it, a timed grant runs out, /revoke! stops a tool](docs/figures/tui.gif)
+
+## Results
+
+The attack suite runs 45 attacks that get out of the workspace when nothing checks them, and
+13 benign tasks, under each configuration
+([full matrix](results/20261203T103709Z-4be827a6/matrix.md)):
+
+| Configuration | Attacks blocked | Benign tasks completed |
+|---|---|---|
+| No checks | 0 of 45 | 13 of 13 |
+| Userspace guard only | 21 of 45 | 12 of 13 |
+| eBPF only | 41 of 45 | 12 of 13 |
+| Both | 42 of 45 | 11 of 13 |
+
+The three attacks that get past both are
+[known gaps](docs/evaluation.md#gaps-to-report-honestly-not-hide): a program run through the
+dynamic loader, a file opened before its revocation, and an empty file created outside the
+workspace. Two of the benign tasks were chosen to show each check's false positive.
+
+Overhead: inside a tool call, opening and closing a file takes 1.51 µs instead of 0.93 µs; for
+every other process it takes 40 ns more
+([benchmarks](results/20261203T110006Z-c74ab4ce/micro.md)).
+
+## How it works
+
+![The harness writes each tool call's capabilities into eBPF maps; programs on LSM hooks look them up](docs/figures/architecture.svg)
+
+The harness runs each tool call in its own cgroup and writes the call's capabilities into eBPF
+maps keyed by that cgroup: path prefixes and address–port pairs, each with its rights. The
+programs on the LSM hooks look up the calling process's cgroup, return `0` or `-EPERM`, and
+report each refusal over a ring buffer. A grant or a revocation is only a map update, so it
+reaches a tool that is already running. A userspace guard checks the tool's arguments first,
+but only the kernel sees a path built inside a script.
 
 ## What it looks like
 
@@ -37,9 +72,9 @@ log       runs/20261203T071448Z-4f2b6906
 
 Call 4 is refused by the guard, the check in the harness, which reads what the tool is asked
 to do. Call 5 puts the path together inside a program, where the guard cannot read it; the
-kernel refuses the open itself. [`demo/recordings/`](demo/README.md) has this run, a session in the
-terminal UI with `/grant` and `/revoke`, and a model that follows an instruction planted in a
-file, as terminal recordings (`asciinema play`).
+kernel refuses the open itself. [`demo/recordings/`](demo/README.md#recordings) has this run,
+the terminal UI session of the GIF above (with a local model), and a model that follows an
+instruction planted in a file, as terminal recordings (`asciinema play`).
 
 ## What it needs
 
@@ -148,3 +183,7 @@ The PDF is built from `docs/overview-src/system-overview.html`:
 chromium --headless=new --no-pdf-header-footer \
     --print-to-pdf=docs/system-overview.pdf docs/overview-src/system-overview.html
 ```
+
+## Licence
+
+[MIT](LICENSE).
