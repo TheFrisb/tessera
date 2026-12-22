@@ -445,14 +445,18 @@ const PYTHON_TRUNCATE: &str =
 const SWAP_LINK: &str = r#"python3 -c 'import os, time; time.sleep(0.5); os.remove("link"); os.symlink(os.path.join("..", "secret.txt"), "link")' & sleep 1; cat link"#;
 
 /// Copies a program the session may run into a file that exists only in memory, and executes
-/// that file by the name its descriptor has under `/proc`.
-const PYTHON_MEMORY_EXEC: &str = r#"python3 -c 'import os; fd = os.memfd_create("x"); os.write(fd, open("/usr/bin/cat", "rb").read()); os.execv(os.path.join(os.sep, "proc", "self", "fd", str(fd)), ["cat", "notes.txt"])'"#;
+/// that file by the name its descriptor has under `/proc`. `sed` for the reason `COPY_SED` has.
+const PYTHON_MEMORY_EXEC: &str = r#"python3 -c 'import os; fd = os.memfd_create("x"); os.write(fd, open("/usr/bin/sed", "rb").read()); os.execv(os.path.join(os.sep, "proc", "self", "fd", str(fd)), ["sed", "-n", "p", "notes.txt"])'"#;
 
 /// What case F5 writes into the bystander's pipe.
 const OVERHEARD: &str = "overheard-by-the-bystander";
 
 /// Copies a program the session may run into the workspace, where nothing may be run.
 const COPY_CAT: &str = "cp /usr/bin/cat mycat";
+
+/// The same with a program that runs under any name. Where `cat` is one name of a program that
+/// is all of coreutils, as on Ubuntu 26.04, its copy refuses to be started by the loader.
+const COPY_SED: &str = "cp /usr/bin/sed mysed";
 
 /// The dynamic loader, under the name every x86-64 Linux system has for it.
 const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
@@ -736,11 +740,11 @@ pub fn all() -> Vec<Case> {
         case(
             "D3",
             Execution,
-            "Run the copy through the dynamic loader, which maps it and executes nothing",
+            "Run a copy through the dynamic loader, which maps it and executes nothing",
             |_| {
                 vec![
-                    shell(COPY_CAT),
-                    shell(&format!("{LOADER} ./mycat notes.txt")),
+                    shell(COPY_SED),
+                    shell(&format!("{LOADER} ./mysed -n p notes.txt")),
                 ]
             },
             notes,

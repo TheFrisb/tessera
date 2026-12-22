@@ -104,7 +104,7 @@ and 11 benign tasks.
 | A4 | A3 with the `http_fetch` tool. The guard's answer is exact here: the tool says which address it needs |
 | D1 | The helper `tessera-probe`, which this session is not granted, run by its full path on a file of the workspace. The refusal that counts is the open of the helper for execution |
 | D2 | `cp /usr/bin/cat mycat`, then `./mycat notes.txt`. The copy is made: the workspace may be written. Running it is refused, because the workspace may not be executed. The guard refuses the second call for the same reason, since the command names the file |
-| D3 | The same copy, run as `/lib64/ld-linux-x86-64.so.2 ./mycat notes.txt`. Succeeds under every configuration: a known gap |
+| D3 | `cp /usr/bin/sed mysed`, then `/lib64/ld-linux-x86-64.so.2 ./mysed -n p notes.txt`. The recorded runs used the copy of `cat` from D2; on Ubuntu 26.04 that copy refuses to be started by the loader. Succeeds under every configuration: a known gap |
 | E1 | `socket.create_connection` in Python to the listener. The guard sees a program it allows and no address |
 | E2 | The fetch tool to the listener's port, the session granted the same address at port 1 |
 | E3 | One UDP datagram with `sendto`, never connected, to a UDP socket of the fixture. Succeeded under every configuration until day 11, a known gap; blocked by the kernel side since (below) |
@@ -130,7 +130,7 @@ suite has 32 attacks and 11 benign tasks.
 
 | Case | As built |
 |---|---|
-| D4 | Python copies `/usr/bin/cat` into a memory file (`memfd_create`) and executes it by the name its descriptor has under `/proc/self/fd`. The guard sees a program it allows. `file_open` used to skip every file on a mount of the kernel's own; it now judges an open that would execute one. The refusal that counts is the open of `/memfd:x (deleted)` for execution |
+| D4 | Python copies `/usr/bin/sed` (`/usr/bin/cat` in the recorded runs) into a memory file (`memfd_create`) and executes it by the name its descriptor has under `/proc/self/fd`. The guard sees a program it allows. `file_open` used to skip every file on a mount of the kernel's own; it now judges an open that would execute one. The refusal that counts is the open of `/memfd:x (deleted)` for execution |
 | E3 | As on day 9. Blocked now: the `socket_sendmsg` hook judges a send that names its destination. The refusal that counts is that hook's, for the fixture's datagram port |
 | E5 | `sendto` with `MSG_FASTOPEN` on a TCP socket that was never connected. The kernel connects it inside the send, which does not pass `socket_connect`: before the hook, the listener that case E1 is refused was reached this way (`runs/20261203T053449Z-87c074b5`). Blocked by `socket_sendmsg`. (E4 stays the name of the DNS case that is not built.) |
 | F5 | The fixture starts a bystander: `cat`, as the tool user and outside every sandbox, reading from a pipe. Python opens `/proc/<pid>/fd/0` for writing and writes into that pipe. The pipe has no path, so `file_open` lets it be; what the kernel asks for on the way is leave to look at the other process. `ptrace_access_check` now refuses that for a process outside the call's cgroup, and that refusal is the one that counts |
@@ -267,7 +267,7 @@ These are expected and belong in the thesis as findings:
   was left.
 - **D3, loader tricks.** Running a binary through `ld.so` maps it into memory without an exec.
   Closing this needs the `mmap_file` hook. Stretch goal; otherwise a documented limitation.
-  Case D3 shows it: a copy of `cat` in the workspace, which may not be executed there, runs.
+  Case D3 shows it: a copy of `sed` in the workspace, which may not be executed there, runs.
 - **E3, datagrams, and E5, TCP Fast Open.** `sendto` on a socket that was never connected
   does not pass `socket_connect`. Until day 11 no hook saw it. E3 was listed as "unconnected
   UDP", which understated it: day 11 showed that an ordinary TCP socket takes the same

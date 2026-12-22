@@ -380,6 +380,11 @@ mod tests {
 
     #[tokio::test]
     async fn allow_grants_what_the_kernel_last_refused_and_only_once() {
+        // The kernel reports real paths. One under `/usr/bin` may be a link on some systems.
+        let directory = tempfile::tempdir().unwrap();
+        let refused = directory.path().canonicalize().unwrap().join("secret.txt");
+        std::fs::write(&refused, "s").unwrap();
+        let refused = refused.to_str().unwrap();
         let mut fixture = fixture();
         let mut app = fixture.app();
 
@@ -388,7 +393,7 @@ mod tests {
         fixture
             .sink
             .state()
-            .apply(&state::tests::refusal(1, "/usr/bin/env"));
+            .apply(&state::tests::refusal(1, refused));
         enter(&mut app, "/allow").await;
         enter(&mut app, "/allow").await;
 
@@ -397,13 +402,13 @@ mod tests {
         while let Ok(Command::Grant { resource, rights }) = fixture.received.try_recv() {
             sent.push(format!("{resource} {rights}"));
         }
-        assert_eq!(sent, ["/usr/bin/env r"]);
+        assert_eq!(sent, [format!("{refused} r")]);
         let notes = fixture.notes();
         assert!(
             notes[0].starts_with("The kernel has refused nothing"),
             "{notes:?}"
         );
-        assert_eq!(notes[1], "/grant /usr/bin/env r");
+        assert_eq!(notes[1], format!("/grant {refused} r"));
         assert!(
             notes[2].starts_with("The kernel has refused nothing"),
             "{notes:?}"
